@@ -150,8 +150,8 @@ tada/
 
 - Writes are atomic (temp file + rename).
 - Plain files, git-friendly if desired. Note: the rclone nightly backs up an
-  explicit directory list, not all of `$HOME` — tada's data directory must be
-  added to backup coverage explicitly (see §9.5).
+  explicit directory list, not all of `$HOME` — tada's data directory is not
+  yet covered; deliberately deferred until the app is stable (§9.5).
 
 ## 6. Item lifecycle
 
@@ -303,10 +303,11 @@ store on this machine):
 ### 9.5 Ops note — backup
 
 The rclone nightly covers an explicit directory list. tada's data directory
-(proposed `~/.local/share/tada/`) must be added to `backup-hidden.sh` coverage
-at implementation time. Once tada moves onto memogarden, the gap shifts to
-memogarden itself (`~/memogarden`, 3.6 GB git repo, currently uncovered) —
-track that separately in the sysadmin repo.
+(`~/.local/share/tada/`) is **deliberately not yet covered** by
+`backup-hidden.sh`: the user prefers to add it once the app is stable
+(decided 2026-10-11). Revisit at v1. Once tada moves onto memogarden, the
+gap shifts to memogarden itself (`~/memogarden`, 3.6 GB git repo, currently
+uncovered) — track that separately in the sysadmin repo.
 
 ## 10. Confirmed decisions
 
@@ -351,5 +352,10 @@ track that separately in the sysadmin repo.
   `uid@start` materialization, snapshots, search, review) and `@tada/adapters`
   (atomic `FileStore` over the §5.4 layout, `tada` CLI with the full §8
   surface + `--json`). 33 unit tests; data dir `~/.local/share/tada/` with
-  `TADA_HOME` override. Next: web timeline (`packages/web`), then
-  TickTick import through the CLI.
+  `TADA_HOME` override. CLI reachable from anywhere via `~/.local/bin/tada`.
+- **2026-10-11:** scale probe at full TickTick volume (10k items) — CLI ≈2s
+  per command at that scale, fine for CLI; web phase must include the
+  `tada serve` resident-process bridge (§9.3). TickTick import delegated to a
+  separate agent session (kicked off 2026-10-11), writing through `FileStore`
+  directly (historical `completedTime` backfill is impossible via `tada done`).
+  Next milestone: web timeline (`packages/web`) + serve bridge.
