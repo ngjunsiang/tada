@@ -35,10 +35,15 @@ point it anywhere else (tests and experiments use this). Data is plain JSON —
 `items/<uid>.json`, `series/<uid>.json`, `snapshots/<date>.json` — written
 atomically, never deleted.
 
-Run it via `npm run tada -- <command>` or link it once:
+Run it via `npm run tada -- <command>`, or put it on PATH once (wrapper
+survives rebuilds; no sudo — `npm link` would need it since the global npm
+prefix `/usr/lib` is root-owned on this machine):
 
 ```sh
-npm link -w @tada/adapters   # puts `tada` on PATH
+install -m 755 /dev/null ~/.local/bin/tada && cat > ~/.local/bin/tada <<'EOF'
+#!/bin/sh
+exec node /home/kureshii/ngjunsiang/tada/packages/adapters/dist/bin/tada.js "$@"
+EOF
 ```
 
 ## A tour
