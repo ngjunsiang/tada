@@ -1,0 +1,166 @@
+import { Command, CommanderError } from 'commander'
+import {
+  dispatch,
+  defaultZone,
+  nowNaive,
+  type Command as TadaCommand,
+  type Ctx,
+} from '@tada/core'
+import { FileStore } from './file-store.js'
+import { renderResult } from './render.js'
+
+export const VERSION = '0.1.0'
+
+/**
+ * tada CLI (PRD §8) — a thin shell: parse argv → Command → dispatch → render.
+ * Exit codes: 0 ok · 1 command error · 2 usage.
+ */
+export async function runCli(argv: string[]): Promise<void> {
+  const program = new Command()
+  program
+    .name('tada')
+    .description('tada — local-first todo app and journaling calendar')
+    .version(VERSION)
+    .option('--json', 'machine-readable output')
+
+  const jsonOutput = (): boolean => program.opts<{ json?: boolean }>().json === true
+
+  async function run(cmd: TadaCommand): Promise<void> {
+    const store = await FileStore.open()
+    const zone = defaultZone()
+    const ctx: Ctx = { zone, now: nowNaive(zone) }
+    const result = await dispatch(store, cmd, ctx)
+    if (jsonOutput()) {
+      console.log(JSON.stringify(result, null, 2))
+    } else {
+      const text = renderResult(result)
+      if (text.trim() !== '') console.log(text)
+    }
+  }
+
+  program
+    .command('add')
+    .description('add an item (floating unless --start)')
+    .argument('<title>', 'quoted item title')
+    .option('--kind <kind>', 'task or event', (v: string) => {
+      if (v !== 'task' && v !== 'event') throw new CommanderError(2, 'commander.invalidKind', '--kind must be "task" or "event"')
+      return v
+    })
+    .option('--start <when>', 'schedule: date, date+time, today/tomorrow, or HH:MM')
+    .option('--duration <duration>', 'ISO-8601 ("PT1H") or shorthand ("1h30m", "90")')
+    .option('--tag <tag...>', 'tags (repeatable)')
+    .option('--defer <date>', 'hidden until YYYY-MM-DD')
+    .option('--rrule <rule>', 'recurrence (RRULE), e.g. "FREQ=WEEKLY;BYDAY=MO" — creates a series')
+    .option('--notes <notes>', 'free-text notes')
+    .action(async (title: string, opts) => {
+      await run({
+        op: 'add',
+        args: {
+          title,
+          kind: opts.kind,
+          start: opts.start,
+          duration: opts.duration,
+          tags: opts.tag,
+          defer: opts.defer,
+          rrule: opts.rrule,
+          notes: opts.notes,
+        },
+      })
+    })
+
+  program
+    .command('list')
+    .description('list items; default view = floating frame + today')
+    .option('--floating', 'floating frame only (focus first, then creation order)')
+    .option('--day <date>', 'one day: scheduled + series occurrences + done')
+    .option('--all', 'everything, newest first')
+    .option('--tag <tag...>', 'filter: items must carry all given tags')
+    .action(async (opts) => {
+      await run({
+        op: 'list',
+        args: { floating: opts.floating, day: opts.day, all: opts.all, tags: opts.tag },
+      })
+    })
+
+  program.command('show').description('show one item').argument('<ref>', 'uid or uid prefix').action(async (ref: string) => {
+    await run({ op: 'show', args: { ref } })
+  })
+
+  program
+    .command('done')
+    .description('complete a task (writes a snapshot entry); series: <uid>@<start>')
+    .argument('<ref>', 'uid, or <uid>@<start> for a series occurrence')
+    .action(async (ref: string) => {
+      await run({ op: 'done', args: { ref } })
+    })
+
+  program.command('cancel').description('mark an item cancelled (stays in history)').argument('<ref>', 'uid or uid prefix').action(async (ref: string) => {
+    await run({ op: 'cancel', args: { ref } })
+  })
+
+  program
+    .command('schedule')
+    .description('give an item a slot (moves it out of the frame)')
+    .argument('<ref>', 'uid or uid prefix')
+    .argument('<when...>', 'date, date+time ("2026-10-12 09:30"), today/tomorrow, or HH:MM')
+    .option('--duration <duration>', 'ISO-8601 or shorthand')
+    .action(async (ref: string, when: string[], opts) => {
+      await run({ op: 'schedule', args: { ref, when: when.join(' '), duration: opts.duration } })
+    })
+
+  program.command('defer').description('hide an item until a date (appear-after)').argument('<ref>', 'uid or uid prefix').argument('<date>', 'YYYY-MM-DD').action(async (ref: string, date: string) => {
+    await run({ op: 'defer', args: { ref, date } })
+  })
+
+  program
+    .command('focus')
+    .description('toggle the focus flag on a floating item')
+    .argument('<ref>', 'uid or uid prefix')
+    .option('--on', 'set focus')
+    .option('--off', 'clear focus')
+    .action(async (ref: string, opts) => {
+      await run({ op: 'focus', args: { ref, on: opts.on === true ? true : undefined, off: opts.off === true ? true : undefined } })
+    })
+
+  program
+    .command('tag')
+    .description('add or remove a tag')
+    .argument('<ref>', 'uid or uid prefix')
+    .argument('<action>', 'add | remove')
+    .argument('<tag>', 'tag name')
+    .action(async (ref: string, action: string, tag: string) => {
+      if (action !== 'add' && action !== 'remove') {
+        throw new CommanderError(2, 'commander.invalidTagAction', "tag action must be 'add' or 'remove'")
+      }
+      await run({ op: 'tag', args: { ref, action, tag } })
+    })
+
+  program
+    .command('link')
+    .description('create bidirectional plain refs between items')
+    .argument('<refs...>', 'two or more uid prefixes')
+    .action(async (refs: string[]) => {
+      await run({ op: 'link', args: { refs } })
+    })
+
+  program.command('review').description('reconciliation report for a day (default: today)').argument('[date]', 'YYYY-MM-DD').action(async (date?: string) => {
+    await run({ op: 'review', args: { date } })
+  })
+
+  program.command('search').description('full-text over live items, series, and snapshots').argument('<query...>', 'terms (all must match)').action(async (query: string[]) => {
+    await run({ op: 'search', args: { query: query.join(' ') } })
+  })
+
+  try {
+    await program.parseAsync(argv, { from: 'user' })
+  } catch (e) {
+    if (e instanceof CommanderError) {
+      const isHelp = e.code.startsWith('commander.help') || e.code === 'commander.version'
+      if (!isHelp) process.stderr.write(`${e.message}\n`)
+      process.exitCode = isHelp ? 0 : 2
+      return
+    }
+    process.stderr.write(`error: ${(e as Error).message}\n`)
+    process.exitCode = 1
+  }
+}

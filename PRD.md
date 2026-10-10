@@ -1,0 +1,355 @@
+# tada — Product Requirements
+
+**Status:** draft v0.3 · 2026-10-10
+**Owner:** kureshii
+
+---
+
+## 1. Summary
+
+tada is a single-user, local-first todo app and journaling calendar. Every item —
+task or event — is a calendar-event record. Finished work lands in immutable
+daily snapshots; not-yet-done work lives in a **floating frame** that follows the
+user day by day instead of being buried under scheduled items. A horizontal-day /
+vertical-time timeline is the primary surface, and a daily review reconciles what
+actually happened.
+
+Replaces the user's current todo app (name TBD, see Open Questions).
+
+## 2. Guiding principles
+
+1. **Local-first, plain files.** All state is JSON on local disk. No account, no
+   cloud, no server dependency beyond localhost.
+2. **History is an honest journal.** Snapshots are append-only and never
+   rewritten. "Didn't happen" is recorded as `cancelled`, not deleted.
+3. **Everything is UUID-addressable.** Any item — floating, scheduled, done, or
+   historical — can be referenced by UUID, from the UI, the CLI, or another item.
+4. **The backlog follows the user.** Undone work returns to the floating frame
+   automatically; the past never requires maintenance to stay usable.
+5. **Same operations, different modalities.** All mutations flow through one
+   command dispatcher in `core`; CLI, web, and (eventually) agents are thin
+   shells over it. No business logic lives in any shell.
+
+## 3. Goals and non-goals (v1)
+
+**Goals**
+
+- Timeline view: horizontal scroll through days, vertical scroll through time.
+- Floating frame of undone items, visible alongside every day.
+- Defer items until an appear-after date (hidden from frame *and* calendar before it).
+- Focus flag: item pinned to the top of the floating frame.
+- Daily review: confirm happened / cancel / reschedule events; tasks complete via checkbox.
+- Immutable daily snapshots of finished items.
+- Recurring items (RRULE) with materialized per-occurrence UUIDs.
+- Full-text search and tags.
+- CLI with JSON output — the scripting and migration surface.
+
+**Non-goals (v1)**
+
+- Notifications/reminders (the optional evening review prompt is an in-UI nudge only).
+- .ics import/export as an app feature.
+- Multi-device sync, multi-user, auth.
+- Blocking/subtask semantics for references, priorities, colors, sharing.
+
+## 4. Concepts
+
+| Term | Meaning |
+|---|---|
+| **Item** | The atomic unit. A JSCalendar-style (RFC 8984) event record, extended. `kind: task` = event with a checkbox; `kind: event` = plain event. |
+| **Floating** | An item with no `start`. Lives in the floating frame until scheduled or done. |
+| **Scheduled** | An item with `start` + `duration`. Occupies a slot on the timeline. |
+| **Deferred** | Any item with an `appearAfter` date. Hidden from frame and timeline until that date. |
+| **Focus** | Flag on floating items; sorts them to the top of the frame. |
+| **Series** | A template item carrying a `recurrenceRule`. Rendered as upcoming occurrences. |
+| **Review** | Per-day reconciliation pass: confirm, cancel, reschedule, float. |
+| **Snapshot** | Append-only per-day record of items completed that day. |
+
+## 5. Data model
+
+### 5.1 Item record
+
+One JSON file per item, shaped after JSCalendar with extensions:
+
+```json
+{
+  "uid": "0192…",              // UUIDv7; never changes, never reused
+  "kind": "task",              // "task" | "event"
+  "title": "Draft tada PRD",
+  "notes": "…",
+  "start": "2026-10-12T09:00", // absent while floating
+  "duration": "PT1H",          // ISO-8601 duration; default on scheduling
+  "timeZone": "Asia/Singapore",// IANA zone; day boundary = local midnight
+  "status": "confirmed",       // confirmed | tentative | cancelled
+  "appearAfter": "2026-10-11", // optional visibility gate
+  "focus": true,
+  "tags": ["writing"],
+  "refs": [                    // plain links in v1; rel is advisory only
+    { "rel": "relates-to", "uid": "0191…" }
+  ],
+  "recoveries": [              // appended when auto-floated at rollover
+    { "date": "2026-10-10", "scheduledStart": "2026-10-10T14:00" }
+  ],
+  "reschedules": [             // appended when review/user moves a scheduled item
+    { "from": "2026-10-10T14:00", "to": "2026-10-13T09:00", "at": "2026-10-10T21:30" }
+  ],
+  "recurrenceRule": "FREQ=WEEKLY;BYDAY=MO",  // series templates only
+  "recurrenceOf": "0190…",     // set on materialized occurrences
+  "completedAt": "2026-10-10T16:45",          // tasks, at check time
+  "createdAt": "…", "updatedAt": "…"
+}
+```
+
+Rules:
+
+- `uid` is the only identity. Editing anything else preserves it; references and
+  history survive all edits.
+- A **task** differs from an event only by `kind` and the checkbox it renders.
+- Floating tasks are timeless; on first scheduling they get a default 60-minute
+  `duration` (configurable) unless set explicitly.
+
+### 5.2 Recurrence
+
+- A series is a template item with `recurrenceRule`. It renders upcoming
+  occurrences on the timeline.
+- Checking (or reviewing) an occurrence **materializes** it: a new item is
+  written with its own `uid`, concrete `start`, and `recurrenceOf` pointing at
+  the template. The template keeps serving future occurrences.
+- Edits to a materialized occurrence never affect the template, and vice versa.
+  Snapshots reference the materialized item.
+
+### 5.3 Snapshot record
+
+One file per local day, written when items complete; append-only:
+
+```json
+{
+  "date": "2026-10-10",
+  "timeZone": "Asia/Singapore",
+  "entries": [
+    { "uid": "0192…", "kind": "task", "title": "Draft tada PRD",
+      "start": "2026-10-10T09:00", "duration": "PT1H",
+      "completedAt": "2026-10-10T16:45", "tags": ["writing"] }
+  ]
+}
+```
+
+- Entries embed a **copy** of the item's fields at completion time, so snapshots
+  are self-contained and immune to later edits of the live item.
+- Cancelled events are deliberately *not* snapshot entries (snapshot = finished
+  work only); they remain visible on the day's timeline via their own records.
+
+### 5.4 Storage layout
+
+```
+tada/
+  data/
+    items/<uid>.json        # live + historical items, one per file
+    series/<uid>.json       # recurrence templates
+    snapshots/<date>.json   # one per day, append-only
+```
+
+- Writes are atomic (temp file + rename).
+- Plain files, git-friendly if desired. Note: the rclone nightly backs up an
+  explicit directory list, not all of `$HOME` — tada's data directory must be
+  added to backup coverage explicitly (see §9.5).
+
+## 6. Item lifecycle
+
+### 6.1 States
+
+```
+floating ──schedule──▶ scheduled ──done──▶ done (enters snapshot)
+   ▲                      │
+   │                      ├─rollover, not done──▶ floating (+ recovery marker)
+   │                      ├─review: reschedule──▶ scheduled (new slot + log)
+   └─defer (appearAfter)─ ▴ hidden until date
+                           └─review: didn't happen (events)──▶ cancelled
+```
+
+### 6.2 Rollover (day boundary, local midnight)
+
+Runs on first app/CLI activity after midnight, for the day(s) that passed:
+
+- **Scheduled tasks not done** → auto-float back into the floating frame, with a
+  `recoveries` entry appended (visible as a "recovered from schedule" marker).
+- **Scheduled events not reviewed** → stay on their past day, untouched, until a
+  review happens. Nothing is destroyed or moved automatically.
+- Unreviewed days never block anything; reviews are retroactive and optional.
+
+### 6.3 Review
+
+- Openable manually for today or any past day. Optional configurable evening
+  prompt (in-UI banner only).
+- For each event on the day: **happened** (keep, `status: confirmed`) /
+  **didn't happen** (`status: cancelled`, stays in history) / **reschedule**
+  (move, append `reschedules` entry).
+- For each task: done tasks are already snapshotted at check time; undone ones
+  have auto-floated — review shows them for rescheduling or leaving afloat.
+- Floating tasks completed without ever being scheduled appear in the day's
+  "done today" list via their snapshot entry.
+
+### 6.4 Editability
+
+- Live (floating/scheduled) items: fully editable.
+- Done/cancelled items: frozen. Snapshots: immutable. Corrections to history are
+  explicitly out of scope — the journal stays honest.
+
+## 7. Views
+
+### 7.1 Timeline (primary)
+
+- Days scroll horizontally; time scrolls vertically (calendar week-view style).
+- Scheduled items render as blocks; overlapping items render side-by-side columns.
+- Task blocks carry a checkbox directly on the block.
+- Items with `appearAfter` render only from that date onwards, even if their
+  `start` is further out.
+- The floating frame is pinned alongside whatever day is in view.
+
+### 7.2 Floating frame
+
+- Visible on every day, not just today — it "follows" the user.
+- Ordering: focus items first, then the rest in creation order.
+- Interactions: drag onto the timeline to schedule; toggle focus; complete from
+  the frame; defer with an appear-after date.
+- Deferred items are hidden until their date.
+
+### 7.3 Review screen
+
+- Day picker (defaults to today), grouped list of the day's events and tasks,
+  outcome controls per §6.3.
+
+### 7.4 Search
+
+- Full-text across title/notes/tags over live and historical items; results link
+  to the item (and its day, if historical).
+
+## 8. CLI
+
+Same store, no server required. Machine-readable output via `--json`; stable
+exit codes. This is also the agent-assisted migration path (see §10).
+
+```
+tada add [--kind task|event] [--start …] [--duration …] [--tag …] [--defer …] "title"
+tada list [--floating | --day YYYY-MM-DD | --all] [--tag …] [--json]
+tada show <uid> [--json]
+tada done <uid>              # completes a task, writes snapshot entry
+tada cancel <uid>
+tada schedule <uid> <when> [--duration …]
+tada defer <uid> <date>
+tada focus <uid> [--on|--off]
+tada tag <uid> add|remove <tag>
+tada link <uid> <uid>…       # bidirectional plain refs
+tada review [date] [--json]
+tada search <query> [--json]
+```
+
+## 9. Implementation architecture
+
+### 9.1 Stack
+
+TypeScript monorepo — chosen because the app is frontend-heavy and React has the
+strongest ecosystem for the two hardest UI pieces (drag-and-drop scheduling,
+virtualized timeline):
+
+| Package | Role |
+|---|---|
+| `core` | Pure domain logic: zod schemas, rollover/recovery, snapshot writer, recurrence (`rrule.js`), Luxon timezones. No framework, no I/O. |
+| `adapters` | Thin shells over core's command dispatcher: CLI, HTTP bridge (`tada serve`), future stdin/stdout supervised adapter. |
+| `web` | Vite + React + TanStack Query; dnd-kit for drag-to-schedule; TanStack Virtual for the infinite day axis. |
+
+Bun (single compiled `tada` executable) is optional polish, decided at
+packaging time.
+
+### 9.2 Ports (hexagonal)
+
+Exactly two seams:
+
+- **Command port.** One dispatcher, many shells: `tada add …` (CLI),
+  `POST /cmd {op, args}` (HTTP), and later a JSON-lines stdin/stdout protocol
+  for supervised operation. All shells call the same dispatcher; the dispatcher
+  calls only `core`.
+- **Storage port.** A `Store` interface (getItem, putItem, appendSnapshot,
+  listDay, …). v1 ships `FileStore` over the §5.4 layout. The web UI never
+  learns file paths — it only speaks commands.
+
+### 9.3 Server-lite
+
+`tada serve` is a dumb bridge: static hosting for the built web bundle plus the
+generic command endpoint over the dispatcher. No state, no logic, no database.
+When no server is running, the CLI writes through `FileStore` directly
+(single-writer rule: a live server is detected and mutations proxied through it).
+
+### 9.4 Future backend: MemoGarden
+
+tada is shaped to become a MemoGarden app (RFC 009 app model: supervised
+stdin/stdout, capability bundles, app manifest; PRD v0.11: Soil/Core two-layer
+store on this machine):
+
+- **Storage swap-in:** `MemoGardenStore` implements the storage port against
+  memogarden's HTTP API. Dispatcher, web UI, and CLI are backend-agnostic, so
+  this is an adapter addition, not a rewrite.
+- **Natural mapping:** items → Core entities; daily snapshots → Soil facts
+  (both append-only journals — the models agree by design); item references →
+  Relations bundle; review actions → Action facts (audit trail for free).
+- **Manifest:** `memogarden-app.yaml` declaring entry points (`cli`, `gui` =
+  `tada serve`, `supervised`) and tada's §8 commands as agent toolcalls — the
+  CLI surface already reads like a tool list.
+- **Language note:** memogarden's SDK is Python, but its backend contract is
+  HTTP JSON; tada implements a small TS client rather than switching languages.
+  The protocol is the contract, not the SDK.
+- **One-time migration:** v1 JSON files import into memogarden via the same CLI
+  (`create_entity` / `create_fact` batch).
+
+### 9.5 Ops note — backup
+
+The rclone nightly covers an explicit directory list. tada's data directory
+(proposed `~/.local/share/tada/`) must be added to `backup-hidden.sh` coverage
+at implementation time. Once tada moves onto memogarden, the gap shifts to
+memogarden itself (`~/memogarden`, 3.6 GB git repo, currently uncovered) —
+track that separately in the sysadmin repo.
+
+## 10. Confirmed decisions
+
+| # | Decision | Choice |
+|---|---|---|
+| 1 | Platform | Local web app + CLI over the same store |
+| 2 | Schema | JSCalendar-style (RFC 8984) JSON, extended |
+| 3 | Storage | Plain JSON files, one directory |
+| 4 | Recurrence | In v1, materialized per-occurrence UUIDs |
+| 5 | Rollover | Auto-float, marked recovered-from-schedule |
+| 6 | Missed events | `status: cancelled`, kept in history |
+| 7 | Snapshots | Finished items only, immutable |
+| 8 | References | Plain links in v1 |
+| 9 | Floating frame | Visible on every day scrolled |
+| 10 | Review trigger | Manual, any day + optional configurable evening prompt |
+| 11 | v1 extras | Search, tags (no notifications, no .ics feature) |
+| 12 | Migration | Agent-assisted, driven through the CLI |
+| 13 | Stack | TypeScript monorepo: shared `core`, React web, thin command adapters |
+| 14 | Backend path | JSON `FileStore` in v1; `MemoGardenStore` adapter when memogarden is ready |
+| 15 | Migration source | TickTick; full export kept at `reference/ticktick-20261010T2233/` (format decoded in its README), import driven through the CLI |
+
+## 11. Defaults assumed (not explicitly confirmed)
+
+- Single user, localhost, no auth.
+- Day boundary = local midnight; IANA timezone stored per item.
+- Default scheduled duration 60 minutes.
+- Focus is uncapped and applies to floating items.
+- Frame ordering within groups is creation order (manual reorder = open question).
+
+## 12. Open questions
+
+- Timing and target version for the `MemoGardenStore` adapter (RFC 009 app
+  model is still Draft).
+- Manual drag-to-reorder inside the floating frame — v1 or later?
+- Should cancelled events show greyed-out on the timeline of their day, or only
+  in review? (Current spec: greyed-out on timeline.)
+
+## 13. Implementation status
+
+- **v0.1 (2026-10-10):** npm-workspaces monorepo; `@tada/core` (zod schemas,
+  command dispatcher, stateless idempotent rollover, RRULE series with
+  `uid@start` materialization, snapshots, search, review) and `@tada/adapters`
+  (atomic `FileStore` over the §5.4 layout, `tada` CLI with the full §8
+  surface + `--json`). 33 unit tests; data dir `~/.local/share/tada/` with
+  `TADA_HOME` override. Next: web timeline (`packages/web`), then
+  TickTick import through the CLI.

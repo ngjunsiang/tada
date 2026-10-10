@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { InMemoryStore } from '../src/testing.js'
+import { addItem, expectThrows, makeCtx, run, ZONE } from './util.js'
+
+test('add floating task: no start, shows in frame in creation order', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'First')
+  const b = await addItem(store, 'Second')
+  const r = await run(store, { op: 'list', args: { floating: true } })
+  assert.equal(r.type, 'floating')
+  if (r.type !== 'floating') return
+  assert.deepEqual(r.items.map((i) => i.uid), [a.uid, b.uid])
+  assert.equal(r.items[0].start, undefined)
+})
+
+test('focus sorts to top of frame; focus off restores', async () => {
+  const store = new InMemoryStore()
+  await addItem(store, 'A')
+  const b = await addItem(store, 'B')
+  await run(store, { op: 'focus', args: { ref: b.uid, on: true } })
+  let r = await run(store, { op: 'list', args: { floating: true } })
+  if (r.type !== 'floating') throw new Error('bad type')
+  assert.equal(r.items[0].title, 'B')
+  await run(store, { op: 'focus', args: { ref: b.uid } }) // toggle off
+  r = await run(store, { op: 'list', args: { floating: true } })
+  if (r.type !== 'floating') throw new Error('bad type')
+  assert.equal(r.items[0].title, 'A')
+})
+
+test('focus applies to floating items only', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Will schedule')
+  await run(store, { op: 'schedule', args: { ref: t.uid, when: '2026-10-11T10:00' } })
+  await expectThrows(() => run(store, { op: 'focus', args: { ref: t.uid, on: true } }), 'floating')
+})
+
+test('schedule gives default duration and leaves the frame; day view shows it', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Scheduled thing')
+  const r = await run(store, { op: 'schedule', args: { ref: t.uid.slice(0, 8), when: '2026-10-11T10:00' } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.start, '2026-10-11T10:00')
+  assert.equal(r.item.duration, 'PT1H')
+
+  const frame = await run(store, { op: 'list', args: { floating: true } })
+  if (frame.type !== 'floating') throw new Error('bad type')
+  assert.equal(frame.items.length, 0)
+
+  const day = await run(store, { op: 'list', args: { day: '2026-10-11' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.deepEqual(day.day.scheduled.map((i) => i.uid), [t.uid])
+})
+
+test('rescheduling appends a reschedules entry', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Move me')
+  await run(store, { op: 'schedule', args: { ref: t.uid, when: '2026-10-11T10:00' } })
+  const r = await run(store, { op: 'schedule', args: { ref: t.uid, when: '2026-10-13 09:00' } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.reschedules.length, 1)
+  assert.equal(r.item.reschedules[0].from, '2026-10-11T10:00')
+  assert.equal(r.item.reschedules[0].to, '2026-10-13T09:00')
+})
+
+test('defer hides item from frame until the date', async () => {
+  const store = new InMemoryStore()
+  await addItem(store, 'Future', { defer: '2026-10-11' })
+  const now = await run(store, { op: 'list', args: { floating: true } })
+  if (now.type !== 'floating') throw new Error('bad type')
+  assert.equal(now.items.length, 0)
+  const later = await run(store, { op: 'list', args: { floating: true } }, makeCtx('2026-10-11T09:00'))
+  if (later.type !== 'floating') throw new Error('bad type')
+  assert.equal(later.items.length, 1)
+})
+
+test('done: writes snapshot entry, leaves frame, freezes item', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Finish PRD', { tags: ['writing'] })
+  const r = await run(store, { op: 'done', args: { ref: t.uid.slice(0, 8) } })
+  if (r.type !== 'done') throw new Error('bad type')
+  assert.equal(r.snapshotDate, '2026-10-10')
+  assert.equal(r.alreadyDone, false)
+
+  const frame = await run(store, { op: 'list', args: { floating: true } })
+  if (frame.type !== 'floating') throw new Error('bad type')
+  assert.equal(frame.items.length, 0)
+
+  const day = await run(store, { op: 'list', args: { day: '2026-10-10' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.done.length, 1)
+  assert.equal(day.day.done[0].title, 'Finish PRD')
+
+  // frozen: no further edits
+  await expectThrows(() => run(store, { op: 'schedule', args: { ref: t.uid, when: '2026-10-11' } }), 'frozen')
+  await expectThrows(() => run(store, { op: 'cancel', args: { ref: t.uid } }), 'frozen')
+  // idempotent second done
+  const again = await run(store, { op: 'done', args: { ref: t.uid } })
+  if (again.type !== 'done') throw new Error('bad type')
+  assert.equal(again.alreadyDone, true)
+})
+
+test('done on an event is rejected', async () => {
+  const store = new InMemoryStore()
+  const e = await addItem(store, 'Party', { kind: 'event' })
+  await expectThrows(() => run(store, { op: 'done', args: { ref: e.uid } }), 'event')
+})
+
+test('cancel keeps item in day history and freezes it', async () => {
+  const store = new InMemoryStore()
+  const e = await addItem(store, 'Dentist', { kind: 'event', start: '2026-10-10T14:00' })
+  await run(store, { op: 'cancel', args: { ref: e.uid.slice(0, 8) } })
+  const day = await run(store, { op: 'list', args: { day: '2026-10-10' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.scheduled.length, 1)
+  assert.equal(day.day.scheduled[0].status, 'cancelled')
+  await expectThrows(() => run(store, { op: 'schedule', args: { ref: e.uid, when: '2026-10-11' } }), 'frozen')
+})
+
+test('tags add/remove are idempotent', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Tagged', { tags: ['a'] })
+  const added = await run(store, { op: 'tag', args: { ref: t.uid, action: 'add', tag: 'b' } })
+  if (added.type !== 'item') throw new Error('bad type')
+  assert.deepEqual(added.item.tags, ['a', 'b'])
+  const again = await run(store, { op: 'tag', args: { ref: t.uid, action: 'add', tag: 'b' } })
+  if (again.type !== 'item') throw new Error('bad type')
+  assert.deepEqual(again.item.tags, ['a', 'b'])
+  await run(store, { op: 'tag', args: { ref: t.uid, action: 'remove', tag: 'a' } })
+  const shown = await run(store, { op: 'show', args: { ref: t.uid } })
+  if (shown.type !== 'item') throw new Error('bad type')
+  assert.deepEqual(shown.item.tags, ['b'])
+})
+
+test('tag filter (--tag) requires all given tags', async () => {
+  const store = new InMemoryStore()
+  await addItem(store, 'Has both', { tags: ['a', 'b'] })
+  await addItem(store, 'Has one', { tags: ['a'] })
+  const r = await run(store, { op: 'list', args: { floating: true, tags: ['a', 'b'] } })
+  if (r.type !== 'floating') throw new Error('bad type')
+  assert.deepEqual(r.items.map((i) => i.title), ['Has both'])
+})
+
+test('link builds bidirectional refs among all listed items', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'A')
+  const b = await addItem(store, 'B')
+  const c = await addItem(store, 'C')
+  await run(store, { op: 'link', args: { refs: [a.uid, b.uid, c.uid] } })
+  for (const item of [a, b, c]) {
+    const shown = await run(store, { op: 'show', args: { ref: item.uid } })
+    if (shown.type !== 'item') throw new Error('bad type')
+    assert.equal(shown.item.refs.length, 2)
+    const peerUids = shown.item.refs.map((r) => r.uid).sort()
+    assert.deepEqual(peerUids, [a.uid, b.uid, c.uid].filter((u) => u !== item.uid).sort())
+    assert.equal(shown.item.refs[0].rel, 'relates-to')
+  }
+  // double link does not duplicate
+  await run(store, { op: 'link', args: { refs: [a.uid, b.uid] } })
+  const shown = await run(store, { op: 'show', args: { ref: a.uid } })
+  if (shown.type !== 'item') throw new Error('bad type')
+  assert.equal(shown.item.refs.length, 2)
+})
+
+test('add with --start schedules immediately; events default kind task', async () => {
+  const store = new InMemoryStore()
+  const e = await addItem(store, 'Standup', { kind: 'event', start: '2026-10-10T09:30', tags: ['work'] })
+  assert.equal(e.start, '2026-10-10T09:30')
+  assert.equal(e.timeZone, ZONE)
+  assert.equal(e.duration, 'PT1H')
+})
+
+test('show resolves prefixes and rejects ambiguity', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Solo')
+  const shown = await run(store, { op: 'show', args: { ref: t.uid.slice(0, 6) } })
+  assert.equal(shown.type, 'item')
+  await expectThrows(() => run(store, { op: 'show', args: { ref: 'zzzz' } }), 'no item matches')
+})
+
+test('series template is not editable via mutation commands', async () => {
+  const store = new InMemoryStore()
+  const s = await addItem(store, 'Weekly', { rrule: 'FREQ=WEEKLY;BYDAY=MO', start: '2026-10-05T09:00' })
+  await expectThrows(() => run(store, { op: 'defer', args: { ref: s.uid.slice(0, 8), date: '2026-10-11' } }), 'series template')
+})

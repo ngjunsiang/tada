@@ -1,0 +1,69 @@
+import type { Store } from '../store.js'
+import type { Ctx } from '../ctx.js'
+import type { Item, ListDayResult, ReviewReport, SearchHit, SnapshotEntry } from '../types.js'
+import { rolloverSweep } from '../rollover.js'
+import { handleAdd, handleCancel, handleDefer, handleDone, handleFocus, handleLink, handleSchedule, handleTag } from './items.js'
+import { handleList, handleReview, handleSearch, handleShow } from './queries.js'
+
+export type Command =
+  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string } }
+  | { op: 'list'; args: { floating?: boolean; day?: string; all?: boolean; tags?: string[] } }
+  | { op: 'show'; args: { ref: string } }
+  | { op: 'done'; args: { ref: string } }
+  | { op: 'cancel'; args: { ref: string } }
+  | { op: 'schedule'; args: { ref: string; when: string; duration?: string } }
+  | { op: 'defer'; args: { ref: string; date: string } }
+  | { op: 'focus'; args: { ref: string; on?: boolean; off?: boolean } }
+  | { op: 'tag'; args: { ref: string; action: 'add' | 'remove'; tag: string } }
+  | { op: 'link'; args: { refs: string[] } }
+  | { op: 'review'; args: { date?: string } }
+  | { op: 'search'; args: { query: string } }
+
+export type CommandResult =
+  | { type: 'item'; item: Item; isTemplate?: boolean }
+  | { type: 'done'; item: Item; snapshotDate: string; alreadyDone: boolean; materialized: boolean }
+  | { type: 'items'; items: Item[]; templates?: Item[] }
+  | { type: 'floating'; date: string; items: Item[] }
+  | { type: 'day'; day: ListDayResult }
+  | { type: 'today'; date: string; floating: Item[]; day: ListDayResult }
+  | { type: 'review'; report: ReviewReport }
+  | { type: 'search'; hits: SearchHit[] }
+
+/**
+ * The one dispatcher (PRD §9.2): CLI, HTTP, and future agents all send
+ * Commands here and get CommandResults back. Every dispatch begins with the
+ * rollover sweep — "first activity after midnight" — which is stateless and
+ * idempotent (PRD §6.2).
+ */
+export async function dispatch(store: Store, cmd: Command, ctx: Ctx): Promise<CommandResult> {
+  await rolloverSweep(store, ctx)
+
+  switch (cmd.op) {
+    case 'add':
+      return { type: 'item', item: await handleAdd(store, cmd, ctx) }
+    case 'list':
+      return await handleList(store, cmd, ctx)
+    case 'show':
+      return await handleShow(store, cmd)
+    case 'done': {
+      const r = await handleDone(store, cmd, ctx)
+      return { type: 'done', item: r.item, snapshotDate: r.snapshotDate, alreadyDone: r.alreadyDone, materialized: r.materialized }
+    }
+    case 'cancel':
+      return { type: 'item', item: await handleCancel(store, cmd, ctx) }
+    case 'schedule':
+      return { type: 'item', item: await handleSchedule(store, cmd, ctx) }
+    case 'defer':
+      return { type: 'item', item: await handleDefer(store, cmd, ctx) }
+    case 'focus':
+      return { type: 'item', item: await handleFocus(store, cmd, ctx) }
+    case 'tag':
+      return { type: 'item', item: await handleTag(store, cmd, ctx) }
+    case 'link':
+      return { type: 'items', items: await handleLink(store, cmd, ctx) }
+    case 'review':
+      return await handleReview(store, cmd, ctx)
+    case 'search':
+      return await handleSearch(store, cmd)
+  }
+}

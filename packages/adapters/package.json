@@ -1,0 +1,25 @@
+{
+  "name": "@tada/adapters",
+  "version": "0.1.0",
+  "description": "tada adapters: FileStore over the JSON layout and the tada CLI",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "tada": "dist/bin/tada.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@tada/core": "0.1.0",
+    "commander": "^13"
+  }
+}

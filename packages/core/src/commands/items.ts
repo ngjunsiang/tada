@@ -1,0 +1,176 @@
+import type { Store } from '../store.js'
+import type { Ctx } from '../ctx.js'
+import type { Command } from './index.js'
+import { ItemSchema, SnapshotEntrySchema, type Item } from '../types.js'
+import { CommandError, conflict } from '../errors.js'
+import { newUid } from '../ids.js'
+import { dayOf, nowNaive, parseDuration, parseWhen } from '../time.js'
+import { resolveEditable, resolveForCompletion } from '../resolve.js'
+
+/** Default duration applied on first scheduling (PRD §11; configurable later). */
+export const DEFAULT_DURATION = 'PT1H'
+
+export function snapshotEntryFrom(item: Item) {
+  return SnapshotEntrySchema.parse({
+    uid: item.uid,
+    kind: item.kind,
+    title: item.title,
+    ...(item.notes !== undefined ? { notes: item.notes } : {}),
+    ...(item.start !== undefined ? { start: item.start } : {}),
+    ...(item.duration !== undefined ? { duration: item.duration } : {}),
+    completedAt: item.completedAt,
+    tags: item.tags,
+  })
+}
+
+export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx: Ctx): Promise<Item> {
+  const a = cmd.args
+  const title = a.title.trim()
+  if (!title) throw new CommandError('title must not be empty')
+  const kind = a.kind ?? 'task'
+
+  const base = {
+    kind,
+    title,
+    ...(a.notes ? { notes: a.notes } : {}),
+    timeZone: ctx.zone,
+    status: 'confirmed' as const,
+    tags: [...new Set(a.tags ?? [])],
+    refs: [],
+    recoveries: [],
+    reschedules: [],
+    createdAt: ctx.now,
+    updatedAt: ctx.now,
+  }
+
+  if (a.rrule) {
+    const rule = a.rrule.trim().replace(/^rrule:/i, '')
+    if (!/^FREQ=/i.test(rule)) throw new CommandError('recurrence rule must contain FREQ=, e.g. "FREQ=WEEKLY;BYDAY=MO"')
+    const start = a.start ? parseWhen(a.start, ctx.zone) : `${ctx.now.slice(0, 10)}T09:00`
+    const template = ItemSchema.parse({
+      ...base,
+      uid: newUid(),
+      start,
+      duration: a.duration ? parseDuration(a.duration) : DEFAULT_DURATION,
+      recurrenceRule: rule,
+    })
+    await store.putTemplate(template)
+    return template
+  }
+
+  const start = a.start ? parseWhen(a.start, ctx.zone) : undefined
+  const item = ItemSchema.parse({
+    ...base,
+    uid: newUid(),
+    ...(start ? { start, duration: a.duration ? parseDuration(a.duration) : DEFAULT_DURATION } : {}),
+    ...(a.defer ? { appearAfter: parseDate(a.defer) } : {}),
+  })
+  await store.putItem(item)
+  return item
+}
+
+function parseDate(s: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    throw new CommandError(`date must be YYYY-MM-DD, got "${s}"`)
+  }
+  return s
+}
+
+export async function handleDone(store: Store, cmd: Command & { op: 'done' }, ctx: Ctx) {
+  const { item, materialized } = await resolveForCompletion(store, cmd.args.ref, ctx)
+  if (item.kind !== 'task') {
+    throw new CommandError(`${item.uid} is an event — events are reconciled in review, not completed`)
+  }
+  if (item.completedAt) {
+    return { item, snapshotDate: dayOf(item.completedAt), alreadyDone: true, materialized: false }
+  }
+  const completedAt = ctx.now
+  const updated: Item = { ...item, completedAt, updatedAt: completedAt }
+  await store.putItem(updated)
+  const snapshotDate = dayOf(completedAt)
+  await store.appendSnapshotEntries(snapshotDate, [snapshotEntryFrom(updated)], ctx.zone)
+  return { item: updated, snapshotDate, alreadyDone: false, materialized }
+}
+
+export async function handleCancel(store: Store, cmd: Command & { op: 'cancel' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  const updated: Item = { ...item, status: 'cancelled', updatedAt: ctx.now }
+  await store.putItem(updated)
+  return updated
+}
+
+export async function handleSchedule(store: Store, cmd: Command & { op: 'schedule' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  const start = parseWhen(cmd.args.when, ctx.zone)
+  const reschedules = [...item.reschedules]
+  if (item.start && item.start !== start) {
+    reschedules.push({ from: item.start, to: start, at: nowNaive(ctx.zone) })
+  }
+  const updated: Item = ItemSchema.parse({
+    ...item,
+    start,
+    duration: cmd.args.duration ? parseDuration(cmd.args.duration) : (item.duration ?? DEFAULT_DURATION),
+    reschedules,
+    updatedAt: ctx.now,
+  })
+  await store.putItem(updated)
+  return updated
+}
+
+export async function handleDefer(store: Store, cmd: Command & { op: 'defer' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  const appearAfter = parseDate(cmd.args.date)
+  const updated: Item = { ...item, appearAfter, updatedAt: ctx.now }
+  await store.putItem(updated)
+  return updated
+}
+
+export async function handleFocus(store: Store, cmd: Command & { op: 'focus' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  if (item.start) throw conflict('focus applies to floating items only (PRD §11)')
+  const next =
+    cmd.args.on !== undefined ? cmd.args.on : cmd.args.off !== undefined ? !cmd.args.off : !item.focus
+  const updated: Item = { ...item, focus: next, updatedAt: ctx.now }
+  await store.putItem(updated)
+  return updated
+}
+
+export async function handleTag(store: Store, cmd: Command & { op: 'tag' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  const tag = cmd.args.tag.trim()
+  if (!tag) throw new CommandError('tag must not be empty')
+  let tags: string[]
+  if (cmd.args.action === 'add') {
+    if (item.tags.includes(tag)) return item
+    tags = [...item.tags, tag]
+  } else {
+    if (!item.tags.includes(tag)) return item
+    tags = item.tags.filter((t) => t !== tag)
+  }
+  const updated: Item = { ...item, tags, updatedAt: ctx.now }
+  await store.putItem(updated)
+  return updated
+}
+
+/** Bidirectional plain refs among all listed items (PRD §8). */
+export async function handleLink(store: Store, cmd: Command & { op: 'link' }, ctx: Ctx): Promise<Item[]> {
+  const refs = cmd.args.refs
+  if (refs.length < 2) throw new CommandError('link needs at least two item refs')
+  const items = []
+  for (const ref of refs) items.push(await resolveEditable(store, ref))
+  const uids = new Set(items.map((i) => i.uid))
+  if (uids.size !== items.length) throw new CommandError('cannot link an item to itself')
+
+  const updated: Item[] = []
+  for (const item of items) {
+    const others = items.filter((o) => o.uid !== item.uid)
+    const existing = new Set(item.refs.map((r) => `${r.rel}:${r.uid}`))
+    const additions = others
+      .filter((o) => !existing.has(`relates-to:${o.uid}`))
+      .map((o) => ({ rel: 'relates-to', uid: o.uid }))
+    const next: Item = { ...item, refs: [...item.refs, ...additions], updatedAt: ctx.now }
+    await store.putItem(next)
+    updated.push(next)
+  }
+  return updated
+}

@@ -1,0 +1,175 @@
+import type { Store } from '../store.js'
+import type { Ctx } from '../ctx.js'
+import type { Command } from './index.js'
+import type {
+  Item,
+  ListDayResult,
+  ReviewEventRow,
+  ReviewFloatedRow,
+  ReviewOutcome,
+  ReviewReport,
+  SearchHit,
+} from '../types.js'
+import { CommandError } from '../errors.js'
+import { dayOf } from '../time.js'
+import type { LocalDate } from '../types.js'
+import { occurrencesOnDay } from '../recurrence.js'
+import { resolveAny } from '../resolve.js'
+
+function hasAllTags(tags: string[], filter?: string[]): boolean {
+  if (!filter || filter.length === 0) return true
+  return filter.every((t) => tags.includes(t))
+}
+
+function isDeferred(item: Item, day: LocalDate): boolean {
+  return item.appearAfter !== undefined && item.appearAfter > day
+}
+
+export function floatingItems(items: Item[], today: LocalDate): Item[] {
+  return items
+    .filter(
+      (i) =>
+        !i.start &&
+        !i.completedAt &&
+        i.status !== 'cancelled' &&
+        !isDeferred(i, today),
+    )
+    .sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false) || a.createdAt.localeCompare(b.createdAt))
+}
+
+export async function dayView(store: Store, day: LocalDate): Promise<ListDayResult> {
+  const scheduled = (await store.listItems())
+    .filter((i) => i.start && dayOf(i.start) === day && !isDeferred(i, day))
+    .sort((a, b) => (a.start ?? '').localeCompare(b.start ?? '') || a.createdAt.localeCompare(b.createdAt))
+  const occurrences = await occurrencesOnDay(store, day)
+  const snap = await store.getSnapshot(day)
+  const done = [...(snap?.entries ?? [])].sort((a, b) => a.completedAt.localeCompare(b.completedAt))
+  return { date: day, scheduled, occurrences, done }
+}
+
+export async function handleList(store: Store, cmd: Command & { op: 'list' }, ctx: Ctx) {
+  const a = cmd.args
+  const modes = [a.floating, a.day !== undefined, a.all].filter(Boolean).length
+  if (modes > 1) throw new CommandError('--floating, --day and --all are mutually exclusive')
+  const today = ctx.now.slice(0, 10)
+
+  if (a.floating) {
+    const items = floatingItems(await store.listItems(), today).filter((i) =>
+      hasAllTags(i.tags, a.tags),
+    )
+    return { type: 'floating' as const, date: today, items }
+  }
+  if (a.day !== undefined) {
+    const day = a.day
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new CommandError('--day must be YYYY-MM-DD')
+    const result = await dayView(store, day)
+    if (a.tags) {
+      result.scheduled = result.scheduled.filter((i) => hasAllTags(i.tags, a.tags))
+      result.done = result.done.filter((e) => hasAllTags(e.tags, a.tags))
+      // occurrences inherit template tags lazily; keep them unfiltered in v0.1
+    }
+    return { type: 'day' as const, day: result }
+  }
+  if (a.all) {
+    const items = (await store.listItems())
+      .filter((i) => hasAllTags(i.tags, a.tags))
+      .sort((a2, b) => b.createdAt.localeCompare(a2.createdAt))
+    const templates = (await store.listTemplates())
+      .filter((i) => hasAllTags(i.tags, a.tags))
+      .sort((a2, b) => b.createdAt.localeCompare(a2.createdAt))
+    return { type: 'items' as const, items, templates }
+  }
+  // default: today — the frame plus the day
+  const floating = floatingItems(await store.listItems(), today).filter((i) =>
+    hasAllTags(i.tags, a.tags),
+  )
+  const day = await dayView(store, today)
+  return { type: 'today' as const, date: today, floating, day }
+}
+
+export async function handleShow(store: Store, cmd: Command & { op: 'show' }) {
+  const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
+  return { type: 'item' as const, item, isTemplate }
+}
+
+export async function handleReview(store: Store, cmd: Command & { op: 'review' }, ctx: Ctx): Promise<{ type: 'review'; report: ReviewReport }> {
+  const date: LocalDate = cmd.args.date ?? ctx.now.slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new CommandError('date must be YYYY-MM-DD')
+
+  const events: ReviewEventRow[] = []
+  for (const item of await store.listItems()) {
+    const onDayByStart = item.start && dayOf(item.start) === date
+    const rescheduledFromDay = item.reschedules.some((r) => dayOf(r.from) === date)
+    if (!onDayByStart && !rescheduledFromDay) continue
+
+    const reschedFromDay = [...item.reschedules]
+      .filter((r) => dayOf(r.from) === date)
+      .sort((a, b) => a.at.localeCompare(b.at))
+      .at(-1)
+
+    let outcome: ReviewOutcome
+    let rescheduledTo: string | undefined
+    if (item.completedAt && dayOf(item.completedAt) === date) {
+      outcome = 'done'
+    } else if (item.status === 'cancelled') {
+      outcome = 'cancelled'
+    } else if (reschedFromDay) {
+      outcome = 'rescheduled'
+      rescheduledTo = item.start
+    } else if (onDayByStart) {
+      outcome = item.kind === 'event' ? 'unreviewed' : 'open'
+    } else {
+      continue
+    }
+    events.push({ item, outcome, rescheduledTo })
+  }
+  events.sort((a, b) => (a.item.start ?? '').localeCompare(b.item.start ?? ''))
+
+  // Separate pass: swept items have no start left, so they never enter the
+  // events loop above — floated rows key purely on recovery markers.
+  const floated: ReviewFloatedRow[] = []
+  for (const item of await store.listItems()) {
+    for (const r of item.recoveries.filter((r) => r.date === date)) {
+      floated.push({ item, was: r.scheduledStart })
+    }
+  }
+
+  const snap = await store.getSnapshot(date)
+  const done = [...(snap?.entries ?? [])].sort((a, b) => a.completedAt.localeCompare(b.completedAt))
+
+  return {
+    type: 'review',
+    report: { date, zone: ctx.zone, events, done, floated },
+  }
+}
+
+export async function handleSearch(store: Store, cmd: Command & { op: 'search' }): Promise<{ type: 'search'; hits: SearchHit[] }> {
+  const terms = cmd.args.query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (terms.length === 0) throw new CommandError('empty query')
+  // Full-text across title/notes/tags (PRD §7.4): one haystack, all terms must appear.
+  const matches = (hay: string): boolean => terms.every((t) => hay.includes(t))
+  const itemHay = (i: Item): string => [i.title, i.notes ?? '', ...i.tags].join(' ').toLowerCase()
+  const itemMatches = (i: Item): boolean => matches(itemHay(i))
+
+  const hits: SearchHit[] = []
+  for (const item of await store.listItems()) {
+    if (itemMatches(item)) {
+      hits.push({ source: 'item', uid: item.uid, title: item.title, item })
+    }
+  }
+  for (const t of await store.listTemplates()) {
+    if (itemMatches(t)) {
+      hits.push({ source: 'series', uid: t.uid, title: t.title, item: t })
+    }
+  }
+  for (const date of await store.listSnapshotDates()) {
+    const snap = await store.getSnapshot(date)
+    for (const e of snap?.entries ?? []) {
+      const hay = [e.title, e.notes ?? '', ...e.tags].join(' ').toLowerCase()
+      if (matches(hay)) {
+        hits.push({ source: 'snapshot', uid: e.uid, title: e.title, date, entry: e })
+      }
+    }
+  }
+  return { type: 'search', hits: hits.slice(0, 100) }
+}

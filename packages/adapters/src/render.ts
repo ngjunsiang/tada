@@ -1,0 +1,159 @@
+import type { CommandResult, Item, Occurrence, ReviewReport, SearchHit } from '@tada/core'
+import { formatDurationHuman } from '@tada/core'
+
+const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR
+const c = (code: string, s: string): string => (useColor ? `\x1b[${code}m${s}\x1b[0m` : s)
+const dim = (s: string) => c('2', s)
+const bold = (s: string) => c('1', s)
+const green = (s: string) => c('32', s)
+const red = (s: string) => c('31', s)
+const yellow = (s: string) => c('33', s)
+
+const uid8 = (uid: string): string => uid.slice(0, 8)
+const hhmm = (naive: string): string => naive.slice(11)
+
+function glyphFor(item: Item): string {
+  if (item.completedAt) return green('[x]')
+  if (item.status === 'cancelled') return red('✗')
+  return item.kind === 'task' ? '[ ]' : yellow('·')
+}
+
+function describeWhen(item: Item): string {
+  if (item.start) {
+    const dur = item.duration ? ` (${formatDurationHuman(item.duration)})` : ''
+    return `  ${item.start.replace('T', ' ')}${dur}`
+  }
+  if (item.completedAt) return `  done ${item.completedAt.replace('T', ' ')}`
+  if (item.status === 'cancelled') return ''
+  return `  ${dim('floating')}`
+}
+
+function describeFlags(item: Item): string {
+  const f: string[] = []
+  if (item.focus) f.push(green('★'))
+  if (item.recurrenceRule) f.push(`↻ ${item.recurrenceRule}`)
+  if (item.recurrenceOf) f.push(`↻${uid8(item.recurrenceOf)}`)
+  if (item.appearAfter) f.push(`⏵from ${item.appearAfter}`)
+  if (item.recoveries.length > 0) f.push(`↩×${item.recoveries.length}`)
+  for (const t of item.tags) f.push(dim(`#${t}`))
+  return f.length ? `  ${dim(f.join(' '))}` : ''
+}
+
+export function itemLine(item: Item): string {
+  const title = item.completedAt || item.status === 'cancelled' ? dim(item.title) : item.title
+  return `${dim(uid8(item.uid))}  ${glyphFor(item)} ${title}${describeWhen(item)}${describeFlags(item)}`
+}
+
+function occurrenceLine(o: Occurrence): string {
+  const dur = o.duration ? ` (${formatDurationHuman(o.duration)})` : ''
+  return `${dim(`↻ ${uid8(o.templateUid)}`)}  ${o.title}  ${dim(`${o.start.replace('T', ' ')}${dur}`)}`
+}
+
+function entryLine(e: { uid: string; title: string; completedAt: string; tags: string[] }): string {
+  const tags = e.tags.length ? `  ${dim(e.tags.map((t) => `#${t}`).join(' '))}` : ''
+  return `${dim(uid8(e.uid))}  ${green('[x]')} ${dim(e.title)}  ${dim(`done ${e.completedAt.replace('T', ' ')}`)}${tags}`
+}
+
+function section(title: string, lines: string[]): string[] {
+  if (lines.length === 0) return []
+  return [bold(title), ...lines.map((l) => `  ${l}`), '']
+}
+
+function renderDayParts(day: { scheduled: Item[]; occurrences: Occurrence[]; done: { uid: string; title: string; completedAt: string; tags: string[] }[] }): string[] {
+  const out: string[] = []
+  out.push(...section(`scheduled (${day.scheduled.length})`, day.scheduled.map(itemLine)))
+  if (day.occurrences.length > 0) {
+    out.push(
+      ...section(
+        `series occurrences (${day.occurrences.length})`,
+        day.occurrences.map(occurrenceLine),
+      ),
+    )
+    out.push(dim('  (complete one with: tada done <uid>@<start>)'), '')
+  }
+  out.push(...section(`done (${day.done.length})`, day.done.map(entryLine)))
+  return out
+}
+
+function renderReview(report: ReviewReport): string[] {
+  const out: string[] = [bold(`review — ${report.date} (${report.zone})`), '']
+  const marks: Record<string, string> = {
+    done: green('✓'),
+    cancelled: red('✗'),
+    rescheduled: yellow('↻'),
+    unreviewed: yellow('?'),
+    open: '[ ]',
+  }
+  const lines = report.events.map((row) => {
+    const start = row.item.start ? row.item.start.replace('T', ' ') : ''
+    let extra = ''
+    if (row.outcome === 'rescheduled') extra = dim(` → ${row.rescheduledTo?.replace('T', ' ')}`)
+    if (row.outcome === 'unreviewed') {
+      extra = dim(`  — happened? leave it · didn't: tada cancel ${uid8(row.item.uid)} · move: tada schedule ${uid8(row.item.uid)} <when>`)
+    }
+    if (row.outcome === 'open') extra = dim('  — later today, or already floated after midnight')
+    return `${marks[row.outcome]} ${start}  ${row.item.title}${extra}`
+  })
+  out.push(...section('on this day', lines))
+
+  out.push(
+    ...section(
+      'floated from this day (rollover)',
+      report.floated.map(
+        (f) =>
+          `${itemLine(f.item)}  ${dim(`(was ${f.was.replace('T', ' ')}) — move: tada schedule ${uid8(f.item.uid)} <when>`)}`,
+      ),
+    ),
+  )
+  out.push(...section(`done this day (${report.done.length})`, report.done.map(entryLine)))
+  return out
+}
+
+function renderSearchHits(hits: SearchHit[]): string[] {
+  return hits.map((h) => {
+    const where = h.source === 'snapshot' ? `${h.source} ${h.date}` : h.source
+    return `${dim(`[${where}]`)} ${dim(uid8(h.uid))}  ${h.title}`
+  })
+}
+
+export function renderResult(result: CommandResult): string {
+  switch (result.type) {
+    case 'item': {
+      const head = result.isTemplate ? bold('series template') : null
+      const lines = result.item.notes ? [itemLine(result.item), '', ...result.item.notes.split('\n').map((l) => dim(`  ${l}`))] : [itemLine(result.item)]
+      return (head ? [head, ''] : []).concat(lines).join('\n')
+    }
+    case 'done': {
+      const notes: string[] = []
+      if (result.materialized) notes.push(dim('occurrence materialized from series'))
+      if (result.alreadyDone) notes.push(yellow('already done'))
+      notes.push(green(`→ snapshot ${result.snapshotDate}`))
+      return [itemLine(result.item), ...notes.map((n) => `  ${n}`)].join('\n')
+    }
+    case 'items': {
+      const out: string[] = []
+      out.push(...section(`items (${result.items.length})`, result.items.map(itemLine)))
+      if (result.templates) {
+        out.push(...section(`series (${result.templates.length})`, result.templates.map(itemLine)))
+      }
+      return out.join('\n').trimEnd()
+    }
+    case 'floating':
+      return [bold(`floating frame — ${result.date} (${result.items.length})`), '', ...(result.items.length ? result.items.map(itemLine) : [dim('  (empty)')])].join('\n')
+    case 'day':
+      return [bold(`day ${result.day.date}`), '', ...renderDayParts(result.day)].join('\n').trimEnd()
+    case 'today':
+      return [
+        bold(`today ${result.date}`),
+        '',
+        ...section(`floating frame (${result.floating.length})`, result.floating.length ? result.floating.map(itemLine) : [dim('(empty)')]),
+        ...renderDayParts(result.day),
+      ].join('\n').trimEnd()
+    case 'review':
+      return renderReview(result.report).join('\n').trimEnd()
+    case 'search':
+      return result.hits.length
+        ? renderSearchHits(result.hits).join('\n')
+        : dim('no matches')
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "name": "tada",
+  "private": true,
+  "version": "0.1.0",
+  "description": "tada — local-first todo app and journaling calendar",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "npm run build -w @tada/core && npm run build -w @tada/adapters",
+    "test": "npm run test -w @tada/core && npm run test -w @tada/adapters",
+    "tada": "node packages/adapters/dist/bin/tada.js"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3",
+    "@types/node": "^24",
+    "tsx": "^4",
+    "typescript": "^5"
+  }
+}

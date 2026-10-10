@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.tsbuildinfo
+# private TickTick export — never commit
+/reference/
