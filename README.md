@@ -86,5 +86,6 @@ addressed as `<uid>@<YYYY-MM-DDTHH:MM>`.
   millisecond (batch imports) — use longer prefixes or full uids there.
 - `tada serve` / web UI not built yet; CLI is the only shell.
 - Default scheduled duration is a fixed 60 min; no config file yet.
-- TickTick import is driven manually through the CLI at migration time
-  (format decoded in `reference/ticktick-*/README.md`).
+- TickTick import is agent-driven (no dedicated command); the handoff prompt
+  for that session is [IMPORT_PROMPT.md](IMPORT_PROMPT.md), and the export
+  format is decoded in `reference/ticktick-*/README.md`.
