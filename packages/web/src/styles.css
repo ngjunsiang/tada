@@ -284,3 +284,22 @@ button.mini:hover { color: var(--ink); background: var(--accent-soft); }
 .dialog-uid { margin-top: 10px; display: flex; align-items: center; gap: 10px; }
 .dialog-uid code { font-size: 10px; color: var(--muted); }
 .dialog-actions { margin-left: auto; display: flex; gap: 6px; }
+
+/* --- mobile (installed PWA / narrow screens) --- */
+@media (max-width: 720px) {
+  /* page scroll instead of the desktop app-shell's nested scroll boxes */
+  html, body, #root { height: auto; min-height: 100dvh; }
+
+  .topbar { flex-wrap: wrap; gap: 6px 10px; }
+  .datenav { flex-wrap: wrap; }
+  .datenav .today-btn { min-width: 0; }
+  .searchbar { order: 9; flex: 1 1 100%; max-width: none; margin-left: 0; }
+
+  .main { flex-direction: column; }
+  .content { flex: none; overflow: visible; }
+  .timeline-scroll { max-height: none; overflow-y: visible; }
+  .frame { width: auto; border-left: none; border-top: 1px solid var(--line); }
+  .frame-list { overflow-y: visible; }
+
+  .done-row, .review-row { padding-left: 12px; padding-right: 12px; }
+}
