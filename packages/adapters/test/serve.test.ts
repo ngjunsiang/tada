@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict'
+import { promises as fs } from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { test, after } from 'node:test'
+import { DateTime } from 'luxon'
+
+// The server resolves the store via TADA_HOME at open() time — point it at a
+// fresh temp dir before importing anything that touches it.
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tada-serve-test-'))
+process.env.TADA_HOME = dir
+
+const { startServe, DEFAULT_PORT } = await import('../src/serve.js')
+
+// Minimal fake bundle so static serving and the SPA fallback are exercisable.
+const fakeDist = path.join(dir, 'webdist')
+await fs.mkdir(fakeDist, { recursive: true })
+await fs.writeFile(path.join(fakeDist, 'index.html'), '<!doctype html><title>tada</title>', 'utf8')
+
+const srv = await startServe({ port: 0, webDist: fakeDist })
+const base = `http://127.0.0.1:${srv.port}`
+
+after(async () => {
+  await srv.close()
+  await fs.rm(dir, { recursive: true, force: true })
+})
+
+const post = async (op: string, args: unknown) =>
+  fetch(`${base}/cmd`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ op, args }),
+  })
+
+test('health reports tada, version, store root, and zone', async () => {
+  const res = await fetch(`${base}/health`)
+  assert.equal(res.status, 200)
+  const body = (await res.json()) as { ok: boolean; tada: boolean; root: string; zone: string; version: string }
+  assert.equal(body.ok, true)
+  assert.equal(body.tada, true)
+  assert.equal(body.root, dir)
+  assert.ok(body.version.length > 0)
+  assert.ok(/^[A-Za-z_]+\/[A-Za-z_]+$/.test(body.zone))
+})
+
+test('POST /cmd add → list → done round-trips through the dispatcher', async () => {
+  const added = await post('add', { title: 'serve test task' })
+  assert.equal(added.status, 200)
+  const addedBody = (await added.json()) as { ok: boolean; result: { type: string; item: { uid: string } } }
+  assert.equal(addedBody.ok, true)
+  assert.equal(addedBody.result.type, 'item')
+  const uid = addedBody.result.item.uid
+
+  const listed = await post('list', { floating: true })
+  const listBody = (await listed.json()) as { result: { type: string; items: { uid: string }[] } }
+  assert.equal(listBody.result.type, 'floating')
+  assert.ok(listBody.result.items.some((i) => i.uid === uid))
+
+  const done = await post('done', { ref: uid })
+  assert.equal(done.status, 200)
+  const doneBody = (await done.json()) as { result: { type: string; snapshotDate: string; alreadyDone: boolean } }
+  assert.equal(doneBody.result.type, 'done')
+  assert.equal(doneBody.result.alreadyDone, false)
+  const today = DateTime.now().setZone('Asia/Singapore').toISODate()
+  assert.equal(doneBody.result.snapshotDate, today)
+
+  // The snapshot file landed in the store the server was opened on.
+  const snap = JSON.parse(await fs.readFile(path.join(dir, 'snapshots', `${today}.json`), 'utf8'))
+  assert.ok(snap.entries.some((e: { uid: string }) => e.uid === uid))
+})
+
+test('command errors map to status codes: validation 400, not_found 404, conflict 409', async () => {
+  const badOp = await post('nope', {})
+  assert.equal(badOp.status, 400)
+  assert.equal(((await badOp.json()) as { code: string }).code, 'validation')
+
+  const missing = await post('show', { ref: 'zzzzzzzz' })
+  assert.equal(missing.status, 404)
+  assert.equal(((await missing.json()) as { code: string }).code, 'not_found')
+
+  // conflict: focusing a scheduled item is rejected (PRD §11)
+  const add = await post('add', { title: 'sched', start: '2030-01-01T09:00' })
+  const { result } = (await add.json()) as { result: { item: { uid: string } } }
+  const focus = await post('focus', { ref: result.item.uid, on: true })
+  assert.equal(focus.status, 409)
+  assert.equal(((await focus.json()) as { code: string }).code, 'conflict')
+})
+
+test('invalid JSON body is a 400, other methods a 405', async () => {
+  const res = await fetch(`${base}/cmd`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{oops' })
+  assert.equal(res.status, 400)
+
+  const put = await fetch(`${base}/cmd`, { method: 'PUT' })
+  assert.equal(put.status, 405)
+})
+
+test('static: shell at /, SPA fallback for paths, 404 for missing assets', async () => {
+  const root = await fetch(`${base}/`)
+  assert.equal(root.status, 200)
+  assert.match(await root.text(), /<title>tada<\/title>/)
+
+  const spa = await fetch(`${base}/some/client/route`)
+  assert.equal(spa.status, 200)
+  assert.match(spa.headers.get('content-type') ?? '', /text\/html/)
+
+  const missingAsset = await fetch(`${base}/missing-12345.js`)
+  assert.equal(missingAsset.status, 404)
+})
+
+test('missing web bundle yields a 503 with a build hint', async () => {
+  const bare = await startServe({ port: 0, webDist: path.join(dir, 'no-web-dist') })
+  try {
+    const res = await fetch(`http://127.0.0.1:${bare.port}/`)
+    assert.equal(res.status, 503)
+    const body = (await res.json()) as { error: string }
+    assert.match(body.error, /@tada\/web/)
+  } finally {
+    await bare.close()
+  }
+})
+
+test('DEFAULT_PORT is the documented 7427', () => {
+  assert.equal(DEFAULT_PORT, 7427)
+})

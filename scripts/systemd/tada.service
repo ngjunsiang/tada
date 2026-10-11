@@ -1,0 +1,14 @@
+[Unit]
+Description=tada — day planner web server + command bridge (single writer)
+After=network-online.target
+
+[Service]
+# Runs the workspace-built CLI via the ~/.local/bin wrapper; data root
+# defaults to ~/.local/share/tada. The serve process is the single writer
+# while it runs — keep exactly one instance.
+ExecStart=%h/.local/bin/tada serve --port 7427
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

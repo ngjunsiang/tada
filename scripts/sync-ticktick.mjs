@@ -1,0 +1,352 @@
+#!/usr/bin/env node
+// Daily TickTick → tada sync (TickTick is master until tada has a mobile story).
+//
+//   pull:   new TickTick tasks        → tada items / series templates (same mapping as the import)
+//           edits to open tasks       → mirrored into tada
+//           tasks completed remotely  → marked done + snapshot entry (read-only history)
+//           tasks deleted remotely    → item file removed from tada (open tasks only;
+//                                       completed history is never deleted — snapshots are
+//                                       immutable and the CLI cannot enumerate old completions)
+//   push:   tasks checked off in tada → completed in TickTick first, so master and
+//           mirror agree (disable with TADA_SYNC_NO_PUSH=1)
+//
+// Idempotent via ~/.local/share/tada/import/ticktick-map.json (section "sync"
+// tracks the last successful run). Safe to re-run any time:
+//   node scripts/sync-ticktick.mjs            # real run
+//   TADA_SYNC_DRY_RUN=1 node scripts/...      # print the plan, write nothing
+//
+// If a tada serve is running on the same store, its read cache is refreshed
+// via POST /reload at the end.
+import { promises as fs } from 'node:fs'
+import { execFile as execFileCb } from 'node:child_process'
+import { promisify } from 'node:util'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { DateTime } from 'luxon'
+import { v7 as uuidv7 } from 'uuid'
+import { FileStore } from '/home/kureshii/ngjunsiang/tada/packages/adapters/dist/index.js'
+
+const execFile = promisify(execFileCb)
+const DRY_RUN = process.env.TADA_SYNC_DRY_RUN === '1'
+const NO_PUSH = process.env.TADA_SYNC_NO_PUSH === '1'
+const JOURNAL_ZONE = 'Asia/Singapore'
+const DEFAULT_DURATION = 'PT1H'
+const ALL_DAY_TIME = '09:00'
+const REPO = '/home/kureshii/ngjunsiang/tada'
+const SERVER_BASE = process.env.TADA_SERVER_URL ?? 'http://127.0.0.1:7427'
+// 200 most-recent cap on `task completed` — warn at the ceiling
+const COMPLETED_CAP = 200
+
+const stats = { pushed: 0, completedNew: 0, completedTransition: 0, added: 0, updated: 0, removed: 0, skippedArchived: 0 }
+const warnings = []
+
+const tt = async (args) => {
+  const { stdout } = await execFile('ticktick', args, { maxBuffer: 64 * 1024 * 1024 })
+  return JSON.parse(stdout)
+}
+
+// --- conversions (identical to reference/migration/import.mjs) -------------
+
+const toNaive = (instant, zone) => DateTime.fromISO(instant, { zone }).toFormat("yyyy-MM-dd'T'HH:mm")
+
+const startOf = (t) => {
+  if (!t.startDate) return undefined
+  const dt = DateTime.fromISO(t.startDate, { zone: t.timeZone || JOURNAL_ZONE })
+  return t.isAllDay ? `${dt.toFormat('yyyy-MM-dd')}T${ALL_DAY_TIME}` : dt.toFormat("yyyy-MM-dd'T'HH:mm")
+}
+
+const normTag = (s) => s.replace(/\u00a0/g, ' ')
+
+const tagsOf = (t, projectNames) => {
+  const out = []
+  const pn = projectNames[t.projectId]
+  if (pn) out.push(normTag(pn))
+  for (const g of t.tags ?? []) if (g && !out.includes(g)) out.push(g)
+  return out
+}
+
+const notesOf = (t) => {
+  const parts = []
+  for (const k of ['desc', 'content']) {
+    const v = t[k]
+    if (typeof v === 'string' && v.trim()) parts.push(v.replace(/\r\n/g, '\n').trim())
+  }
+  const bullets = (t.items ?? [])
+    .filter((i) => typeof i.title === 'string' && i.title.trim())
+    .map((i) => `- ${i.title.replace(/\s*\n\s*/g, ' ').trim()}`)
+  if (bullets.length) parts.push(bullets.join('\n'))
+  return parts.length ? parts.join('\n\n') : undefined
+}
+
+/** Build a tada Item from a live TickTick record (open or completed). */
+function buildItem(t, uid, projectNames, now, completedAt) {
+  const item = {
+    uid,
+    kind: 'task',
+    title: t.title.trim() || '(untitled)',
+    timeZone: t.timeZone || JOURNAL_ZONE,
+    status: 'confirmed',
+    tags: tagsOf(t, projectNames),
+  }
+  const notes = notesOf(t)
+  if (notes) item.notes = notes
+  const start = startOf(t)
+  if (start) { item.start = start; item.duration = DEFAULT_DURATION }
+  if (completedAt) item.completedAt = completedAt
+  item.createdAt = t.createdTime ? toNaive(t.createdTime, item.timeZone) : now
+  item.updatedAt = t.modifiedTime ? toNaive(t.modifiedTime, item.timeZone) : now
+  return item
+}
+
+const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b)
+
+// --- main -------------------------------------------------------------------
+
+const store = await FileStore.open()
+const importDir = path.join(store.root, 'import')
+await fs.mkdir(importDir, { recursive: true })
+const mapPath = path.join(importDir, 'ticktick-map.json')
+const logPath = path.join(importDir, 'sync-log.jsonl')
+
+let map
+try {
+  map = JSON.parse(await fs.readFile(mapPath, 'utf8'))
+} catch {
+  console.error(`fatal: map file missing at ${mapPath} — run the import first (reference/migration/import.mjs)`)
+  process.exit(1)
+}
+map.open ??= {}
+map.completed ??= {}
+map.sync ??= { lastSuccess: '2026-10-10T14:42:52Z' } // export time; everything before is already imported
+
+const atomicWrite = async (file, data) => {
+  const tmp = `${file}.tmp-${process.pid}`
+  await fs.writeFile(tmp, data, 'utf8')
+  await fs.rename(tmp, file)
+}
+
+// 1. is a tada serve running on THIS store? (refresh its cache at the end)
+let serverRoot = null
+try {
+  const res = await fetch(`${SERVER_BASE}/health`, { signal: AbortSignal.timeout(500) })
+  const info = await res.json()
+  if (info?.tada && info.root === store.root) serverRoot = SERVER_BASE
+} catch { /* no server */ }
+
+// 2. live projects → active (adds/updates) vs closed (removal-check only)
+const projects = await tt(['project', 'list', '--json'])
+const projectNames = Object.fromEntries(projects.map((p) => [p.id, p.name]))
+const activeIds = new Set(projects.filter((p) => !p.closed).map((p) => p.id))
+const closedIds = projects.filter((p) => p.closed).map((p) => p.id)
+
+// 3. live open set: default filter covers active projects + inbox
+const liveOpenActive = await tt(['task', 'filter', '--status', '0', '--json'])
+const liveOpenById = new Map(liveOpenActive.map((t) => [t.id, t]))
+for (const pid of closedIds) {
+  const rows = await tt(['task', 'filter', '--projects', pid, '--status', '0', '--json'])
+  for (const t of rows) liveOpenById.set(t.id, t)
+}
+
+// 4. push tada-side completions so master agrees before we pull
+if (!NO_PUSH && !DRY_RUN) {
+  for (const [ttId, entry] of Object.entries(map.open)) {
+    if (entry.type !== 'item') continue
+    const item = await store.getItem(entry.uid)
+    if (!item?.completedAt) continue
+    const live = liveOpenById.get(ttId)
+    if (!live) continue // gone remotely anyway; pull flow resolves it
+    await execFile('ticktick', ['task', 'complete', live.projectId, ttId])
+    stats.pushed++
+    console.log(`push: completed in TickTick — ${item.title.slice(0, 60)}`)
+  }
+  // the open set just changed under us (pushed tasks left it) — refetch
+  liveOpenActive.splice(0, liveOpenActive.length, ...(await tt(['task', 'filter', '--status', '0', '--json'])))
+  liveOpenById.clear()
+  for (const t of liveOpenActive) liveOpenById.set(t.id, t)
+  for (const pid of closedIds) {
+    for (const t of await tt(['task', 'filter', '--projects', pid, '--status', '0', '--json'])) liveOpenById.set(t.id, t)
+  }
+} else if (DRY_RUN) {
+  for (const [ttId, entry] of Object.entries(map.open)) {
+    if (entry.type !== 'item') continue
+    const item = await store.getItem(entry.uid)
+    if (item?.completedAt && liveOpenById.has(ttId)) {
+      console.log(`push (dry): would complete in TickTick — ${item.title.slice(0, 60)}`)
+      stats.pushed++
+    }
+  }
+}
+
+// 5. completions since the last successful run (fetched AFTER pushes)
+const since = DateTime.fromISO(map.sync.lastSuccess, { zone: 'UTC' }).minus({ hours: 1 }).toFormat("yyyy-MM-dd'T'HH:mm:ss'Z'")
+const completedSince = await tt(['task', 'completed', '--start-date', since, '--json'])
+if (completedSince.length >= COMPLETED_CAP) {
+  warnings.push(`completed fetch hit the ${COMPLETED_CAP}-record cap — some completions may be missed; run again soon`)
+}
+
+const completedIds = new Set(Object.keys(map.completed).map((k) => k.split('|')[0]))
+const justCompleted = new Set(completedSince.map((r) => r.id))
+const now = DateTime.now().setZone(JOURNAL_ZONE).toFormat("yyyy-MM-dd'T'HH:mm")
+
+// 6. pull completions
+for (const rec of completedSince) {
+  const key = `${rec.id}|${rec.completedTime}`
+  if (map.completed[key]) continue
+  const zone = rec.timeZone || JOURNAL_ZONE
+  const completedAt = toNaive(rec.completedTime, zone)
+  const entry = map.open[rec.id]
+
+  if (entry?.type === 'item') {
+    // open in tada → mark the existing item done (master fields win before freeze)
+    const item = await store.getItem(entry.uid)
+    if (item && !item.completedAt) {
+      const fresh = { ...item, title: rec.title.trim() || item.title, tags: tagsOf(rec, projectNames) }
+      const notes = notesOf(rec)
+      if (notes) fresh.notes = notes
+      const start = startOf(rec)
+      if (start) { fresh.start = start; fresh.duration = DEFAULT_DURATION }
+      fresh.completedAt = completedAt
+      fresh.updatedAt = completedAt
+      if (!DRY_RUN) {
+        await store.putItem(fresh)
+        await store.appendSnapshotEntries(completedAt.slice(0, 10), [{
+          uid: fresh.uid, kind: 'task', title: fresh.title,
+          ...(fresh.notes ? { notes: fresh.notes } : {}),
+          ...(fresh.start ? { start: fresh.start, duration: DEFAULT_DURATION } : {}),
+          completedAt, tags: fresh.tags,
+        }], JOURNAL_ZONE)
+      }
+      stats.completedTransition++
+      console.log(`done: ${fresh.title.slice(0, 60)} → ${completedAt}`)
+    }
+    map.completed[key] = entry.uid
+    completedIds.add(rec.id)
+    delete map.open[rec.id]
+    continue
+  }
+
+  // not an open tada item → new read-only history record
+  // (recurring templates keep serving: TickTick mints a new id for the next instance)
+  const uid = uuidv7()
+  const item = buildItem(rec, uid, projectNames, now, completedAt)
+  if (entry?.type === 'template') item.recurrenceOf = entry.uid
+  if (!DRY_RUN) {
+    await store.putItem(item)
+    await store.appendSnapshotEntries(completedAt.slice(0, 10), [{
+      uid, kind: 'task', title: item.title,
+      ...(item.notes ? { notes: item.notes } : {}),
+      ...(item.start ? { start: item.start, duration: DEFAULT_DURATION } : {}),
+      completedAt, tags: item.tags,
+    }], JOURNAL_ZONE)
+  }
+  map.completed[key] = uid
+  completedIds.add(rec.id)
+  stats.completedNew++
+  console.log(`archived: ${item.title.slice(0, 60)} → ${completedAt}`)
+}
+
+// 7. pull open adds + edits (active projects only — archived stays frozen per user decision)
+for (const rec of liveOpenActive) {
+  const entry = map.open[rec.id]
+  if (!entry) {
+    if (completedIds.has(rec.id) || justCompleted.has(rec.id)) continue // completed before or during this run
+    const uid = uuidv7()
+    const item = buildItem(rec, uid, projectNames, now)
+    if (rec.repeatFlag) {
+      item.recurrenceRule = rec.repeatFlag.replace(/^RRULE:/, '')
+      delete item.start
+      const start = startOf(rec)
+      if (start) { item.start = start; item.duration = DEFAULT_DURATION }
+      if (!DRY_RUN) await store.putTemplate(item)
+      map.open[rec.id] = { uid, type: 'template' }
+    } else {
+      if (!DRY_RUN) await store.putItem(item)
+      map.open[rec.id] = { uid, type: 'item' }
+    }
+    stats.added++
+    console.log(`added: ${item.title.slice(0, 60)}${rec.repeatFlag ? ' (series)' : ''}`)
+    continue
+  }
+
+  // known task — mirror master edits into the stored item/template
+  const stored = entry.type === 'template' ? await store.getTemplate(entry.uid) : await store.getItem(entry.uid)
+  if (!stored || stored.completedAt) continue
+  const desired = { ...stored }
+  desired.title = rec.title.trim() || stored.title
+  desired.tags = tagsOf(rec, projectNames)
+  const notes = notesOf(rec)
+  if (notes) desired.notes = notes
+  else delete desired.notes
+  const start = startOf(rec)
+  // Rollover already floated this item out of its slot; re-applying the same
+  // stale TickTick date would make it flap (float again tomorrow). Only take
+  // the date when master actually changed it.
+  const floatedTo = stored.recoveries?.length
+    ? stored.recoveries[stored.recoveries.length - 1].scheduledStart
+    : null
+  if (start && start !== floatedTo) {
+    desired.start = start
+    desired.duration = DEFAULT_DURATION
+  } else {
+    delete desired.start
+    delete desired.duration
+  }
+  if (rec.repeatFlag) {
+    desired.recurrenceRule = rec.repeatFlag.replace(/^RRULE:/, '')
+  } else {
+    delete desired.recurrenceRule
+  }
+  desired.updatedAt = now
+
+  // item ↔ template transitions: recreate under a fresh uid
+  const wantsTemplate = Boolean(rec.repeatFlag)
+  if (wantsTemplate !== (entry.type === 'template')) {
+    warnings.push(`kind flip for "${rec.title.slice(0, 50)}" (${entry.type} → ${wantsTemplate ? 'template' : 'item'}) — recreated with a new uid`)
+    const newUid = uuidv7()
+    if (!DRY_RUN) {
+      await fs.rm(path.join(entry.type === 'template' ? store.root + '/series' : store.root + '/items', `${entry.uid}.json`), { force: true })
+      const fresh = { ...desired, uid: newUid }
+      if (wantsTemplate) await store.putTemplate(fresh)
+      else await store.putItem(fresh)
+    }
+    map.open[rec.id] = { uid: newUid, type: wantsTemplate ? 'template' : 'item' }
+    stats.updated++
+    continue
+  }
+
+  const comparable = (x) => JSON.stringify({ t: x.title, g: x.tags, n: x.notes ?? null, s: x.start ?? null, r: x.recurrenceRule ?? null })
+  if (comparable(desired) !== comparable(stored)) {
+    if (!DRY_RUN) {
+      if (entry.type === 'template') await store.putTemplate(desired)
+      else await store.putItem(desired)
+    }
+    stats.updated++
+    console.log(`updated: ${desired.title.slice(0, 60)}`)
+  }
+}
+
+// 8. removals: mapped open tasks gone from TickTick entirely (active + closed checked)
+for (const [ttId, entry] of Object.entries(map.open)) {
+  if (liveOpenById.has(ttId)) continue
+  const file = entry.type === 'template'
+    ? path.join(store.root, 'series', `${entry.uid}.json`)
+    : path.join(store.root, 'items', `${entry.uid}.json`)
+  if (!DRY_RUN) await fs.rm(file, { force: true })
+  delete map.open[ttId]
+  stats.removed++
+  console.log(`removed: ${entry.type} ${ttId} (deleted in TickTick)`)
+}
+
+// 9. persist state + log
+map.sync = { ...(map.sync ?? {}), lastRun: new Date().toISOString(), lastSuccess: new Date().toISOString(), dryRun: DRY_RUN || undefined }
+if (!DRY_RUN) {
+  await atomicWrite(mapPath, `${JSON.stringify(map, null, 2)}\n`)
+  await atomicWrite(logPath, `${JSON.stringify({ ts: new Date().toISOString(), ...stats, warnings })}\n`)
+  if (serverRoot) {
+    try { await fetch(`${serverRoot}/reload`, { method: 'POST', signal: AbortSignal.timeout(3000) } ) } catch { /* server died mid-run; harmless */ }
+  }
+}
+
+console.log('---')
+console.log(`sync ${DRY_RUN ? '(DRY RUN) ' : ''}pushed:${stats.pushed} completedNew:${stats.completedNew} completedTransition:${stats.completedTransition} added:${stats.added} updated:${stats.updated} removed:${stats.removed}`)
+if (warnings.length) for (const w of warnings) console.log(`warning: ${w}`)

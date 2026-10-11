@@ -1,0 +1,48 @@
+import type { CommandResult } from '@tada/core'
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  constructor(message: string, status: number, code: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+async function post(op: string, args: Record<string, unknown>): Promise<CommandResult> {
+  const res = await fetch('/cmd', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ op, args }),
+  })
+  const body = (await res.json().catch(() => null)) as { ok: boolean; result?: CommandResult; error?: string; code?: string } | null
+  if (!res.ok || !body || body.ok !== true) {
+    throw new ApiError(body?.error ?? res.statusText, res.status, body?.code ?? 'http')
+  }
+  return body.result as CommandResult
+}
+
+export type FloatingResult = Extract<CommandResult, { type: 'floating' }>
+export type DayResult = Extract<CommandResult, { type: 'day' }>
+export type ReviewResult = Extract<CommandResult, { type: 'review' }>
+export type SearchResult = Extract<CommandResult, { type: 'search' }>
+export type DoneResult = Extract<CommandResult, { type: 'done' }>
+export type ItemResult = Extract<CommandResult, { type: 'item' }>
+
+/** Typed thin client over the §9.3 command bridge. */
+export const api = {
+  add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; notes?: string }) =>
+    post('add', args) as Promise<ItemResult>,
+  show: (ref: string) => post('show', { ref }) as Promise<ItemResult>,
+  listFloating: () => post('list', { floating: true }) as Promise<FloatingResult>,
+  listDay: (day: string) => post('list', { day }) as Promise<DayResult>,
+  done: (ref: string) => post('done', { ref }) as Promise<DoneResult>,
+  cancel: (ref: string) => post('cancel', { ref }) as Promise<ItemResult>,
+  schedule: (ref: string, when: string, duration?: string) => post('schedule', duration ? { ref, when, duration } : { ref, when }) as Promise<ItemResult>,
+  defer: (ref: string, date: string) => post('defer', { ref, date }) as Promise<ItemResult>,
+  focus: (ref: string, on?: boolean) => post('focus', on === undefined ? { ref } : { ref, on }) as Promise<ItemResult>,
+  review: (date?: string) => post('review', date ? { date } : {}) as Promise<ReviewResult>,
+  search: (query: string) => post('search', { query }) as Promise<SearchResult>,
+}

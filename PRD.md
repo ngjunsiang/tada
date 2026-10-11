@@ -359,3 +359,13 @@ uncovered) — track that separately in the sysadmin repo.
   separate agent session (kicked off 2026-10-11), writing through `FileStore`
   directly (historical `completedTime` backfill is impossible via `tada done`).
   Next milestone: web timeline (`packages/web`) + serve bridge.
+- **v0.2 (2026-10-11):** TickTick import completed (10,206 records, zero
+  exceptions — §10.15 done). `tada serve` shipped per §9.3: static host +
+  `POST /cmd` over the dispatcher on 127.0.0.1:7427, single-writer with CLI
+  proxy detection (same-store root check), read cache invalidated on write
+  (day view ~8s → instant at 10k scale). `packages/web` shipped per §7: day
+  timeline (scheduled blocks, dashed ↻ occurrences, done list, now-line),
+  floating frame (complete / focus / defer / cancel / drag-to-schedule via
+  dnd-kit), review (didn't-happen / move / floated), search with jump-to-day.
+  TanStack Query + dnd-kit; 43 tests green. Remaining v1 polish: horizontal
+  multi-day axis (TanStack Virtual), per-minute drag targets.

@@ -1,0 +1,47 @@
+/** Naive wall-clock helpers — tada's timezone contract is "already local" (PRD §5.1),
+ *  so all dates/times here are plain string slices; no zone math in the client. */
+
+const pad = (n: number) => String(n).padStart(2, '0')
+
+export function todayLocal(): string {
+  const d = new Date()
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+export function addDays(date: string, n: number): string {
+  const [y, m, d] = date.split('-').map(Number)
+  return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10)
+}
+
+/** "2026-10-12T09:30" → "09:30" */
+export const hhmm = (naive: string): string => naive.slice(11, 16)
+
+/** "2026-10-12T09:30" → minutes since midnight */
+export function minutesOf(naive: string): number {
+  return Number(naive.slice(11, 13)) * 60 + Number(naive.slice(14, 16))
+}
+
+/** ISO-8601 duration → minutes (default 60, matching core's convention). */
+export function durationMinutes(iso: string | undefined): number {
+  if (!iso) return 60
+  const m = iso.match(/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/)
+  if (!m) return 60
+  return (
+    (m[1] ? Number(m[1]) * 1440 : 0) +
+    (m[2] ? Number(m[2]) * 60 : 0) +
+    (m[3] ? Number(m[3]) : 0) +
+    (m[4] ? Number(m[4]) / 60 : 0)
+  )
+}
+
+/** Weekday + short date, e.g. "Sat 2026-10-11". */
+export function labelDate(date: string): string {
+  const [y, m, d] = date.split('-').map(Number)
+  const wd = new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en', { weekday: 'short', timeZone: 'UTC' })
+  return `${wd} ${date}`
+}
+
+export function nowMinutes(): number {
+  const d = new Date()
+  return d.getHours() * 60 + d.getMinutes()
+}

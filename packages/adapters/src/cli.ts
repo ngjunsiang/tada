@@ -4,12 +4,49 @@ import {
   defaultZone,
   nowNaive,
   type Command as TadaCommand,
+  type CommandResult,
   type Ctx,
 } from '@tada/core'
 import { FileStore } from './file-store.js'
 import { renderResult } from './render.js'
+import { DEFAULT_PORT, startServe } from './serve.js'
+import { VERSION } from './version.js'
 
-export const VERSION = '0.1.0'
+export { VERSION }
+
+export const DEFAULT_SERVER_URL = `http://127.0.0.1:${process.env.TADA_SERVER_PORT ?? DEFAULT_PORT}`
+
+/**
+ * Single-writer rule (PRD §9.3): when a `tada serve` process is live **on the
+ * same store** this CLI would touch, mutations and reads go through it.
+ * Anything else — no server, different port, different TADA_HOME — falls back
+ * to writing through FileStore directly. Returns null when not proxied.
+ */
+async function proxyIfServerRuns(cmd: TadaCommand): Promise<CommandResult | null> {
+  const base = process.env.TADA_SERVER_URL ?? DEFAULT_SERVER_URL
+  let root: string
+  try {
+    const health = await fetch(`${base}/health`, { signal: AbortSignal.timeout(300) })
+    const info = (await health.json()) as { tada?: boolean; root?: string }
+    if (info?.tada !== true || typeof info.root !== 'string') return null
+    root = (await FileStore.open()).root
+    if (info.root !== root) return null
+    const res = await fetch(`${base}/cmd`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(cmd),
+      signal: AbortSignal.timeout(30_000),
+    })
+    const body = (await res.json()) as { ok: boolean; result?: CommandResult; error?: string }
+    if (body.ok !== true || body.result === undefined) throw new Error(body.error ?? `server error ${res.status}`)
+    return body.result
+  } catch (e) {
+    // A command error surfaced by the server must propagate (exit code 1);
+    // an unreachable/hung server falls back to writing locally.
+    if ((e as Error).message?.startsWith('server error')) throw e
+    return null
+  }
+}
 
 /**
  * tada CLI (PRD §8) — a thin shell: parse argv → Command → dispatch → render.
@@ -26,6 +63,15 @@ export async function runCli(argv: string[]): Promise<void> {
   const jsonOutput = (): boolean => program.opts<{ json?: boolean }>().json === true
 
   async function run(cmd: TadaCommand): Promise<void> {
+    const viaServer = await proxyIfServerRuns(cmd)
+    if (viaServer) {
+      if (jsonOutput()) console.log(JSON.stringify(viaServer, null, 2))
+      else {
+        const text = renderResult(viaServer)
+        if (text.trim() !== '') console.log(text)
+      }
+      return
+    }
     const store = await FileStore.open()
     const zone = defaultZone()
     const ctx: Ctx = { zone, now: nowNaive(zone) }
@@ -150,6 +196,20 @@ export async function runCli(argv: string[]): Promise<void> {
   program.command('search').description('full-text over live items, series, and snapshots').argument('<query...>', 'terms (all must match)').action(async (query: string[]) => {
     await run({ op: 'search', args: { query: query.join(' ') } })
   })
+
+  program
+    .command('serve')
+    .description('serve the web UI + POST /cmd bridge on 127.0.0.1 (single writer while running)')
+    .option('--port <n>', 'port to listen on', String(DEFAULT_PORT))
+    .action(async (opts) => {
+      const port = Number(opts.port)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new CommanderError(2, 'commander.invalidPort', `--port must be an integer 1-65535, got "${opts.port}"`)
+      }
+      const srv = await startServe({ port })
+      console.log(`tada ${VERSION} serving on http://127.0.0.1:${srv.port} (store: ${(await FileStore.open()).root})`)
+      await new Promise<never>(() => {}) // run until SIGINT/SIGTERM
+    })
 
   try {
     await program.parseAsync(argv, { from: 'user' })
