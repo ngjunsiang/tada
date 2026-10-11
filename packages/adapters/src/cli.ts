@@ -117,7 +117,7 @@ export async function runCli(argv: string[]): Promise<void> {
   program
     .command('list')
     .description('list items; default view = floating frame + today')
-    .option('--floating', 'floating frame only (focus first, then creation order)')
+    .option('--floating', 'floating frame only (focus first, then newest on top)')
     .option('--day <date>', 'one day: scheduled + series occurrences + done')
     .option('--all', 'everything, newest first')
     .option('--tag <tag...>', 'filter: items must carry all given tags')

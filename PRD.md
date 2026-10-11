@@ -208,7 +208,8 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 ### 7.2 Floating frame
 
 - Visible on every day, not just today — it "follows" the user.
-- Ordering: focus items first, then the rest in creation order.
+- Ordering: focus items first, then the rest newest-first — a new add lands
+  right under the input and pushes the stack down.
 - Interactions: drag onto the timeline to schedule; toggle focus; complete from
   the frame; defer with an appear-after date.
 - Deferred items are hidden until their date.
@@ -335,7 +336,9 @@ uncovered) — track that separately in the sysadmin repo.
 - Day boundary = local midnight; IANA timezone stored per item.
 - Default scheduled duration 60 minutes.
 - Focus is uncapped and applies to floating items.
-- Frame ordering within groups is creation order (manual reorder = open question).
+- Frame ordering within groups is newest-first / stack semantics (confirmed
+  2026-10-12, supersedes the original creation-order default; manual reorder =
+  open question).
 
 ## 12. Open questions
 

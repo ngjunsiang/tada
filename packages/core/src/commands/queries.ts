@@ -25,6 +25,9 @@ function isDeferred(item: Item, day: LocalDate): boolean {
   return item.appearAfter !== undefined && item.appearAfter > day
 }
 
+/** Frame order: focus first, then newest-added on top (stack semantics).
+ *  createdAt only has minute resolution, so uuidv7 uids break ties — they are
+ *  monotonic within the process, so lexicographic order = creation order. */
 export function floatingItems(items: Item[], today: LocalDate): Item[] {
   return items
     .filter(
@@ -34,7 +37,12 @@ export function floatingItems(items: Item[], today: LocalDate): Item[] {
         i.status !== 'cancelled' &&
         !isDeferred(i, today),
     )
-    .sort((a, b) => Number(b.focus ?? false) - Number(a.focus ?? false) || a.createdAt.localeCompare(b.createdAt))
+    .sort(
+      (a, b) =>
+        Number(b.focus ?? false) - Number(a.focus ?? false) ||
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.uid.localeCompare(a.uid),
+    )
 }
 
 export async function dayView(store: Store, day: LocalDate): Promise<ListDayResult> {

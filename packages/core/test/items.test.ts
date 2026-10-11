@@ -3,18 +3,18 @@ import { test } from 'node:test'
 import { InMemoryStore } from '../src/testing.js'
 import { addItem, expectThrows, makeCtx, run, ZONE } from './util.js'
 
-test('add floating task: no start, shows in frame in creation order', async () => {
+test('add floating task: no start, stacks newest at top of frame', async () => {
   const store = new InMemoryStore()
   const a = await addItem(store, 'First')
   const b = await addItem(store, 'Second')
   const r = await run(store, { op: 'list', args: { floating: true } })
   assert.equal(r.type, 'floating')
   if (r.type !== 'floating') return
-  assert.deepEqual(r.items.map((i) => i.uid), [a.uid, b.uid])
+  assert.deepEqual(r.items.map((i) => i.uid), [b.uid, a.uid])
   assert.equal(r.items[0].start, undefined)
 })
 
-test('focus sorts to top of frame; focus off restores', async () => {
+test('focus sorts to top of frame; focus off returns it to stack position', async () => {
   const store = new InMemoryStore()
   await addItem(store, 'A')
   const b = await addItem(store, 'B')
@@ -25,7 +25,12 @@ test('focus sorts to top of frame; focus off restores', async () => {
   await run(store, { op: 'focus', args: { ref: b.uid } }) // toggle off
   r = await run(store, { op: 'list', args: { floating: true } })
   if (r.type !== 'floating') throw new Error('bad type')
-  assert.equal(r.items[0].title, 'A')
+  // no focus pin left: B leads only by recency, newest pushes everything down
+  assert.deepEqual(r.items.map((i) => i.title), ['B', 'A'])
+  await addItem(store, 'C')
+  r = await run(store, { op: 'list', args: { floating: true } })
+  if (r.type !== 'floating') throw new Error('bad type')
+  assert.deepEqual(r.items.map((i) => i.title), ['C', 'B', 'A'])
 })
 
 test('focus applies to floating items only', async () => {
