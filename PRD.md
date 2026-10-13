@@ -1,6 +1,6 @@
 # tada — Product Requirements
 
-**Status:** draft v0.3 · 2026-10-10
+**Status:** draft v0.4 · 2026-10-14
 **Owner:** kureshii
 
 ---
@@ -10,11 +10,11 @@
 tada is a single-user, local-first todo app and journaling calendar. Every item —
 task or event — is a calendar-event record. Finished work lands in immutable
 daily snapshots; not-yet-done work lives in a **floating frame** that follows the
-user day by day instead of being buried under scheduled items. A horizontal-day /
-vertical-time timeline is the primary surface, and a daily review reconciles what
-actually happened.
+user day by day instead of being buried under scheduled items. A vertical
+timeline — one scroll where position is time — is the primary surface, and a
+daily review reconciles what actually happened.
 
-Replaces the user's current todo app (name TBD, see Open Questions).
+Replaces the user's TickTick (migration source, see §10.15).
 
 ## 2. Guiding principles
 
@@ -34,8 +34,9 @@ Replaces the user's current todo app (name TBD, see Open Questions).
 
 **Goals**
 
-- Timeline view: horizontal scroll through days, vertical scroll through time.
-- Floating frame of undone items, visible alongside every day.
+- Timeline view: one vertical scroll where position is time — done days above,
+  the now-line at center, future days below (§7.1).
+- Floating frame of undone items, anchored at the timeline's center.
 - Defer items until an appear-after date (hidden from frame *and* calendar before it).
 - Focus flag: item pinned to the top of the floating frame.
 - Daily review: confirm happened / cancel / reschedule events; tasks complete via checkbox.
@@ -197,64 +198,96 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 
 ## 7. Views
 
+The primary surface is a **vertical timeline**: one scroller, where scroll
+position *is* time. It replaced the earlier day-columns design (§10.19); the
+views below describe the shipped UI.
+
 ### 7.1 Timeline (primary)
 
-- 1–3 days render side by side; time scrolls vertically (calendar week-view
-  style). The visible window is controlled per the multi-day rules below.
-- **Multi-day view (confirmed 2026-10-13):** 1–3 consecutive days render as
-  side-by-side columns sharing one hour gutter and one vertical scroll. The
-  count is a manual `1d / 2d / 3d` toggle in the topbar (day tab only, persists
-  in `localStorage`, default 1) — no auto-capping; columns just get narrower.
-  Below the phone breakpoint (≤720px) the toggle hides and the view is
-  single-day. ◀ / ▶ slide the window by one day; the date picker sets the
-  leftmost day; the date button shows the window's range and recenters to
-  today. Each column gets a weekday header (today highlighted), its own
-  now-line, and its own "done this day" list pinned below the timeline.
-- Scheduled items render as blocks; overlapping items render side-by-side columns.
-- Task blocks carry a checkbox directly on the block.
-- Task blocks also carry an **always-visible ↩ unschedule button** (works on
-  touch; no hover gating): pulls the task back to the floating frame with the
-  slot **silently cleared** — no recovery marker, duration kept (§10 row 16).
-  Recurring occurrences and events have no ↩ (occurrences resolve to their
-  series; events reconcile in review). Clicking a block opens the item card
+- The rail reads, top to bottom: past days (done entries only) → the **now
+  divider** → the floating frame ("afloat", §7.2) → future days (scheduled
+  items + occurrences) → the window edge. Today renders on **both sides** of
+  the frame: its done entries above, its remaining undone schedule below.
+- Opening position: the user's last scroll spot for the day (position memory,
+  §10.22), else the now-line centered. The topbar ⊙ now button re-centers.
+- Each day is a group with a left gutter (76px desktop / 58px phone): a sticky
+  **day label** — date first, relative names bracketed on the near days
+  ("Wed 14 (Today)", "Thu 15 (Tomorrow)", plain "Fri 16" beyond; month appears
+  when leaving the month) — and a per-item hh:mm above each card. Clicking the
+  label collapses the day; a collapsed day with content shows a count chip.
+- Cards are kind-coded: task (blue), event (green, dot marker), occurrence
+  (amber dashed ↻, resolves to its series on click); done renders as a dashed
+  ghost with its completion time in the gutter; cancelled items are excluded
+  from the below-frame rail (resolved — reachable via review/search). Task
+  cards carry a checkbox; scheduled task cards carry an always-visible
+  **↩ unschedule** (slot silently cleared, §10.16). Click opens the item card
   (§7.5).
+- Drag-to-schedule: a floating title drags onto any future day (schedules at
+  the item's previous time, else 09:00); a scheduled task drags back onto the
+  frame to unschedule. Drop targets highlight.
 - Items with `appearAfter` render only from that date onwards, even if their
   `start` is further out.
-- The floating frame is pinned alongside whatever day is in view.
+- **Sticky day header:** the label and a per-day **+** pin while the day's
+  cards scroll beneath them (scrim + blur keeps them legible). The + opens an
+  inline add form **in the header slot itself** — time + title, controls on the
+  same 26px grid — so opening it shifts nothing below (§10.20).
+- **Window bounds:** opens 7 days back / 10 ahead; `↑ older` / `↓ later` pills
+  extend by a week / ten days, hard-capped at ±35 days. This bound is
+  deliberate — no infinite scroll (§10.21).
+- **Now-pill:** once the now-line is ≥30% of the viewport past an edge, a
+  floating "▲ now" / "▼ now" pill appears (top edge when browsing the future,
+  bottom when in the past; on phone it pins fixed to the viewport bottom — the
+  phone page scrolls, the desktop scroller scrolls). Click re-centers.
+- Phone (≤720px): the page itself scrolls (no nested scroller), tighter gutter,
+  card text one step larger.
 
-### 7.2 Floating frame
+### 7.2 Floating frame (afloat)
 
-- Visible on every day, not just today — it "follows" the user.
-- Ordering: focus items first, then the rest newest-first — a new add lands
-  right under the input and pushes the stack down.
-- Rows are a single line: done ✓, title (drag onto the timeline to schedule),
-  ★ focus. Clicking a row opens the item card (§7.5) — the frame holds **no**
-  scheduling controls of its own: no overflow menus, no per-row panels
-  (confirmed 2026-10-13: the card is the single action surface).
+- Rendered once, anchored at the center of the rail between done and future —
+  the backlog literally sits at the user's hand.
+- Ordering: focus items first, then newest-first — a new add lands right under
+  the input and pushes the stack down.
+- The frame header carries the name, a count chip, and (while dragging) a
+  "drop to pull back afloat" hint. An add form sits at the top; a hint bar at
+  the foot explains the drag semantics.
+- Rows are single-line cards: done ✓, title (drag onto a day to schedule),
+  notes glyph, ★ focus; tags render under the title. Clicking a row opens the
+  item card (§7.5) — the frame holds **no** scheduling controls of its own
+  (§10.18: the card is the single action surface).
 - Deferred items are hidden until their date.
 
-### 7.3 Review screen
+### 7.3 Review
 
-- Day picker (defaults to today), grouped list of the day's events and tasks,
-  outcome controls per §6.3.
+- On wide screens (≥901px) review opens in the **right side panel**: a small
+  stack where review can sit under an item detail card; Escape pops one level.
+  Below 901px review becomes a full-screen sheet (the item card stays a modal).
+- Content defaults to today: **on this day** (per event: "didn't happen" /
+  move-to-time), **floated after midnight** (per auto-floated task: move box),
+  **done this day**. Outcomes are words, not just colors; section counts are
+  chips.
 
 ### 7.4 Search
 
-- Full-text across title/notes/tags over live and historical items; results link
-  to the item (and its day, if historical).
+- Inline topbar field (kept truly centered by a 3-zone topbar grid); results
+  open in a dropdown **on typing** (not on focus), grouped items / series /
+  snapshots with counts, capped at 100 hits.
+- A hit opens the item card; "view day" jumps the timeline to the hit's day,
+  widening the window if needed (toast if beyond the ±35-day cap).
 
 ### 7.5 Item card (unified detail dialog)
 
-- **One card per item, reachable from anywhere** (frame rows, timeline blocks,
+- **One card per item, reachable from anywhere** (frame rows, timeline cards,
   search hits, occurrences): metadata (kind/status chips, scheduled slot,
   created/updated/zone, recoveries, reschedule log, notes) plus all actions.
   There are no other action cards — no overflow menus, no per-row panels
   (confirmed 2026-10-13).
+- Rendered as a modal dialog from anywhere; inside the wide-screen side panel
+  it renders with a panel skin (same body, the panel owns the chrome).
 - **Schedule section** (editable, non-series tasks only): time · duration · day
   inputs, prefilled from the item's current slot; the button reads
   "schedule" for floating items and "reschedule" for scheduled ones.
 - **Unschedule ↩** (scheduled tasks only): back to the floating frame, slot
-  silently cleared, duration kept (§10 row 16).
+  silently cleared, duration kept (§10.16).
 - **Defer until** (floating tasks only): hide until a date (appear-after).
 - **Remove from frame** (bottom of the card, two-step confirm): this is the
   cancel affordance — it marks the item `cancelled`; nothing is deleted and
@@ -264,6 +297,20 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 - The card stays open after a mutate; queries invalidate and the metadata
   live-updates (e.g. schedule → the slot appears, button flips to
   "reschedule", unschedule appears, defer steps aside).
+
+### 7.6 Design language & component library
+
+- `components/ui/tokens.css` documents the design tokens — warm-paper surfaces,
+  one amber accent meaning action/scheduling, status colors (good/bad/gold),
+  kind palettes (task/event/occurrence), type & spacing scales, radii, control
+  heights (18/26/28), elevation, the floating-overlay family (blur + scrim),
+  and the gutter. History recedes via opacity, never new hues.
+- Primitives: `Button` (primary/quiet/danger/ghost × xs/sm/md, square/pill/
+  dashed), `Chip` (bordered tones, count bubble, bare tag), `Card` (kind
+  variants + done/cancelled/dragging states), `Input`, `Check`, `Tab`.
+- **Rule:** views compose primitives; app CSS (`styles.css`) is layout-only —
+  no per-feature button/chip/field skins. Extend the library instead
+  (confirmed 2026-10-14).
 
 ## 8. CLI
 
@@ -298,7 +345,7 @@ virtualized timeline):
 |---|---|
 | `core` | Pure domain logic: zod schemas, rollover/recovery, snapshot writer, recurrence (`rrule.js`), Luxon timezones. No framework, no I/O. |
 | `adapters` | Thin shells over core's command dispatcher: CLI, HTTP bridge (`tada serve`), future stdin/stdout supervised adapter. |
-| `web` | Vite + React + TanStack Query; dnd-kit for drag-to-schedule; TanStack Virtual for the infinite day axis. |
+| `web` | Vite + React + TanStack Query; dnd-kit for drag-to-schedule. |
 
 Bun (single compiled `tada` executable) is optional polish, decided at
 packaging time.
@@ -364,7 +411,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 6 | Missed events | `status: cancelled`, kept in history |
 | 7 | Snapshots | Finished items only, immutable |
 | 8 | References | Plain links in v1 |
-| 9 | Floating frame | Visible on every day scrolled |
+| 9 | Floating frame | Always visible, anchored at the timeline's center (§7.2) |
 | 10 | Review trigger | Manual, any day + optional configurable evening prompt |
 | 11 | v1 extras | Search, tags (no notifications, no .ics feature) |
 | 12 | Migration | Agent-assisted, driven through the CLI |
@@ -372,8 +419,13 @@ uncovered) — track that separately in the sysadmin repo.
 | 14 | Backend path | JSON `FileStore` in v1; `MemoGardenStore` adapter when memogarden is ready |
 | 15 | Migration source | TickTick; full export kept at `reference/ticktick-20261010T2233/` (format decoded in its README), import driven through the CLI |
 | 16 | Unschedule | Manual pull-back to the frame: tasks only, slot **silently** cleared (no recovery marker), duration kept (confirmed 2026-10-13); web affordance = always-visible ↩ on task blocks, not hover-gated, not in the dialog |
-| 17 | Multi-day view | Manual `1d/2d/3d` toggle (persists, default 1), no width auto-cap; ◀/▶ shift one day; date picker sets leftmost day; per-day done lists; single-day ≤720px (confirmed 2026-10-13) |
+| 17 | ~~Multi-day view~~ | **Superseded by 19** — the day-columns view (1–3 columns, `1d/2d/3d` toggle) was removed with the vertical-timeline adoption; the timeline is single-column |
 | 18 | Item actions | Single surface: the item card (§7.5) holds schedule/unschedule/defer/remove; frame rows carry only done/focus; no overflow menus or per-row panels (confirmed 2026-10-13, superseding the same-day row-panel experiment) |
+| 19 | Primary view | **Vertical timeline** — one scroll where position is time: done days above the now divider, the floating frame anchored at center, future days below; replaces the day-columns view (confirmed 2026-10-13 exploration, user: "I like this UX much more"; merged to main 2026-10-14) |
+| 20 | Sticky header add | Each future day carries a **+** in its sticky header; the add form opens **in the header slot itself** (time + title on the same 26px control grid) — opening it shifts nothing below, measured 0px (confirmed 2026-10-13) |
+| 21 | Timeline window | Deliberate rendering bound: `↑ older` / `↓ later` pills extend the window, hard cap ±35 days; **no infinite scroll** (ruled 2026-10-13) |
+| 22 | Opening position | Restore the user's last scroll position for the day (localStorage, stale after midnight); no saved spot or a stale one → center the now-line (confirmed 2026-10-14) |
+| 23 | Day labels | Date first, relative name bracketed on near days — "Wed 14 (Today)", "Thu 15 (Tomorrow)", "Tue 13 (Yesterday)"; plain "Fri 16" beyond (confirmed 2026-10-14) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
@@ -390,8 +442,9 @@ uncovered) — track that separately in the sysadmin repo.
 - Timing and target version for the `MemoGardenStore` adapter (RFC 009 app
   model is still Draft).
 - Manual drag-to-reorder inside the floating frame — v1 or later?
-- Should cancelled events show greyed-out on the timeline of their day, or only
-  in review? (Current spec: greyed-out on timeline.)
+- Cancelled events are currently excluded from the below-frame rail and shown
+  struck-through in review/search only — is that the right visibility, or
+  should they grey-out on their day too?
 
 ## 13. Implementation status
 
@@ -423,3 +476,18 @@ uncovered) — track that separately in the sysadmin repo.
   single-scroller layout fix — the content pane never scrolls; the day view
   and review view own their internal scrolling. Web component tests added
   (vitest + Testing Library, 9 tests; 54 total across the monorepo).
+- **v0.4 (2026-10-14): vertical timeline + design system, replaces §7.** The
+  day-columns view was replaced by the vertical timeline (§7.1, §10.19),
+  built on an explore branch through four rounds of daily-driver feedback and
+  merged to main; `DayView`/`Frame` deleted. Shipped with it: the design
+  language — documented tokens + `Button/Chip/Card/Input/Check/Tab` primitives
+  in `components/ui/`, app CSS layout-only (§7.6); the sticky-header per-day +
+  add form (§10.20); the ±35-day window pills (§10.21); scroll-position
+  memory (§10.22); date-first day labels (§10.23); a midnight-rollover refresh
+  (`useToday`, so day windows/labels never go stale); phone fixes — the
+  now-pill pins to the viewport (phone scrolls the page, not the scroller) and
+  listens to window scroll. Item card gained modal/panel skins; review gained
+  the `embedded` mode for the side panel. 24 web tests (position memory,
+  ui primitives, timeline rail, item card, app shell). Deployed via
+  `tada.service`; deployment runbook at `.notes/deployment.md` (local,
+  gitignored).
