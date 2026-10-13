@@ -74,16 +74,45 @@ function withClient(ui: React.ReactElement) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.removeItem('tada.tl.pos')
   apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
   mockDays()
 })
 
 describe('dayLabel', () => {
-  it('uses relative names near today, weekday beyond', () => {
-    expect(dayLabel(TODAY)).toBe('Today')
-    expect(dayLabel(addDays(TODAY, 1))).toBe('Tomorrow')
-    expect(dayLabel(addDays(TODAY, -1))).toBe('Yesterday')
-    expect(dayLabel(addDays(TODAY, 5))).toMatch(/^[A-Z][a-z]{2} \d{1,2}$/)
+  it('date first, relative names bracketed on the near days', () => {
+    expect(dayLabel(TODAY)).toMatch(/^\w{3} \d{1,2} \(Today\)$/)
+    expect(dayLabel(addDays(TODAY, 1))).toMatch(/^\w{3} \d{1,2} \(Tomorrow\)$/)
+    expect(dayLabel(addDays(TODAY, -1))).toMatch(/^\w{3} \d{1,2} \(Yesterday\)$/)
+    expect(dayLabel(addDays(TODAY, 5))).toMatch(/^\w{3} \d{1,2}$/)
+  })
+})
+
+describe('opening position', () => {
+  it("restores today's saved scroll position instead of centering now", async () => {
+    localStorage.setItem('tada.tl.pos', JSON.stringify({ d: TODAY, y: 400 }))
+    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('yesterday thing')
+    const sc = container.querySelector('.tl-scroll')!
+    await waitFor(() => expect(sc.scrollTop).toBe(400))
+  })
+
+  it('stale saved positions (a previous day) are ignored — opens centered on now', async () => {
+    localStorage.setItem('tada.tl.pos', JSON.stringify({ d: '2020-01-01', y: 400 }))
+    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('yesterday thing')
+    // let the 450ms re-anchor window pass; the scrollIntoView stub is a no-op,
+    // so a now-centered open means scrollTop never moves
+    await new Promise((r) => setTimeout(r, 550))
+    expect(container.querySelector('.tl-scroll')!.scrollTop).toBe(0)
+  })
+
+  it('corrupt or malformed saved positions are ignored', async () => {
+    localStorage.setItem('tada.tl.pos', 'not json')
+    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('yesterday thing')
+    await new Promise((r) => setTimeout(r, 550))
+    expect(container.querySelector('.tl-scroll')!.scrollTop).toBe(0)
   })
 })
 
@@ -94,19 +123,19 @@ describe('vertical timeline', () => {
 
     const labels = [...container.querySelectorAll('.tl-dayname')].map((e) => e.textContent)
     expect(labels[0]).toBe(dayLabel(addDays(TODAY, -7)))
-    expect(labels).toContain('Yesterday')
+    expect(labels).toContain(dayLabel(YDAY))
     // past ends with yesterday; today appears on both sides of the frame
-    expect(labels[labels.indexOf('Yesterday') + 1]).toBe('Today')
-    expect(labels.filter((l) => l === 'Today')).toHaveLength(2)
+    expect(labels[labels.indexOf(dayLabel(YDAY)) + 1]).toBe(dayLabel(TODAY))
+    expect(labels.filter((l) => l === dayLabel(TODAY))).toHaveLength(2)
     expect(labels[labels.length - 1]).toBe(dayLabel(addDays(TODAY, 9)))
 
     const frame = container.querySelector('.tl-frame')!
     const todayPast = container.querySelectorAll('.tl-day')[7]
     const todayFuture = container.querySelectorAll('.tl-day')[8]
-    expect(todayPast.querySelector('.tl-dayname')!.textContent).toBe('Today')
+    expect(todayPast.querySelector('.tl-dayname')!.textContent).toBe(dayLabel(TODAY))
     expect(todayPast.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(frame.compareDocumentPosition(todayFuture) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(todayFuture.querySelector('.tl-dayname')!.textContent).toBe('Today')
+    expect(todayFuture.querySelector('.tl-dayname')!.textContent).toBe(dayLabel(TODAY))
   })
 
   it('floating quick actions: done and focus fire from the card', async () => {

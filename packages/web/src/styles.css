@@ -294,6 +294,12 @@ h4 {
 
   .tl-layout { display: block; }
   .tl-scroll { overflow-y: visible; }
+  /* phone scrolls the page, so the pill must pin to the viewport, not the timeline;
+     both states sit bottom-center — the ▲/▼ arrow carries the direction */
+  .tl-nowpill, .tl-nowpill.top, .tl-nowpill.bottom {
+    position: fixed; top: auto;
+    bottom: calc(var(--sp-8) + env(safe-area-inset-bottom));
+  }
   .tl-col { max-width: none; padding: var(--sp-3) var(--sp-5) 40vh; }
   .tl-daylabel { font-size: var(--fs-sm); }
   .tl-time { font-size: var(--fs-xs); padding-right: var(--sp-3); }

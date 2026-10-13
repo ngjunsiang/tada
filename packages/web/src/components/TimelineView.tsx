@@ -32,15 +32,18 @@ function weekday(date: string): string {
   return WDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]
 }
 
-/** Gutter label — relative near today, weekday + day beyond, month once we leave this month. */
+/** Gutter label — date first; Today/Tomorrow/Yesterday bracketed on the near days. */
 export function dayLabel(date: string): string {
   const today = todayLocal()
-  if (date === today) return 'Today'
-  if (date === addDays(today, 1)) return 'Tomorrow'
-  if (date === addDays(today, -1)) return 'Yesterday'
   const dom = Number(date.slice(8, 10))
   const sameMonth = date.slice(0, 7) === today.slice(0, 7)
-  return sameMonth ? `${weekday(date)} ${dom}` : `${weekday(date)} ${dom} ${MONTHS[Number(date.slice(5, 7)) - 1]}`
+  const base = sameMonth
+    ? `${weekday(date)} ${dom}`
+    : `${weekday(date)} ${dom} ${MONTHS[Number(date.slice(5, 7)) - 1]}`
+  if (date === today) return `${base} (Today)`
+  if (date === addDays(today, 1)) return `${base} (Tomorrow)`
+  if (date === addDays(today, -1)) return `${base} (Yesterday)`
+  return base
 }
 
 /* --- cards --- */
@@ -192,6 +195,30 @@ function DoneRow({ e }: { e: SnapshotEntry }) {
     </Card>
   )
 }
+
+/* --- last browsing position (per day; stale after midnight) --- */
+const POS_KEY = 'tada.tl.pos'
+
+function loadSavedPos(today: string): number | null {
+  try {
+    const pos = JSON.parse(localStorage.getItem(POS_KEY) ?? '') as { d?: string; y?: number }
+    if (pos.d !== today || typeof pos.y !== 'number' || !Number.isFinite(pos.y)) return null
+    return pos.y
+  } catch {
+    return null
+  }
+}
+
+function writeSavedPos(today: string, y: number) {
+  try {
+    localStorage.setItem(POS_KEY, JSON.stringify({ d: today, y: Math.round(y) }))
+  } catch {
+    /* storage unavailable — position memory is best-effort */
+  }
+}
+
+/** phone: the page scrolls (the .tl-scroll box is overflow-visible); desktop: the scroller does */
+const isPhoneScroll = () => window.matchMedia('(max-width: 720px)').matches
 
 /* --- day groups --- */
 
@@ -381,6 +408,13 @@ export function TimelineView({
 
   const centerNow = () => nowRef.current?.scrollIntoView({ block: 'center' })
 
+  /** jump to an absolute timeline offset, wherever the scroll lives */
+  const scrollToY = (y: number) => {
+    if (isPhoneScroll()) window.scrollTo({ top: y })
+    else if (scrollerRef.current) scrollerRef.current.scrollTop = y
+  }
+  const currentY = () => (isPhoneScroll() ? window.scrollY : (scrollerRef.current?.scrollTop ?? 0))
+
   /** pill state follows the now-line: above the viewport → 'top' (browsing future), below → 'bottom'.
    *  a proportional margin keeps it from nagging the moment the line slips off the edge */
   const updateNowPill = () => {
@@ -392,22 +426,25 @@ export function TimelineView({
     }
     const sTop = sc.getBoundingClientRect().top
     const nTop = nowEl.getBoundingClientRect().top
-    const margin = sc.clientHeight * 0.3
+    const basis = isPhoneScroll() ? window.innerHeight : sc.clientHeight
+    const margin = basis * 0.3
     if (nTop < sTop - margin) setNowPill('top')
-    else if (nTop > sTop + sc.clientHeight + margin) setNowPill('bottom')
+    else if (nTop > sTop + basis + margin) setNowPill('bottom')
     else setNowPill(null)
   }
 
-  // opening position: the now-line centered — done above, afloat at hand, future below.
-  // a delayed re-anchor absorbs content that loaded after the first scroll; any user
-  // wheel/touch/key cancels it.
+  // opening position: the user's last spot today, else the now-line centered — done
+  // above, afloat at hand, future below. a delayed re-anchor absorbs content that
+  // loaded after the first scroll; any user wheel/touch/key cancels it.
   useLayoutEffect(() => {
     if (centered || !floating.isSuccess) return
-    centerNow()
     setCentered(true)
+    const savedY = loadSavedPos(todayLocal())
+    const anchor = () => (savedY === null ? centerNow() : scrollToY(savedY))
+    anchor()
     updateNowPill()
     const t = setTimeout(() => {
-      if (!interactedRef.current) centerNow()
+      if (!interactedRef.current) anchor()
       updateNowPill()
     }, 450)
     return () => clearTimeout(t)
@@ -425,6 +462,38 @@ export function TimelineView({
       sc?.removeEventListener('wheel', mark)
       sc?.removeEventListener('touchstart', mark)
       window.removeEventListener('keydown', mark)
+    }
+  }, [])
+
+  // pill state + position memory follow the scroll, wherever it lives (the scroller
+  // on desktop, the page on phone — so listen to both); saves debounce, and flush
+  // when the tab is left
+  useEffect(() => {
+    const sc = scrollerRef.current
+    let timer: number | undefined
+    const save = () => writeSavedPos(todayLocal(), currentY())
+    const onScroll = () => {
+      updateNowPill()
+      window.clearTimeout(timer)
+      timer = window.setTimeout(save, 300)
+    }
+    const saveNow = () => {
+      window.clearTimeout(timer)
+      save()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') saveNow()
+    }
+    sc?.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('pagehide', saveNow)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.clearTimeout(timer)
+      sc?.removeEventListener('scroll', onScroll)
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('pagehide', saveNow)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
 
@@ -470,7 +539,7 @@ export function TimelineView({
 
   return (
     <>
-      <div className="tl-scroll" ref={scrollerRef} onScroll={updateNowPill}>
+      <div className="tl-scroll" ref={scrollerRef}>
         <div className="tl-col">
         {pastDays < PAST_MAX && (
           <Button size="sm" pill dashed className="tl-more" onClick={() => setPastDays((p) => Math.min(p + 7, PAST_MAX))}>
