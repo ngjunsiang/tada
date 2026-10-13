@@ -9,14 +9,14 @@ import {
   type DragStartEvent,
 } from '@dnd-kit/core'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Button, Tab } from './components/ui/index.js'
 import { ItemDetail } from './components/ItemDetail.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
 import { TimelineView } from './components/TimelineView.js'
-import { useMediaQuery, useTadaMutation } from './hooks.js'
+import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
 import { api } from './lib/api.js'
 import { setDetailHandler } from './lib/detail.js'
-import { todayLocal } from './lib/time.js'
 import { setToastHandler } from './lib/toast.js'
 
 const queryClient = new QueryClient()
@@ -35,7 +35,7 @@ function Shell() {
   const [goDay, setGoDay] = useState<{ date: string; nonce: number } | null>(null)
 
   const wide = useMediaQuery(PANEL_QUERY)
-  const today = todayLocal()
+  const today = useToday()
 
   useEffect(() => {
     setToastHandler((msg) => {
@@ -94,11 +94,11 @@ function Shell() {
         <div className="tl-side-review">
           <div className="tl-side-head">
             <span className="tl-side-title">review — {today}</span>
-            <button className="mini" aria-label="close review" onClick={toggleReview}>
+            <Button size="sm" square aria-label="close review" onClick={toggleReview}>
               ×
-            </button>
+            </Button>
           </div>
-          <ReviewView date={today} />
+          <ReviewView date={today} embedded />
         </div>
       )}
       {panel?.type === 'detail' && (
@@ -112,15 +112,15 @@ function Shell() {
       <header className="topbar">
         <div className="topbar-left">
           <span className="brand">tada</span>
-          <button className="mini" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">
+          <Button size="sm" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">
             ⊙ now
-          </button>
+          </Button>
         </div>
         <SearchBar onGoDay={(d) => setGoDay({ date: d, nonce: Date.now() })} />
         <nav className="tabs">
-          <button className={`tab ${reviewOpen ? 'active' : ''}`} onClick={toggleReview}>
+          <Tab active={reviewOpen} onClick={toggleReview}>
             review
-          </button>
+          </Tab>
         </nav>
       </header>
 
@@ -143,11 +143,11 @@ function Shell() {
         <div className="tl-side narrow" role="dialog" aria-label="review">
           <div className="tl-side-head">
             <span className="tl-side-title">review — {today}</span>
-            <button className="mini" aria-label="close review" onClick={closePanel}>
+            <Button size="sm" aria-label="close review" onClick={closePanel}>
               × close
-            </button>
+            </Button>
           </div>
-          <ReviewView date={today} />
+          <ReviewView date={today} embedded />
         </div>
       )}
 

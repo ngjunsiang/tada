@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
-import { Frame } from '../src/components/Frame.js'
 import { ItemDetail } from '../src/components/ItemDetail.js'
 import { api } from '../src/lib/api.js'
 
@@ -120,28 +119,5 @@ describe('unified item detail card', () => {
     expect(apiMock.cancel).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'really remove' }))
     await waitFor(() => expect(apiMock.cancel).toHaveBeenCalledWith('abcd1234-test-item-uid'))
-  })
-})
-
-describe('frame row quick actions', () => {
-  it('done and focus fire immediately from the row', async () => {
-    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: DAY, items: [makeItem()] })
-    render(withClient(<Frame />))
-    await screen.findByText('Finish EOY P1 Q3 marking')
-
-    fireEvent.click(screen.getByLabelText('mark done'))
-    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith('abcd1234-test-item-uid'))
-
-    fireEvent.click(screen.getByLabelText('toggle focus'))
-    await waitFor(() => expect(apiMock.focus).toHaveBeenCalledWith('abcd1234-test-item-uid'))
-  })
-
-  it('no scheduling card remains in the row — the detail card is the single surface', async () => {
-    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: DAY, items: [makeItem()] })
-    render(withClient(<Frame />))
-    await screen.findByText('Finish EOY P1 Q3 marking')
-    expect(screen.queryByLabelText('time')).toBeNull()
-    expect(screen.queryByLabelText('item actions')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'schedule' })).toBeNull()
   })
 })

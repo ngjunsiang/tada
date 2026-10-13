@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
-import { useDay, useFloating, useTadaMutation } from '../hooks.js'
+import { Button, Card, Check, Chip, Input } from './ui/index.js'
+import { useDay, useFloating, useTadaMutation, useToday } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { reportInfo } from '../lib/toast.js'
@@ -53,12 +54,12 @@ function FloatingCard({ item }: { item: Item }) {
   })
 
   return (
-    <div className={`tl-card floating ${isDragging ? 'dragging' : ''}`}>
-      <div className="tl-card-line">
-        <button className="chk" aria-label="mark done" onClick={() => done.mutate(item.uid)} />
+    <Card className="tl-card" dragging={isDragging}>
+      <div className="ui-card-line">
+        <Check aria-label="mark done" onClick={() => done.mutate(item.uid)} />
         <span
           ref={setNodeRef}
-          className={`tl-card-title grab ${item.focus ? 'focused' : ''}`}
+          className={`ui-card-title grab ${item.focus ? 'focused' : ''}`}
           {...listeners}
           {...attributes}
           title="click for detail · drag onto a day to schedule"
@@ -71,7 +72,9 @@ function FloatingCard({ item }: { item: Item }) {
             ≡
           </span>
         )}
-        <button
+        <Button
+          variant="ghost"
+          size="xs"
           className={`star ${item.focus ? 'on' : ''}`}
           aria-label="toggle focus"
           onClick={(e) => {
@@ -80,18 +83,18 @@ function FloatingCard({ item }: { item: Item }) {
           }}
         >
           ★
-        </button>
+        </Button>
       </div>
       {item.tags.length > 0 && (
-        <div className="tl-card-tags">
+        <div className="ui-card-tags">
           {item.tags.slice(0, 4).map((t) => (
-            <span key={t} className="tag">
+            <Chip key={t} tag>
               #{t}
-            </span>
+            </Chip>
           ))}
         </div>
       )}
-    </div>
+    </Card>
   )
 }
 
@@ -107,34 +110,29 @@ function ScheduledCard({ item }: { item: Item }) {
     disabled: !draggable,
   })
 
-  const cls = [
-    'tl-card',
-    'sched',
-    item.kind === 'event' ? 'event' : 'task',
-    done ? 'is-done' : '',
-    cancelled ? 'is-cancelled' : '',
-    isDragging ? 'dragging' : '',
-  ].join(' ')
-
   return (
-    <div className={cls}>
+    <Card
+      kind={item.kind === 'event' ? 'event' : 'task'}
+      done={done}
+      cancelled={cancelled}
+      dragging={isDragging}
+      className="tl-card"
+    >
       {item.kind === 'event' ? (
-        <span className="tl-dot" aria-label="event" />
+        <span className="ui-dot" aria-label="event" />
       ) : (
-        <button
-          className={`chk ${done ? 'on' : ''}`}
+        <Check
+          on={done}
           aria-label={done ? 'done' : 'mark done'}
           onClick={(e) => {
             e.stopPropagation()
             if (!done) complete.mutate(item.uid)
           }}
-        >
-          {done ? '✓' : ''}
-        </button>
+        />
       )}
       <span
         ref={setNodeRef}
-        className={`tl-card-title ${draggable ? 'grab' : 'clickable'}`}
+        className={`ui-card-title ${draggable ? 'grab' : 'clickable'}`}
         {...listeners}
         {...attributes}
         title={draggable ? 'click for detail · drag to another day to reschedule' : 'click for detail'}
@@ -148,8 +146,9 @@ function ScheduledCard({ item }: { item: Item }) {
         </span>
       )}
       {draggable && item.kind === 'task' && (
-        <button
-          className="unsched"
+        <Button
+          variant="ghost"
+          size="xs"
           aria-label="unschedule"
           title="unschedule — back to the floating frame"
           onClick={(e) => {
@@ -158,41 +157,39 @@ function ScheduledCard({ item }: { item: Item }) {
           }}
         >
           ↩
-        </button>
+        </Button>
       )}
       {item.tags.slice(0, 2).map((t) => (
-        <span key={t} className="tag">
+        <Chip key={t} tag>
           #{t}
-        </span>
+        </Chip>
       ))}
-    </div>
+    </Card>
   )
 }
 
 function OccurrenceCard({ occ }: { occ: Occurrence }) {
   return (
-    <div className="tl-card occ">
-      {occ.kind === 'event' ? <span className="tl-dot" aria-label="event" /> : <span className="rr">↻</span>}
-      <span className="tl-card-title clickable" title="click for detail" onClick={() => openDetail(occ.templateUid)}>
+    <Card kind="occ" className="tl-card">
+      {occ.kind === 'event' ? <span className="ui-dot" aria-label="event" /> : <span className="rr">↻</span>}
+      <span className="ui-card-title clickable" title="click for detail" onClick={() => openDetail(occ.templateUid)}>
         {occ.title}
       </span>
-    </div>
+    </Card>
   )
 }
 
 function DoneRow({ e }: { e: SnapshotEntry }) {
   return (
-    <div className="tl-card done clickable" onClick={() => openDetail(e.uid)} title="click for detail">
-      <span className="chk on" aria-hidden="true">
-        ✓
-      </span>
-      <span className="tl-card-title">{e.title}</span>
+    <Card kind="done" className="tl-card clickable" onClick={() => openDetail(e.uid)} title="click for detail">
+      <Check on aria-hidden="true" tabIndex={-1} />
+      <span className="ui-card-title">{e.title}</span>
       {e.tags.slice(0, 3).map((t) => (
-        <span key={t} className="tag">
+        <Chip key={t} tag>
           #{t}
-        </span>
+        </Chip>
       ))}
-    </div>
+    </Card>
   )
 }
 
@@ -269,7 +266,7 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
             {open ? '▾' : '▸'}
           </span>
           <span className="tl-dayname">{dayLabel(date)}</span>
-          {!open && rows.length > 0 && <span className="tl-daychip">{rows.length}</span>}
+          {!open && rows.length > 0 && <Chip count tone="accent">{rows.length}</Chip>}
         </button>
         {variant === 'future' && !day.isLoading &&
           (adding ? (
@@ -280,13 +277,13 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
                 submitAdd()
               }}
             >
-              <input
+              <Input
                 type="time"
                 value={addTime}
                 onChange={(e) => setAddTime(e.target.value)}
                 aria-label="time"
               />
-              <input
+              <Input
                 type="text"
                 autoFocus
                 placeholder="what and when…"
@@ -297,22 +294,24 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
                 }}
                 aria-label="item title"
               />
-              <button className="primary" type="submit" disabled={!addTitle.trim()}>
+              <Button variant="primary" size="sm" type="submit" disabled={!addTitle.trim()}>
                 add
-              </button>
-              <button className="tl-addcancel" type="button" aria-label="cancel add" onClick={() => setAdding(false)}>
+              </Button>
+              <Button size="sm" square aria-label="cancel add" onClick={() => setAdding(false)}>
                 ×
-              </button>
+              </Button>
             </form>
           ) : (
-            <button
+            <Button
+              size="sm"
+              square
               className="tl-dayadd"
               onClick={() => setAdding(true)}
               aria-label={`add to ${dayLabel(date)}`}
               title={`add a scheduled item on ${dayLabel(date)}`}
             >
               ＋
-            </button>
+            </Button>
           ))}
       </div>
       {open && (
@@ -368,7 +367,7 @@ export function TimelineView({
   const [newTitle, setNewTitle] = useState('')
   const frameDrop = useDroppable({ id: 'frame-zone' })
 
-  const today = todayLocal()
+  const today = useToday()
   // past = days before today (done only); today renders on BOTH sides of the
   // frame — its done entries above, its remaining schedule below
   const pastDates = useMemo(
@@ -474,9 +473,9 @@ export function TimelineView({
       <div className="tl-scroll" ref={scrollerRef} onScroll={updateNowPill}>
         <div className="tl-col">
         {pastDays < PAST_MAX && (
-          <button className="tl-more" onClick={() => setPastDays((p) => Math.min(p + 7, PAST_MAX))}>
+          <Button size="sm" pill dashed className="tl-more" onClick={() => setPastDays((p) => Math.min(p + 7, PAST_MAX))}>
             ↑ older
-          </button>
+          </Button>
         )}
 
         {pastDates.map((d) => (
@@ -497,7 +496,7 @@ export function TimelineView({
         >
           <div className="tl-frame-head">
             <span className="tl-frame-name">afloat</span>
-            <span className="count">{items.length}</span>
+            <Chip count>{items.length}</Chip>
             {frameDrop.isOver && <span className="tl-frame-hint">drop to pull back afloat ↩</span>}
           </div>
           <form
@@ -510,15 +509,16 @@ export function TimelineView({
               setNewTitle('')
             }}
           >
-            <input
+            <Input
               type="text"
+              size="md"
               placeholder="add a floating task…"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />
-            <button className="primary" type="submit" disabled={!newTitle.trim()}>
+            <Button variant="primary" type="submit" disabled={!newTitle.trim()}>
               add
-            </button>
+            </Button>
           </form>
           <div className="tl-frame-list">
             {floating.isLoading && <div className="loading">loading…</div>}
@@ -536,9 +536,9 @@ export function TimelineView({
         ))}
 
         {futureDays < FUTURE_MAX && (
-          <button className="tl-more" onClick={() => setFutureDays((f) => Math.min(f + 10, FUTURE_MAX))}>
+          <Button size="sm" pill dashed className="tl-more" onClick={() => setFutureDays((f) => Math.min(f + 10, FUTURE_MAX))}>
             ↓ later
-          </button>
+          </Button>
         )}
         </div>
       </div>

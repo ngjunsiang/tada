@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Item } from '@tada/core'
+import { Button, Chip, Input } from './ui/index.js'
 import { useShow, useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { addDays, hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
@@ -90,141 +91,146 @@ export function ItemDetail({
   const body = (
     <>
       {q.isLoading && <div className="loading">loading…</div>}
-        {q.isError && <div className="error-line">{String(q.error)}</div>}
-        {item && (
-          <>
-            <header className="dialog-head">
-              <span className="chip">{item.kind}</span>
-              {isTemplate && <span className="chip series-chip">↻ series template</span>}
-              {item.status === 'cancelled' && <span className="chip cancelled-chip">cancelled</span>}
-              {item.completedAt && <span className="chip done-chip">done</span>}
-              {item.focus && <span className="chip focus-chip">★ focus</span>}
-              <button className="mini dialog-close" aria-label="close" onClick={onClose}>
-                ×
-              </button>
-            </header>
+      {q.isError && <div className="error-line">{String(q.error)}</div>}
+      {item && (
+        <>
+          <header className="detail-head">
+            <Chip>{item.kind}</Chip>
+            {isTemplate && <Chip tone="accent">↻ series template</Chip>}
+            {item.status === 'cancelled' && <Chip tone="bad">cancelled</Chip>}
+            {item.completedAt && <Chip tone="good">done</Chip>}
+            {item.focus && <Chip tone="gold">★ focus</Chip>}
+            <Button size="sm" square className="detail-close" aria-label="close" onClick={onClose}>
+              ×
+            </Button>
+          </header>
 
-            <h2 className="dialog-title">{item.title}</h2>
+          <h2 className="detail-title">{item.title}</h2>
 
-            {item.tags.length > 0 && (
-              <div className="dialog-tags">
-                {item.tags.map((t) => (
-                  <span key={t} className="tag">#{t}</span>
-                ))}
-              </div>
-            )}
-
-            <div className="dialog-meta">
-              {detailMeta(item).map(([label, value]) => (
-                <Meta key={label} label={label}>{value}</Meta>
+          {item.tags.length > 0 && (
+            <div className="detail-tags">
+              {item.tags.map((t) => (
+                <Chip key={t} tag>
+                  #{t}
+                </Chip>
               ))}
             </div>
+          )}
 
-            {item.recoveries.length > 0 && (
-              <div className="dialog-section">
-                <h4>floated after midnight</h4>
-                {item.recoveries.map((r, i) => (
-                  <div key={i} className="meta-row">
-                    <span className="meta-label">↩ was</span>
-                    <span className="meta-value">
-                      {labelDate(r.date)} {r.scheduledStart.slice(11, 16)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
+          <div className="detail-meta">
+            {detailMeta(item).map(([label, value]) => (
+              <Meta key={label} label={label}>{value}</Meta>
+            ))}
+          </div>
 
-            {item.reschedules.length > 0 && (
-              <div className="dialog-section">
-                <h4>moved</h4>
-                {item.reschedules.map((r, i) => (
-                  <div key={i} className="meta-row">
-                    <span className="meta-label">→</span>
-                    <span className="meta-value">
-                      {labelDateShort(r.from.slice(0, 10))} {hhmm(r.from)} → {labelDateShort(r.to.slice(0, 10))}{' '}
-                      {hhmm(r.to)} <span className="zone">(moved {stamp(r.at)})</span>
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {item.notes ? (
-              <div className="dialog-section">
-                <h4>notes</h4>
-                <div className="notes">{item.notes}</div>
-              </div>
-            ) : (
-              <div className="dialog-section">
-                <div className="empty">no notes</div>
-              </div>
-            )}
-
-            {canSchedule && (
-              <div className="dialog-section">
-                <h4>schedule</h4>
-                <div className="act-line">
-                  <span className="act-label">time</span>
-                  <input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
-                  <input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="duration" />
-                  <input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
-                  <button
-                    className="primary"
-                    onClick={() => schedule.mutate({ ref: item.uid, when: `${schedDate}T${when || '09:00'}`, duration: dur || undefined })}
-                  >
-                    {hasStart ? 'reschedule' : 'schedule'}
-                  </button>
-                  {hasStart && (
-                    <button
-                      className="mini"
-                      aria-label="unschedule"
-                      title="unschedule — back to the floating frame"
-                      onClick={() => unschedule.mutate(item.uid)}
-                    >
-                      unschedule ↩
-                    </button>
-                  )}
+          {item.recoveries.length > 0 && (
+            <div className="detail-section">
+              <h4>floated after midnight</h4>
+              {item.recoveries.map((r, i) => (
+                <div key={i} className="meta-row">
+                  <span className="meta-label">↩ was</span>
+                  <span className="meta-value">
+                    {labelDate(r.date)} {r.scheduledStart.slice(11, 16)}
+                  </span>
                 </div>
-                {!hasStart && (
-                  <div className="act-line">
-                    <span className="act-label">defer until</span>
-                    <input type="date" value={defDate} onChange={(e) => setDefDate(e.target.value)} aria-label="hidden until" />
-                    <button onClick={() => defer.mutate({ ref: item.uid, date: defDate })}>defer</button>
-                  </div>
+              ))}
+            </div>
+          )}
+
+          {item.reschedules.length > 0 && (
+            <div className="detail-section">
+              <h4>moved</h4>
+              {item.reschedules.map((r, i) => (
+                <div key={i} className="meta-row">
+                  <span className="meta-label">→</span>
+                  <span className="meta-value">
+                    {labelDateShort(r.from.slice(0, 10))} {hhmm(r.from)} → {labelDateShort(r.to.slice(0, 10))}{' '}
+                    {hhmm(r.to)} <span className="zone">(moved {stamp(r.at)})</span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {item.notes ? (
+            <div className="detail-section">
+              <h4>notes</h4>
+              <div className="notes">{item.notes}</div>
+            </div>
+          ) : (
+            <div className="detail-section">
+              <div className="empty">no notes</div>
+            </div>
+          )}
+
+          {canSchedule && (
+            <div className="detail-section">
+              <h4>schedule</h4>
+              <div className="act-line">
+                <span className="act-label">time</span>
+                <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
+                <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="duration" />
+                <Input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => schedule.mutate({ ref: item.uid, when: `${schedDate}T${when || '09:00'}`, duration: dur || undefined })}
+                >
+                  {hasStart ? 'reschedule' : 'schedule'}
+                </Button>
+                {hasStart && (
+                  <Button
+                    size="sm"
+                    aria-label="unschedule"
+                    title="unschedule — back to the floating frame"
+                    onClick={() => unschedule.mutate(item.uid)}
+                  >
+                    unschedule ↩
+                  </Button>
                 )}
               </div>
-            )}
-
-            <div className="dialog-uid">
-              <code>{item.uid}</code>
-              {!isTemplate && !item.completedAt && item.status !== 'cancelled' && (
-                <span className="dialog-actions">
-                  {confirmRemove ? (
-                    <button
-                      className="mini"
-                      onClick={() => {
-                        cancel.mutate(item.uid)
-                        setConfirmRemove(false)
-                      }}
-                    >
-                      really remove
-                    </button>
-                  ) : (
-                    <button className="mini" onClick={() => setConfirmRemove(true)}>
-                      remove from frame
-                    </button>
-                  )}
-                </span>
+              {!hasStart && (
+                <div className="act-line">
+                  <span className="act-label">defer until</span>
+                  <Input type="date" value={defDate} onChange={(e) => setDefDate(e.target.value)} aria-label="hidden until" />
+                  <Button size="sm" onClick={() => defer.mutate({ ref: item.uid, date: defDate })}>
+                    defer
+                  </Button>
+                </div>
               )}
             </div>
-          </>
-        )}
+          )}
+
+          <div className="detail-uid">
+            <code>{item.uid}</code>
+            {!isTemplate && !item.completedAt && item.status !== 'cancelled' && (
+              <span className="detail-actions">
+                {confirmRemove ? (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      cancel.mutate(item.uid)
+                      setConfirmRemove(false)
+                    }}
+                  >
+                    really remove
+                  </Button>
+                ) : (
+                  <Button size="sm" onClick={() => setConfirmRemove(true)}>
+                    remove from frame
+                  </Button>
+                )}
+              </span>
+            )}
+          </div>
+        </>
+      )}
     </>
   )
 
   if (variant === 'panel') {
     return (
-      <div className="dialog dialog-panel" role="dialog" aria-label="item detail">
+      <div className="detail-card detail-card--panel" role="dialog" aria-label="item detail">
         {body}
       </div>
     )
@@ -232,7 +238,7 @@ export function ItemDetail({
 
   return (
     <div className="overlay" onClick={onClose} role="presentation">
-      <div className="dialog" role="dialog" aria-label="item detail" onClick={(e) => e.stopPropagation()}>
+      <div className="detail-card" role="dialog" aria-label="item detail" onClick={(e) => e.stopPropagation()}>
         {body}
       </div>
     </div>

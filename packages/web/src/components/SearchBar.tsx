@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SearchHit } from '@tada/core'
+import { Button, Chip, Input } from './ui/index.js'
 import { useSearch } from '../hooks.js'
 import { openDetail } from '../lib/detail.js'
 import { hhmm } from '../lib/time.js'
@@ -25,9 +26,9 @@ function Hit({ hit, onGoDay }: { hit: SearchHit; onGoDay: (date: string) => void
       </span>
       {when && <span className="hit-when">{when}</span>}
       {day && (
-        <button className="mini" onClick={() => onGoDay(day)}>
+        <Button size="sm" onClick={() => onGoDay(day)}>
           view day
-        </button>
+        </Button>
       )}
     </div>
   )
@@ -72,9 +73,9 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
 
   return (
     <div className="searchbar" ref={boxRef}>
-      <input
+      <Input
         ref={inputRef}
-        className="search-input"
+        size="md"
         type="search"
         placeholder="search titles, notes, tags…"
         aria-label="search"
@@ -100,7 +101,7 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
             rows.length === 0 ? null : (
               <section key={label}>
                 <h4>
-                  {label} <span className="count">{rows.length}</span>
+                  {label} <Chip count>{rows.length}</Chip>
                 </h4>
                 {rows.map((h) => (
                   <Hit key={`${h.source}-${h.uid}-${h.date ?? ''}`} hit={h} onGoDay={goDay} />

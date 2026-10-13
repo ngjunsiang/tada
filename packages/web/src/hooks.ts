@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './lib/api.js'
+import { todayLocal } from './lib/time.js'
 import { reportError, reportInfo } from './lib/toast.js'
 
 export const useFloating = () => useQuery({ queryKey: ['floating'], queryFn: api.listFloating })
@@ -28,6 +29,28 @@ export function useMediaQuery(query: string): boolean {
     () => window.matchMedia(query).matches,
     () => false,
   )
+}
+
+/** Today's local date, re-rendering when the clock rolls over midnight —
+ *  otherwise day windows and "Today" labels go stale on long-lived tabs. */
+export function useToday(): string {
+  const [today, setToday] = useState(todayLocal)
+  useEffect(() => {
+    const check = () =>
+      setToday((t) => {
+        const now = todayLocal()
+        return now === t ? t : now
+      })
+    const iv = setInterval(check, 30_000)
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      clearInterval(iv)
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [])
+  return today
 }
 
 /** Any mutation invalidates everything — the store is small and local. */

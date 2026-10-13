@@ -1,8 +1,14 @@
 # Timeline UI polish — design language & component library
 
 Opened: 2026-10-13, on branch `explore/single-column-sidebar` (vertical-timeline exploration).
-Status: open — deliberately deferred from the exploration sessions; this is the backlog for a
-dedicated UI-polish session.
+Status: **resolved 2026-10-14** — design language + component library landed on this branch:
+`packages/web/src/components/ui/` (tokens.css, ui.css, Button/Chip/Card/Input/Check/Tab,
+smoke-tested in test/ui.test.tsx); styles.css purged of the legacy day-view/frame CSS and
+rewritten as layout-only on tokens; sticky-header scrim + float family tokenized;
+ItemDetail has its own panel skin (`detail-card--panel`); ReviewView takes `embedded`;
+DayView/Frame deleted (the branch's design won and replaces main's). Bonus fix: day
+windows/labels now refresh at midnight rollover (`useToday` hook) — caught live during
+the visual pass. All 10 backlog items below are done.
 
 ## Why this needs its own session
 
