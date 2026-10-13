@@ -381,13 +381,18 @@ button.mini:hover { color: var(--ink); background: var(--accent-soft); }
 .tl-daylabel {
   border: none; background: none; padding: 3px 6px 3px 0;
   text-align: left; cursor: pointer; color: var(--muted); font-size: 12px;
-  display: flex; flex-direction: column; align-items: flex-start; gap: 0;
+  display: flex; align-items: baseline; gap: 4px; white-space: nowrap;
 }
 .tl-daylabel:hover { color: var(--accent); }
+.tl-daycaret { font-size: 9px; }
 .tl-dayname { font-weight: 600; }
 .tl-day.is-today .tl-dayname { color: var(--accent); }
-.tl-daymeta { font-size: 10px; color: var(--muted); }
-.tl-daycount { margin-left: 2px; }
+/* collapsed-only count chip, beside the day name */
+.tl-daychip {
+  font-size: 10px; font-weight: 600; line-height: 1.5;
+  color: var(--accent); background: var(--accent-soft);
+  border-radius: 8px; padding: 0 6px;
+}
 .tl-dayadd {
   grid-column: 2; justify-self: end;
   width: 26px; height: 26px; padding: 0; line-height: 1;
@@ -409,17 +414,28 @@ button.mini:hover { color: var(--ink); background: var(--accent-soft); }
 .tl-empty { grid-column: 2; color: var(--muted); font-size: 12px; padding: 2px 0; }
 .tl-day.drop-target { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: 10px; }
 
-/* inline per-day add form (opened from the header "+") */
+/* inline per-day add form — lives in the header row, exactly where the + was,
+   so opening it shifts nothing below; all controls share the +'s 26px height */
 .tl-addform { grid-column: 2; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tl-addform input[type='text'] {
-  flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 6px;
-  padding: 5px 9px; background: var(--bg); color: var(--ink); font-size: 13px;
+  flex: 1; min-width: 0; height: 26px; padding: 0 9px;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: var(--bg); color: var(--ink); font-size: 13px;
 }
 .tl-addform input[type='text']:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
 .tl-addform input[type='time'] {
-  border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px;
+  height: 26px; padding: 0 4px;
+  border: 1px solid var(--line); border-radius: 7px;
   background: var(--bg); color: var(--ink); font-size: 12px;
 }
+.tl-addform button.primary { height: 26px; padding: 0 11px; font-size: 12px; }
+.tl-addcancel {
+  width: 26px; height: 26px; padding: 0; line-height: 1; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel); color: var(--muted); font-size: 14px; cursor: pointer;
+}
+.tl-addcancel:hover { color: var(--bad); border-color: var(--bad); background: #fdf0ef; }
 
 /* cards */
 .tl-card {

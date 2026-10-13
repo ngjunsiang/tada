@@ -265,23 +265,57 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
           aria-expanded={open}
           title={open ? 'collapse' : 'expand'}
         >
-          <span className="tl-dayname">{dayLabel(date)}</span>
-          <span className="tl-daymeta">
-            {open || adding ? '▾' : '▸'} {rows.length > 0 && <span className="tl-daycount">{rows.length}</span>}
+          <span className="tl-daycaret" aria-hidden="true">
+            {open ? '▾' : '▸'}
           </span>
+          <span className="tl-dayname">{dayLabel(date)}</span>
+          {!open && rows.length > 0 && <span className="tl-daychip">{rows.length}</span>}
         </button>
-        {variant === 'future' && !day.isLoading && !adding && (
-          <button
-            className="tl-dayadd"
-            onClick={() => setAdding(true)}
-            aria-label={`add to ${dayLabel(date)}`}
-            title={`add a scheduled item on ${dayLabel(date)}`}
-          >
-            ＋
-          </button>
-        )}
+        {variant === 'future' && !day.isLoading &&
+          (adding ? (
+            <form
+              className="tl-addform"
+              onSubmit={(e) => {
+                e.preventDefault()
+                submitAdd()
+              }}
+            >
+              <input
+                type="time"
+                value={addTime}
+                onChange={(e) => setAddTime(e.target.value)}
+                aria-label="time"
+              />
+              <input
+                type="text"
+                autoFocus
+                placeholder="what and when…"
+                value={addTitle}
+                onChange={(e) => setAddTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') setAdding(false)
+                }}
+                aria-label="item title"
+              />
+              <button className="primary" type="submit" disabled={!addTitle.trim()}>
+                add
+              </button>
+              <button className="tl-addcancel" type="button" aria-label="cancel add" onClick={() => setAdding(false)}>
+                ×
+              </button>
+            </form>
+          ) : (
+            <button
+              className="tl-dayadd"
+              onClick={() => setAdding(true)}
+              aria-label={`add to ${dayLabel(date)}`}
+              title={`add a scheduled item on ${dayLabel(date)}`}
+            >
+              ＋
+            </button>
+          ))}
       </div>
-      {(open || adding) && (
+      {open && (
         <div className="tl-items">
           {day.isLoading && (
             <div className="tl-row">
@@ -293,42 +327,6 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
             <div className="tl-row">
               <span className="tl-time" />
               <div className="error-line">{String(day.error)}</div>
-            </div>
-          )}
-          {adding && (
-            <div className="tl-row">
-              <span className="tl-time" />
-              <form
-                className="tl-addform"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  submitAdd()
-                }}
-              >
-                <input
-                  type="time"
-                  value={addTime}
-                  onChange={(e) => setAddTime(e.target.value)}
-                  aria-label="time"
-                />
-                <input
-                  type="text"
-                  autoFocus
-                  placeholder="what and when…"
-                  value={addTitle}
-                  onChange={(e) => setAddTitle(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') setAdding(false)
-                  }}
-                  aria-label="item title"
-                />
-                <button className="primary" type="submit" disabled={!addTitle.trim()}>
-                  add
-                </button>
-                <button className="mini" type="button" aria-label="cancel add" onClick={() => setAdding(false)}>
-                  ×
-                </button>
-              </form>
             </div>
           )}
           {rows.map((r) => (
