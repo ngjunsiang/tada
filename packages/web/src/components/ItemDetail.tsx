@@ -34,7 +34,18 @@ function durShort(iso: string): string {
   return out || iso
 }
 
-export function ItemDetail({ uid, dates, onClose }: { uid: string; dates?: string[]; onClose: () => void }) {
+export function ItemDetail({
+  uid,
+  dates,
+  onClose,
+  variant = 'modal',
+}: {
+  uid: string
+  dates?: string[]
+  onClose: () => void
+  /** modal = fixed overlay dialog · panel = inline column for the timeline's side panel */
+  variant?: 'modal' | 'panel'
+}) {
   const q = useShow(uid)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [when, setWhen] = useState('09:00')
@@ -72,10 +83,9 @@ export function ItemDetail({ uid, dates, onClose }: { uid: string; dates?: strin
   const canSchedule = Boolean(item && !isTemplate && item.kind === 'task' && !item.completedAt && item.status !== 'cancelled')
   const hasStart = Boolean(item?.start)
 
-  return (
-    <div className="overlay" onClick={onClose} role="presentation">
-      <div className="dialog" role="dialog" aria-label="item detail" onClick={(e) => e.stopPropagation()}>
-        {q.isLoading && <div className="loading">loading…</div>}
+  const body = (
+    <>
+      {q.isLoading && <div className="loading">loading…</div>}
         {q.isError && <div className="error-line">{String(q.error)}</div>}
         {item && (
           <>
@@ -200,6 +210,21 @@ export function ItemDetail({ uid, dates, onClose }: { uid: string; dates?: strin
             </div>
           </>
         )}
+    </>
+  )
+
+  if (variant === 'panel') {
+    return (
+      <div className="dialog dialog-panel" role="dialog" aria-label="item detail">
+        {body}
+      </div>
+    )
+  }
+
+  return (
+    <div className="overlay" onClick={onClose} role="presentation">
+      <div className="dialog" role="dialog" aria-label="item detail" onClick={(e) => e.stopPropagation()}>
+        {body}
       </div>
     </div>
   )

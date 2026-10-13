@@ -344,3 +344,145 @@ button.mini:hover { color: var(--ink); background: var(--accent-soft); }
 
   .done-row, .review-row { padding-left: 12px; padding-right: 12px; }
 }
+
+/* ============================================================
+   vertical timeline (explore/single-column-sidebar)
+   one scroller = time: done days above, afloat frame anchored
+   at the center, future days below; day/time labels in a left
+   gutter; wide screens get a right side panel for detail/review
+   ============================================================ */
+
+.tl-layout { display: flex; flex: 1; min-height: 0; }
+.tl-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tl-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+.tl-col { max-width: 780px; margin: 0 auto; padding: 10px 20px 45vh; }
+
+/* window edges */
+.tl-more {
+  display: block; margin: 10px auto; padding: 4px 16px;
+  border: 1px dashed var(--line); border-radius: 999px; background: transparent;
+  color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.tl-more:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* day groups: gutter column + rows via subgrid */
+.tl-day { display: grid; grid-template-columns: 76px 1fr; margin: 3px 0; }
+.tl-daylabel {
+  grid-column: 1; grid-row: 1;
+  position: sticky; top: 10px; align-self: start; z-index: 2;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0;
+  border: none; background: none; padding: 3px 6px 3px 0;
+  text-align: left; cursor: pointer; color: var(--muted); font-size: 12px;
+}
+.tl-daylabel:hover { color: var(--accent); }
+.tl-dayname { font-weight: 600; }
+.tl-day.is-today .tl-dayname { color: var(--accent); }
+.tl-daymeta { font-size: 10px; color: var(--muted); }
+.tl-daycount { margin-left: 2px; }
+.tl-items { display: contents; }
+.tl-row {
+  grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
+  align-items: start; padding: 2px 0;
+}
+.tl-time {
+  grid-column: 1; text-align: right; padding: 6px 8px 0 0;
+  color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.tl-card { grid-column: 2; min-width: 0; }
+.tl-empty { grid-column: 2; color: var(--muted); font-size: 12px; padding: 2px 0; }
+.tl-day.drop-target { outline: 2px dashed var(--accent); outline-offset: 2px; border-radius: 10px; }
+
+/* cards */
+.tl-card {
+  display: flex; align-items: center; gap: 7px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 6px 9px; cursor: pointer; font-size: 13px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+.tl-card.dragging { opacity: 0.35; }
+.tl-card-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-card-title.grab { cursor: grab; user-select: none; }
+.tl-card-title.grab:active { cursor: grabbing; }
+.tl-card-title.focused { font-weight: 600; }
+.tl-card.sched.task { background: var(--task-bg); border-color: var(--task-border); }
+.tl-card.sched.event { background: var(--event-bg); border-color: var(--event-border); }
+.tl-card.occ { background: var(--occ-bg); border-color: var(--occ-border); border-style: dashed; }
+.tl-card.is-done, .tl-card.done { opacity: 0.55; }
+.tl-card.done { background: transparent; border-style: dashed; box-shadow: none; }
+.tl-card.is-done .tl-card-title, .tl-card.is-cancelled .tl-card-title { text-decoration: line-through; }
+.tl-card.is-cancelled { opacity: 0.45; }
+.tl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--event-border); flex: none; }
+
+/* the now divider */
+.tl-now {
+  display: grid; grid-template-columns: 76px 1fr; align-items: center;
+  margin: 16px 0;
+}
+.tl-now-label {
+  grid-column: 1; text-align: right; padding-right: 8px;
+  font-size: 10px; text-transform: uppercase; letter-spacing: 0.6px;
+  color: var(--accent); font-weight: 600;
+}
+.tl-now::after { content: ''; grid-column: 2; height: 2px; background: linear-gradient(90deg, var(--accent), transparent 85%); }
+
+/* the afloat frame — the center anchor */
+.tl-frame {
+  background: var(--panel);
+  border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 12px; padding: 10px 14px 8px;
+  margin: 6px 0 14px;
+  box-shadow: 0 2px 14px rgb(0 0 0 / 7%);
+}
+.tl-frame.drop-in { outline: 2px dashed var(--accent); outline-offset: 3px; }
+.tl-frame-head { display: flex; align-items: baseline; gap: 8px; }
+.tl-frame-name {
+  font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px;
+  color: var(--accent); font-weight: 600;
+}
+.tl-frame-hint { margin-left: auto; font-size: 11px; color: var(--accent); }
+.tl-frame-list { padding: 6px 0 2px; display: flex; flex-direction: column; gap: 2px; }
+.tl-frame .add-form { border-bottom: none; padding: 6px 0 2px; }
+.tl-frame-hintbar { padding: 7px 2px 2px; border-top: 1px solid var(--line); margin-top: 8px; color: var(--muted); font-size: 11px; }
+
+/* right side panel (wide) */
+.tl-side {
+  width: min(430px, 38vw); flex: none; min-height: 0; overflow-y: auto;
+  border-left: 1px solid var(--line); background: var(--panel);
+}
+.tl-side-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px 4px;
+}
+.tl-side-title {
+  font-size: 13px; text-transform: uppercase; letter-spacing: 0.4px;
+  color: var(--muted); font-weight: 600;
+}
+.tl-side-review .review-view { overflow-y: visible; }
+/* the panel head already carries the date — drop the report's own h3 */
+.tl-side-review .review-view > h3 { display: none; }
+/* detail card rendered inline in the panel */
+.dialog-panel {
+  width: auto; max-width: none; max-height: none; overflow-y: visible;
+  background: transparent; box-shadow: none; border-radius: 0; padding: 10px 16px 20px;
+}
+
+/* narrow: side panel becomes a full-screen sheet (review only — detail keeps its modal) */
+@media (max-width: 900px) {
+  .tl-side.narrow {
+    position: fixed; inset: 0; z-index: 40; width: auto;
+    border-left: none; background: var(--bg); overflow-y: auto;
+    padding: calc(10px + env(safe-area-inset-top)) 12px calc(14px + env(safe-area-inset-bottom));
+  }
+}
+
+/* phone: page scroll, tighter gutter */
+@media (max-width: 720px) {
+  .tl-layout { display: block; }
+  .tl-scroll { overflow-y: visible; }
+  .tl-col { max-width: none; padding: 6px 10px 40vh; }
+  .tl-day, .tl-now { grid-template-columns: 58px 1fr; }
+  .tl-daylabel { font-size: 11px; }
+  .tl-time { font-size: 10px; padding-right: 6px; }
+  .tl-card { padding: 7px 8px; font-size: 14px; }
+  .tl-more { padding: 6px 20px; }
+}

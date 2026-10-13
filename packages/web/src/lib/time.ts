@@ -53,6 +53,13 @@ export function dayWindow(start: string, n: number): string[] {
   return Array.from({ length: n }, (_, i) => addDays(start, i))
 }
 
+/** Whole days from a to b (b − a); both YYYY-MM-DD. */
+export function diffDays(a: string, b: string): number {
+  const [ay, am, ad] = a.split('-').map(Number)
+  const [by, bm, bd] = b.split('-').map(Number)
+  return Math.round((Date.UTC(by, bm - 1, bd) - Date.UTC(ay, am - 1, ad)) / 86_400_000)
+}
+
 export function nowMinutes(): number {
   const d = new Date()
   return d.getHours() * 60 + d.getMinutes()

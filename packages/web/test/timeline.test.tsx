@@ -1,0 +1,168 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { Item } from '@tada/core'
+import App from '../src/App.js'
+import { TimelineView, dayLabel } from '../src/components/TimelineView.js'
+import { api } from '../src/lib/api.js'
+import { addDays, todayLocal } from '../src/lib/time.js'
+
+vi.mock('../src/lib/api.js', () => ({
+  api: {
+    listFloating: vi.fn(),
+    listDay: vi.fn(),
+    add: vi.fn(),
+    done: vi.fn(),
+    focus: vi.fn(),
+    unschedule: vi.fn(),
+    schedule: vi.fn(),
+    cancel: vi.fn(),
+    defer: vi.fn(),
+    show: vi.fn(),
+    review: vi.fn(),
+    search: vi.fn(),
+  },
+}))
+
+const apiMock = vi.mocked(api)
+
+function makeItem(over: Partial<Item> = {}): Item {
+  return {
+    uid: 'abcd1234-test-item-uid',
+    kind: 'task',
+    title: 'Finish EOY P1 Q3 marking',
+    timeZone: 'Asia/Singapore',
+    status: 'confirmed',
+    tags: [],
+    refs: [],
+    recoveries: [],
+    reschedules: [],
+    createdAt: '2026-10-13T08:00',
+    updatedAt: '2026-10-13T08:00',
+    ...over,
+  }
+}
+
+const TODAY = todayLocal()
+const YDAY = addDays(TODAY, -1)
+
+const doneEntry = {
+  uid: '0ae3c100-0000-4000-8000-000000000001',
+  kind: 'task' as const,
+  title: 'yesterday thing',
+  completedAt: `${YDAY}T18:00`,
+  tags: [],
+}
+
+function mockDays(scheduledToday: Item[] = []) {
+  apiMock.listDay.mockImplementation(async (day: string) => ({
+    type: 'day',
+    date: day,
+    day: {
+      date: day,
+      scheduled: day === TODAY ? scheduledToday : [],
+      occurrences: [],
+      done: day === YDAY ? [doneEntry] : [],
+    },
+  }))
+}
+
+function withClient(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
+  mockDays()
+})
+
+describe('dayLabel', () => {
+  it('uses relative names near today, weekday beyond', () => {
+    expect(dayLabel(TODAY)).toBe('Today')
+    expect(dayLabel(addDays(TODAY, 1))).toBe('Tomorrow')
+    expect(dayLabel(addDays(TODAY, -1))).toBe('Yesterday')
+    expect(dayLabel(addDays(TODAY, 5))).toMatch(/^[A-Z][a-z]{2} \d{1,2}$/)
+  })
+})
+
+describe('vertical timeline', () => {
+  it('orders the rail: done days above, afloat frame at center, future days below', async () => {
+    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('yesterday thing')
+
+    const labels = [...container.querySelectorAll('.tl-dayname')].map((e) => e.textContent)
+    expect(labels[0]).toBe(dayLabel(addDays(TODAY, -7)))
+    expect(labels).toContain('Yesterday')
+    // past ends with yesterday; today appears on both sides of the frame
+    expect(labels[labels.indexOf('Yesterday') + 1]).toBe('Today')
+    expect(labels.filter((l) => l === 'Today')).toHaveLength(2)
+    expect(labels[labels.length - 1]).toBe(dayLabel(addDays(TODAY, 9)))
+
+    const frame = container.querySelector('.tl-frame')!
+    const todayPast = container.querySelectorAll('.tl-day')[7]
+    const todayFuture = container.querySelectorAll('.tl-day')[8]
+    expect(todayPast.querySelector('.tl-dayname')!.textContent).toBe('Today')
+    expect(todayPast.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(frame.compareDocumentPosition(todayFuture) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(todayFuture.querySelector('.tl-dayname')!.textContent).toBe('Today')
+  })
+
+  it('floating quick actions: done and focus fire from the card', async () => {
+    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [makeItem()] })
+    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+
+    fireEvent.click(screen.getByLabelText('mark done'))
+    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+
+    fireEvent.click(screen.getByLabelText('toggle focus'))
+    await waitFor(() => expect(apiMock.focus).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+  })
+
+  it("today's remaining schedule sits below the frame; unschedule pulls it back afloat", async () => {
+    mockDays([makeItem({ start: `${TODAY}T09:00` })])
+    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+
+    const frame = container.querySelector('.tl-frame')!
+    const card = screen.getByText('Finish EOY P1 Q3 marking').closest('.tl-card')!
+    expect(frame.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    fireEvent.click(within(card).getByLabelText('unschedule'))
+    await waitFor(() => expect(apiMock.unschedule).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+  })
+
+  it('the add form captures a floating task', async () => {
+    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    const input = screen.getByPlaceholderText('add a floating task…')
+    fireEvent.change(input, { target: { value: 'new afloat thought' } })
+    fireEvent.submit(input.closest('form')!)
+    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'new afloat thought' }))
+  })
+})
+
+describe('app shell', () => {
+  it('review opens as the side panel and closes again', async () => {
+    apiMock.review.mockResolvedValue({
+      type: 'review',
+      report: {
+        date: TODAY,
+        zone: 'Asia/Singapore',
+        events: [],
+        done: [],
+        floated: [],
+      },
+    })
+    render(withClient(<App />))
+    await waitFor(() => expect(apiMock.listFloating).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByRole('button', { name: 'review' }))
+    await waitFor(() => expect(apiMock.review).toHaveBeenCalledWith(TODAY))
+    expect(await screen.findByText(/on this day/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'close review' }))
+    await waitFor(() => expect(screen.queryByText(/on this day/)).toBeNull())
+  })
+})
