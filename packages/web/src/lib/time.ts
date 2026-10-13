@@ -41,6 +41,18 @@ export function labelDate(date: string): string {
   return `${wd} ${date}`
 }
 
+/** Compact label for a day column, e.g. "Sat 11". */
+export function labelDateShort(date: string): string {
+  const [y, m, d] = date.split('-').map(Number)
+  const wd = new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en', { weekday: 'short', timeZone: 'UTC' })
+  return `${wd} ${d}`
+}
+
+/** n consecutive dates starting at start — the multi-day view's window. */
+export function dayWindow(start: string, n: number): string[] {
+  return Array.from({ length: n }, (_, i) => addDays(start, i))
+}
+
 export function nowMinutes(): number {
   const d = new Date()
   return d.getHours() * 60 + d.getMinutes()

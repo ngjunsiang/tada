@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Item } from '@tada/core'
 import { useShow, useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
+import { addDays, todayLocal } from '../lib/time.js'
 
 function Meta({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -25,10 +26,37 @@ function detailMeta(item: Item) {
   return rows
 }
 
-export function ItemDetail({ uid, onClose }: { uid: string; onClose: () => void }) {
+/** ISO duration → the shorthand the schedule inputs accept, e.g. PT45M → 45m. */
+function durShort(iso: string): string {
+  const m = iso.match(/^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?$/)
+  if (!m) return iso
+  const out = `${m[1] ? `${m[1]}d` : ''}${m[2] ? `${m[2]}h` : ''}${m[3] ? `${m[3]}m` : ''}`
+  return out || iso
+}
+
+export function ItemDetail({ uid, dates, onClose }: { uid: string; dates?: string[]; onClose: () => void }) {
   const q = useShow(uid)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [when, setWhen] = useState('09:00')
+  const [dur, setDur] = useState('1h')
+  const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
+  const [defDate, setDefDate] = useState(addDays(dates?.[0] ?? todayLocal(), 1))
+
   const cancel = useTadaMutation((ref: string) => api.cancel(ref), 'removed from frame — kept in history as cancelled')
+  const schedule = useTadaMutation((input: { ref: string; when: string; duration?: string }) => api.schedule(input.ref, input.when, input.duration))
+  const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
+  const defer = useTadaMutation((input: { ref: string; date: string }) => api.defer(input.ref, input.date))
+
+  // prefill the scheduling inputs from the item's current slot
+  useEffect(() => {
+    const it = q.data?.item
+    if (!it) return
+    if (it.start) {
+      setWhen(it.start.slice(11, 16))
+      setSchedDate(it.start.slice(0, 10))
+    }
+    if (it.duration) setDur(durShort(it.duration))
+  }, [q.data])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -40,6 +68,9 @@ export function ItemDetail({ uid, onClose }: { uid: string; onClose: () => void 
 
   const item = q.data?.item
   const isTemplate = q.data?.isTemplate
+  // the unified action hub: editable, non-series tasks only (events reconcile in review)
+  const canSchedule = Boolean(item && !isTemplate && item.kind === 'task' && !item.completedAt && item.status !== 'cancelled')
+  const hasStart = Boolean(item?.start)
 
   return (
     <div className="overlay" onClick={onClose} role="presentation">
@@ -110,9 +141,44 @@ export function ItemDetail({ uid, onClose }: { uid: string; onClose: () => void 
               </div>
             )}
 
+            {canSchedule && (
+              <div className="dialog-section">
+                <h4>schedule</h4>
+                <div className="act-line">
+                  <span className="act-label">time</span>
+                  <input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
+                  <input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="duration" />
+                  <input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
+                  <button
+                    className="primary"
+                    onClick={() => schedule.mutate({ ref: item.uid, when: `${schedDate}T${when || '09:00'}`, duration: dur || undefined })}
+                  >
+                    {hasStart ? 'reschedule' : 'schedule'}
+                  </button>
+                  {hasStart && (
+                    <button
+                      className="mini"
+                      aria-label="unschedule"
+                      title="unschedule — back to the floating frame"
+                      onClick={() => unschedule.mutate(item.uid)}
+                    >
+                      unschedule ↩
+                    </button>
+                  )}
+                </div>
+                {!hasStart && (
+                  <div className="act-line">
+                    <span className="act-label">defer until</span>
+                    <input type="date" value={defDate} onChange={(e) => setDefDate(e.target.value)} aria-label="hidden until" />
+                    <button onClick={() => defer.mutate({ ref: item.uid, date: defDate })}>defer</button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="dialog-uid">
               <code>{item.uid}</code>
-              {!q.data?.isTemplate && !item.completedAt && item.status !== 'cancelled' && (
+              {!isTemplate && !item.completedAt && item.status !== 'cancelled' && (
                 <span className="dialog-actions">
                   {confirmRemove ? (
                     <button

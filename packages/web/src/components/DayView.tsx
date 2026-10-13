@@ -4,7 +4,7 @@ import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { useDay, useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
-import { durationMinutes, hhmm, labelDate, minutesOf, nowMinutes, todayLocal } from '../lib/time.js'
+import { durationMinutes, hhmm, labelDate, labelDateShort, minutesOf, nowMinutes, todayLocal } from '../lib/time.js'
 
 const HOUR_PX = 56
 const HOURS = 24
@@ -57,6 +57,7 @@ function Tag({ tag }: { tag: string }) {
 
 function Block({ b }: { b: Slotted & { col: number; cols: number } }) {
   const complete = useTadaMutation((ref: string) => api.done(ref))
+  const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
   const style: React.CSSProperties = {
     top: b.top,
     height: Math.max(b.height, 20),
@@ -92,6 +93,19 @@ function Block({ b }: { b: Slotted & { col: number; cols: number } }) {
           </button>
         )}
         <span className="block-title">{b.title}</span>
+        {b.variant === 'task' && !b.done && !b.cancelled && (
+          <button
+            className="unsched"
+            aria-label="unschedule"
+            title="unschedule — back to the floating frame"
+            onClick={(e) => {
+              e.stopPropagation()
+              if (b.ref) unschedule.mutate(b.ref)
+            }}
+          >
+            ↩
+          </button>
+        )}
       </div>
       <div className="block-sub">
         {b.variant === 'occurrence' && <span className="rr">↻</span>}
@@ -119,27 +133,85 @@ function DoneRow({ e }: { e: SnapshotEntry }) {
   )
 }
 
-export function DayView({ date }: { date: string }) {
+/** Per-day done list; reuses the cached useDay result the column already fetched. */
+function DayDone({ date }: { date: string }) {
   const day = useDay(date)
-  const [now, setNow] = useState(nowMinutes())
-  useEffect(() => {
-    const t = setInterval(() => setNow(nowMinutes()), 30_000)
-    return () => clearInterval(t)
-  }, [])
+  const done = day.data?.day.done ?? []
+  return (
+    <div className="done-section">
+      <h3>done this day <span className="count">{done.length}</span></h3>
+      {done.length === 0 && <div className="empty">{day.isLoading ? 'loading…' : 'nothing recorded'}</div>}
+      {done.map((e) => (
+        <DoneRow key={e.uid} e={e} />
+      ))}
+    </div>
+  )
+}
 
-  if (day.isLoading) return <div className="loading">loading {labelDate(date)}…</div>
-  if (day.isError || !day.data) return <div className="error-line">failed to load day: {String(day.error)}</div>
+/** One day's slice of the shared 24h canvas: slots, lines, blocks. */
+function DayColumn({ date, now }: { date: string; now: number }) {
+  const day = useDay(date)
 
-  const { scheduled, occurrences, done } = day.data.day
-  const today = todayLocal()
+  if (day.isLoading || day.isError || !day.data) {
+    return (
+      <div className="day-col">
+        {day.isLoading ? (
+          <div className="loading">loading {labelDate(date)}…</div>
+        ) : (
+          <div className="error-line">failed to load day: {String(day.error)}</div>
+        )}
+      </div>
+    )
+  }
 
+  const { scheduled, occurrences } = day.data.day
   const blocks: Slotted[] = []
   for (const it of scheduled) blocks.push(fromItem(it))
   for (const occ of occurrences) blocks.push(fromOccurrence(occ))
   const placed = layout(blocks)
 
   return (
-    <div className="day-view">
+    <div className="day-col">
+      {Array.from({ length: HOURS }, (_, h) => (
+        <HourSlot key={h} hour={h} date={date} />
+      ))}
+      {Array.from({ length: HOURS + 1 }, (_, h) => (
+        <div key={`line-${h}`} className="hour-line" style={{ top: h * HOUR_PX }} />
+      ))}
+      {date === todayLocal() && now / 60 < HOURS && (
+        <div className="now-line" style={{ top: (now / 60) * HOUR_PX }}>
+          <span className="now-dot" />
+        </div>
+      )}
+      {placed.map((b) => (
+        <Block key={b.key} b={b} />
+      ))}
+    </div>
+  )
+}
+
+export function DayView({ dates }: { dates: string[] }) {
+  const [now, setNow] = useState(nowMinutes())
+  useEffect(() => {
+    const t = setInterval(() => setNow(nowMinutes()), 30_000)
+    return () => clearInterval(t)
+  }, [])
+
+  const multi = dates.length > 1
+  const today = todayLocal()
+
+  return (
+    <div className={`day-view ${multi ? 'multi' : ''}`}>
+      {multi && (
+        <div className="day-headers">
+          {dates.map((d) => (
+            <div key={d} className={`hdr ${d === today ? 'is-today' : ''}`} title={d}>
+              {labelDateShort(d)}
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="timeline-scroll">
         <div className="timeline" style={{ height: HOURS * HOUR_PX }}>
           <div className="hour-gutter">
@@ -149,32 +221,25 @@ export function DayView({ date }: { date: string }) {
               </div>
             ))}
           </div>
-          <div className="timeline-cols">
-            {Array.from({ length: HOURS }, (_, h) => (
-              <HourSlot key={h} hour={h} date={date} />
-            ))}
-            {Array.from({ length: HOURS + 1 }, (_, h) => (
-              <div key={`line-${h}`} className="hour-line" style={{ top: h * HOUR_PX }} />
-            ))}
-            {date === today && now / 60 < HOURS && (
-              <div className="now-line" style={{ top: (now / 60) * HOUR_PX }}>
-                <span className="now-dot" />
-              </div>
-            )}
-            {placed.map((b) => (
-              <Block key={b.key} b={b} />
+          <div className={`timeline-cols ${multi ? 'multi' : ''}`}>
+            {dates.map((d) => (
+              <DayColumn key={d} date={d} now={now} />
             ))}
           </div>
         </div>
       </div>
 
-      <div className="done-section">
-        <h3>done this day <span className="count">{done.length}</span></h3>
-        {done.length === 0 && <div className="empty">nothing recorded</div>}
-        {done.map((e) => (
-          <DoneRow key={e.uid} e={e} />
-        ))}
-      </div>
+      {multi ? (
+        <div className="done-grid">
+          {dates.map((d) => (
+            <div key={d} className="done-col">
+              <DayDone date={d} />
+            </div>
+          ))}
+        </div>
+      ) : (
+        <DayDone date={dates[0]} />
+      )}
     </div>
   )
 }

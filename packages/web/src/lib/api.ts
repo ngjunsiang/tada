@@ -41,6 +41,7 @@ export const api = {
   done: (ref: string) => post('done', { ref }) as Promise<DoneResult>,
   cancel: (ref: string) => post('cancel', { ref }) as Promise<ItemResult>,
   schedule: (ref: string, when: string, duration?: string) => post('schedule', duration ? { ref, when, duration } : { ref, when }) as Promise<ItemResult>,
+  unschedule: (ref: string) => post('unschedule', { ref }) as Promise<ItemResult>,
   defer: (ref: string, date: string) => post('defer', { ref, date }) as Promise<ItemResult>,
   focus: (ref: string, on?: boolean) => post('focus', on === undefined ? { ref } : { ref, on }) as Promise<ItemResult>,
   review: (date?: string) => post('review', date ? { date } : {}) as Promise<ReviewResult>,

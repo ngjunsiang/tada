@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build": "npm run build -w @tada/core && npm run build -w @tada/adapters && npm run build -w @tada/web",
-    "test": "npm run test -w @tada/core && npm run test -w @tada/adapters",
+    "test": "npm run test -w @tada/core && npm run test -w @tada/adapters && npm run test -w @tada/web",
     "tada": "node packages/adapters/dist/bin/tada.js",
     "web:dev": "npm run dev -w @tada/web"
   },

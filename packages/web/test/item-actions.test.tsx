@@ -1,0 +1,147 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { Item } from '@tada/core'
+import { Frame } from '../src/components/Frame.js'
+import { ItemDetail } from '../src/components/ItemDetail.js'
+import { api } from '../src/lib/api.js'
+
+vi.mock('../src/lib/api.js', () => ({
+  api: {
+    listFloating: vi.fn(),
+    done: vi.fn(),
+    focus: vi.fn(),
+    schedule: vi.fn(),
+    unschedule: vi.fn(),
+    defer: vi.fn(),
+    cancel: vi.fn(),
+    add: vi.fn(),
+    show: vi.fn(),
+    listDay: vi.fn(),
+  },
+}))
+
+const apiMock = vi.mocked(api)
+
+function makeItem(over: Partial<Item> = {}): Item {
+  return {
+    uid: 'abcd1234-test-item-uid',
+    kind: 'task',
+    title: 'Finish EOY P1 Q3 marking',
+    timeZone: 'Asia/Singapore',
+    status: 'confirmed',
+    tags: [],
+    refs: [],
+    recoveries: [],
+    reschedules: [],
+    createdAt: '2026-10-13T08:00',
+    updatedAt: '2026-10-13T08:00',
+    ...over,
+  }
+}
+
+const DAY = '2026-10-13'
+const DATES = [DAY, '2026-10-14', '2026-10-15']
+
+function withClient(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+}
+
+async function renderDetail(item: Item, isTemplate = false) {
+  apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate })
+  render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
+  await screen.findByText(item.title)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('unified item detail card', () => {
+  it('floating task: holds schedule + defer + remove in one card', async () => {
+    await renderDetail(makeItem())
+    expect(screen.getByLabelText('time')).toBeDefined()
+    expect(screen.getByLabelText('duration')).toBeDefined()
+    expect(screen.getByLabelText('day')).toBeDefined()
+    expect(screen.getByRole('button', { name: 'schedule' })).toBeDefined()
+    expect(screen.getByLabelText('hidden until')).toBeDefined()
+    expect(screen.getByRole('button', { name: 'defer' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'remove from frame' })).toBeDefined()
+    expect(screen.queryByRole('button', { name: /unschedule/ })).toBeNull()
+  })
+
+  it('floating task: schedules with typed time/duration onto the picked day', async () => {
+    await renderDetail(makeItem())
+    fireEvent.change(screen.getByLabelText('time'), { target: { value: '09:30' } })
+    fireEvent.change(screen.getByLabelText('duration'), { target: { value: '45m' } })
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
+    fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
+    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-15T09:30', '45m'))
+  })
+
+  it('scheduled task: inputs prefill from the current slot, button reads reschedule, unschedule offered, no defer', async () => {
+    await renderDetail(makeItem({ start: `${DAY}T08:00`, duration: 'PT1H' }))
+
+    const time = screen.getByLabelText('time') as HTMLInputElement
+    await waitFor(() => expect(time.value).toBe('08:00'))
+    expect((screen.getByLabelText('duration') as HTMLInputElement).value).toBe('1h')
+    expect((screen.getByLabelText('day') as HTMLInputElement).value).toBe(DAY)
+    expect(screen.getByRole('button', { name: 'reschedule' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'unschedule' })).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'defer' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'unschedule' }))
+    await waitFor(() => expect(apiMock.unschedule).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+  })
+
+  it('series template: read-only card, no actions at all', async () => {
+    await renderDetail(makeItem({ recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO' }), true)
+    expect(screen.queryByLabelText('time')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'remove from frame' })).toBeNull()
+  })
+
+  it('done item: no actions, keep the done chip', async () => {
+    await renderDetail(makeItem({ completedAt: '2026-10-13T07:18' }))
+    expect(screen.queryByLabelText('time')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'remove from frame' })).toBeNull()
+    expect(screen.getByText('done')).toBeDefined()
+  })
+
+  it('event: no scheduling section, remove still available', async () => {
+    await renderDetail(makeItem({ kind: 'event', start: `${DAY}T14:00` }))
+    expect(screen.queryByLabelText('time')).toBeNull()
+    expect(screen.getByRole('button', { name: 'remove from frame' })).toBeDefined()
+  })
+
+  it('remove is two-step, then cancels', async () => {
+    await renderDetail(makeItem())
+    fireEvent.click(screen.getByRole('button', { name: 'remove from frame' }))
+    expect(apiMock.cancel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'really remove' }))
+    await waitFor(() => expect(apiMock.cancel).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+  })
+})
+
+describe('frame row quick actions', () => {
+  it('done and focus fire immediately from the row', async () => {
+    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: DAY, items: [makeItem()] })
+    render(withClient(<Frame />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+
+    fireEvent.click(screen.getByLabelText('mark done'))
+    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+
+    fireEvent.click(screen.getByLabelText('toggle focus'))
+    await waitFor(() => expect(apiMock.focus).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+  })
+
+  it('no scheduling card remains in the row — the detail card is the single surface', async () => {
+    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: DAY, items: [makeItem()] })
+    render(withClient(<Frame />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    expect(screen.queryByLabelText('time')).toBeNull()
+    expect(screen.queryByLabelText('item actions')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'schedule' })).toBeNull()
+  })
+})
