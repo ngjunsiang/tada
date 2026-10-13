@@ -117,6 +117,20 @@ export async function handleSchedule(store: Store, cmd: Command & { op: 'schedul
   return updated
 }
 
+/** Pull a scheduled task back to the floating frame: silently clears `start`
+ *  (no recovery marker — the user-confirmed UX), keeping duration for reuse. */
+export async function handleUnschedule(store: Store, cmd: Command & { op: 'unschedule' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  if (item.kind !== 'task') {
+    throw new CommandError(`${item.uid} is an event — events are reconciled in review, not unscheduled`)
+  }
+  if (!item.start) return item
+  const updated: Item = { ...item, updatedAt: ctx.now }
+  delete updated.start
+  await store.putItem(updated)
+  return updated
+}
+
 export async function handleDefer(store: Store, cmd: Command & { op: 'defer' }, ctx: Ctx): Promise<Item> {
   const item = await resolveEditable(store, cmd.args.ref)
   const appearAfter = parseDate(cmd.args.date)

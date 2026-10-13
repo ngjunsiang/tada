@@ -22,7 +22,7 @@ const MAX_BODY_BYTES = 1_000_000
 /** The dispatcher's switch is exhaustive over Command, but the wire is not —
  *  reject unknown ops at the bridge with a 400 instead of dispatching undefined. */
 const KNOWN_OPS = new Set([
-  'add', 'list', 'show', 'done', 'cancel', 'schedule', 'defer', 'focus', 'tag', 'link', 'review', 'search',
+  'add', 'list', 'show', 'done', 'cancel', 'schedule', 'unschedule', 'defer', 'focus', 'tag', 'link', 'review', 'search',
 ])
 
 const MIME: Record<string, string> = {

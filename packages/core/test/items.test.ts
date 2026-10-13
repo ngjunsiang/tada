@@ -68,6 +68,35 @@ test('rescheduling appends a reschedules entry', async () => {
   assert.equal(r.item.reschedules[0].to, '2026-10-13T09:00')
 })
 
+test('unschedule floats a task back: start cleared, duration kept, no ↩ marker', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Pull back')
+  await run(store, { op: 'schedule', args: { ref: t.uid, when: '2026-10-11T10:00', duration: '45m' } })
+  const r = await run(store, { op: 'unschedule', args: { ref: t.uid.slice(0, 6) } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.start, undefined)
+  assert.equal(r.item.duration, 'PT45M')
+  assert.equal(r.item.recoveries.length, 0)
+
+  const frame = await run(store, { op: 'list', args: { floating: true } })
+  if (frame.type !== 'floating') throw new Error('bad type')
+  assert.deepEqual(frame.items.map((i) => i.uid), [t.uid])
+
+  const day = await run(store, { op: 'list', args: { day: '2026-10-11' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.scheduled.length, 0)
+})
+
+test('unschedule is idempotent on floating items and rejects events', async () => {
+  const store = new InMemoryStore()
+  const f = await addItem(store, 'Already floating')
+  const r = await run(store, { op: 'unschedule', args: { ref: f.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.start, undefined)
+  const e = await addItem(store, 'Party', { kind: 'event', start: '2026-10-10T14:00' })
+  await expectThrows(() => run(store, { op: 'unschedule', args: { ref: e.uid } }), 'event')
+})
+
 test('defer hides item from frame until the date', async () => {
   const store = new InMemoryStore()
   await addItem(store, 'Future', { defer: '2026-10-11' })

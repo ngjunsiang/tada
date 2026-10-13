@@ -154,6 +154,10 @@ export async function runCli(argv: string[]): Promise<void> {
       await run({ op: 'schedule', args: { ref, when: when.join(' '), duration: opts.duration } })
     })
 
+  program.command('unschedule').description('pull a scheduled task back to the floating frame (clears its slot)').argument('<ref>', 'uid or uid prefix').action(async (ref: string) => {
+    await run({ op: 'unschedule', args: { ref } })
+  })
+
   program.command('defer').description('hide an item until a date (appear-after)').argument('<ref>', 'uid or uid prefix').argument('<date>', 'YYYY-MM-DD').action(async (ref: string, date: string) => {
     await run({ op: 'defer', args: { ref, date } })
   })
