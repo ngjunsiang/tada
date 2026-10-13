@@ -231,7 +231,10 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
     if (variant === 'past') {
       for (const e of data.done) rows.push({ key: e.uid, time: hhmm(e.completedAt), node: <DoneRow e={e} /> })
     } else {
+      // below the frame is undone-only: done items live in the snapshot group above,
+      // cancelled ones are resolved and belong to neither half
       for (const it of data.scheduled) {
+        if (it.completedAt || it.status === 'cancelled') continue
         rows.push({
           key: `i-${it.uid}`,
           time: it.start ? hhmm(it.start) : undefined,
@@ -255,13 +258,30 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
       data-day={date}
       ref={variant === 'future' ? drop.setNodeRef : undefined}
     >
-      <button className="tl-daylabel" onClick={() => setOpen((o) => !o)} aria-expanded={open} title={open ? 'collapse' : 'expand'}>
-        <span className="tl-dayname">{dayLabel(date)}</span>
-        <span className="tl-daymeta">
-          {open ? '▾' : '▸'} {rows.length > 0 && <span className="tl-daycount">{rows.length}</span>}
-        </span>
-      </button>
-      {open && (
+      <div className="tl-dayhead">
+        <button
+          className="tl-daylabel"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          title={open ? 'collapse' : 'expand'}
+        >
+          <span className="tl-dayname">{dayLabel(date)}</span>
+          <span className="tl-daymeta">
+            {open || adding ? '▾' : '▸'} {rows.length > 0 && <span className="tl-daycount">{rows.length}</span>}
+          </span>
+        </button>
+        {variant === 'future' && !day.isLoading && !adding && (
+          <button
+            className="tl-dayadd"
+            onClick={() => setAdding(true)}
+            aria-label={`add to ${dayLabel(date)}`}
+            title={`add a scheduled item on ${dayLabel(date)}`}
+          >
+            ＋
+          </button>
+        )}
+      </div>
+      {(open || adding) && (
         <div className="tl-items">
           {day.isLoading && (
             <div className="tl-row">
@@ -275,56 +295,48 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
               <div className="error-line">{String(day.error)}</div>
             </div>
           )}
+          {adding && (
+            <div className="tl-row">
+              <span className="tl-time" />
+              <form
+                className="tl-addform"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  submitAdd()
+                }}
+              >
+                <input
+                  type="time"
+                  value={addTime}
+                  onChange={(e) => setAddTime(e.target.value)}
+                  aria-label="time"
+                />
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="what and when…"
+                  value={addTitle}
+                  onChange={(e) => setAddTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setAdding(false)
+                  }}
+                  aria-label="item title"
+                />
+                <button className="primary" type="submit" disabled={!addTitle.trim()}>
+                  add
+                </button>
+                <button className="mini" type="button" aria-label="cancel add" onClick={() => setAdding(false)}>
+                  ×
+                </button>
+              </form>
+            </div>
+          )}
           {rows.map((r) => (
             <div className="tl-row" key={r.key}>
               <span className="tl-time">{r.time ?? '·'}</span>
               {r.node}
             </div>
           ))}
-          {variant === 'future' && !day.isLoading &&
-            (adding ? (
-              <div className="tl-row">
-                <span className="tl-time" />
-                <form
-                  className="tl-addform"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    submitAdd()
-                  }}
-                >
-                  <input
-                    type="time"
-                    value={addTime}
-                    onChange={(e) => setAddTime(e.target.value)}
-                    aria-label="time"
-                  />
-                  <input
-                    type="text"
-                    autoFocus
-                    placeholder="what and when…"
-                    value={addTitle}
-                    onChange={(e) => setAddTitle(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') setAdding(false)
-                    }}
-                    aria-label="item title"
-                  />
-                  <button className="primary" type="submit" disabled={!addTitle.trim()}>
-                    add
-                  </button>
-                  <button className="mini" type="button" aria-label="cancel add" onClick={() => setAdding(false)}>
-                    ×
-                  </button>
-                </form>
-              </div>
-            ) : (
-              <div className="tl-row">
-                <span className="tl-time" />
-                <button className="tl-addbtn" onClick={() => setAdding(true)} aria-label={`add to ${dayLabel(date)}`}>
-                  ＋ add
-                </button>
-              </div>
-            ))}
         </div>
       )}
     </section>
