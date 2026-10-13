@@ -107,10 +107,12 @@ function Shell() {
   return (
     <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
       <header className="topbar">
-        <span className="brand">tada</span>
-        <button className="mini" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">
-          ⊙ now
-        </button>
+        <div className="topbar-left">
+          <span className="brand">tada</span>
+          <button className="mini" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">
+            ⊙ now
+          </button>
+        </div>
         <SearchBar onGoDay={(d) => setGoDay({ date: d, nonce: Date.now() })} />
         <nav className="tabs">
           <button className={`tab ${reviewOpen ? 'active' : ''}`} onClick={toggleReview}>

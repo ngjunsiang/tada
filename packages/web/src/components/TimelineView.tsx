@@ -54,32 +54,43 @@ function FloatingCard({ item }: { item: Item }) {
 
   return (
     <div className={`tl-card floating ${isDragging ? 'dragging' : ''}`}>
-      <button className="chk" aria-label="mark done" onClick={() => done.mutate(item.uid)} />
-      <span
-        ref={setNodeRef}
-        className={`tl-card-title grab ${item.focus ? 'focused' : ''}`}
-        {...listeners}
-        {...attributes}
-        title="click for detail · drag onto a day to schedule"
-        onClick={() => openDetail(item.uid)}
-      >
-        {item.title}
-      </span>
-      {item.notes && (
-        <span className="notes-ico" title="has notes" aria-label="has notes">
-          ≡
+      <div className="tl-card-line">
+        <button className="chk" aria-label="mark done" onClick={() => done.mutate(item.uid)} />
+        <span
+          ref={setNodeRef}
+          className={`tl-card-title grab ${item.focus ? 'focused' : ''}`}
+          {...listeners}
+          {...attributes}
+          title="click for detail · drag onto a day to schedule"
+          onClick={() => openDetail(item.uid)}
+        >
+          {item.title}
         </span>
+        {item.notes && (
+          <span className="notes-ico" title="has notes" aria-label="has notes">
+            ≡
+          </span>
+        )}
+        <button
+          className={`star ${item.focus ? 'on' : ''}`}
+          aria-label="toggle focus"
+          onClick={(e) => {
+            e.stopPropagation()
+            focus.mutate(item.uid)
+          }}
+        >
+          ★
+        </button>
+      </div>
+      {item.tags.length > 0 && (
+        <div className="tl-card-tags">
+          {item.tags.slice(0, 4).map((t) => (
+            <span key={t} className="tag">
+              #{t}
+            </span>
+          ))}
+        </div>
       )}
-      <button
-        className={`star ${item.focus ? 'on' : ''}`}
-        aria-label="toggle focus"
-        onClick={(e) => {
-          e.stopPropagation()
-          focus.mutate(item.uid)
-        }}
-      >
-        ★
-      </button>
     </div>
   )
 }
@@ -280,6 +291,8 @@ export function TimelineView({
   const [pendingScroll, setPendingScroll] = useState<string | null>(null)
   const [pastDays, setPastDays] = useState(INITIAL_PAST)
   const [futureDays, setFutureDays] = useState(INITIAL_FUTURE)
+  /** where to pin the "back to now" pill: top while browsing the future, bottom in the past */
+  const [nowPill, setNowPill] = useState<'top' | 'bottom' | null>(null)
 
   const floating = useFloating()
   const add = useTadaMutation((title: string) => api.add({ title }))
@@ -300,6 +313,21 @@ export function TimelineView({
 
   const centerNow = () => nowRef.current?.scrollIntoView({ block: 'center' })
 
+  /** pill state follows the now-line: above the viewport → 'top' (browsing future), below → 'bottom' */
+  const updateNowPill = () => {
+    const sc = scrollerRef.current
+    const nowEl = nowRef.current
+    if (!sc || !nowEl) {
+      setNowPill(null)
+      return
+    }
+    const sTop = sc.getBoundingClientRect().top
+    const nTop = nowEl.getBoundingClientRect().top
+    if (nTop < sTop - 8) setNowPill('top')
+    else if (nTop > sTop + sc.clientHeight + 8) setNowPill('bottom')
+    else setNowPill(null)
+  }
+
   // opening position: the now-line centered — done above, afloat at hand, future below.
   // a delayed re-anchor absorbs content that loaded after the first scroll; any user
   // wheel/touch/key cancels it.
@@ -307,8 +335,10 @@ export function TimelineView({
     if (centered || !floating.isSuccess) return
     centerNow()
     setCentered(true)
+    updateNowPill()
     const t = setTimeout(() => {
       if (!interactedRef.current) centerNow()
+      updateNowPill()
     }, 450)
     return () => clearTimeout(t)
   }, [centered, floating.isSuccess])
@@ -331,6 +361,11 @@ export function TimelineView({
   useEffect(() => {
     if (centerSignal > 0) centerNow()
   }, [centerSignal])
+
+  // layout shifts from window changes move the now-line without a scroll event
+  useEffect(() => {
+    updateNowPill()
+  }, [pastDays, futureDays])
 
   // search "view day": widen the window if needed, then scroll to the group once rendered
   useEffect(() => {
@@ -364,8 +399,9 @@ export function TimelineView({
   const items = floating.data?.items ?? []
 
   return (
-    <div className="tl-scroll" ref={scrollerRef}>
-      <div className="tl-col">
+    <>
+      <div className="tl-scroll" ref={scrollerRef} onScroll={updateNowPill}>
+        <div className="tl-col">
         {pastDays < PAST_MAX && (
           <button className="tl-more" onClick={() => setPastDays((p) => Math.min(p + 7, PAST_MAX))}>
             ↑ older
@@ -433,7 +469,19 @@ export function TimelineView({
             ↓ later
           </button>
         )}
+        </div>
       </div>
-    </div>
+
+      {nowPill && (
+        <button
+          className={`tl-nowpill ${nowPill}`}
+          onClick={centerNow}
+          aria-label="jump back to now"
+          title={nowPill === 'top' ? 'the afloat frame is up here' : 'the afloat frame is down here'}
+        >
+          {nowPill === 'top' ? '▲ now' : '▼ now'}
+        </button>
+      )}
+    </>
   )
 }

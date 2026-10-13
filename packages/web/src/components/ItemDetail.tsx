@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react'
 import type { Item } from '@tada/core'
 import { useShow, useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
-import { addDays, todayLocal } from '../lib/time.js'
+import { addDays, hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
+
+/** Naive "2026-10-13T09:16" → "Tue 2026-10-13 · 09:16". */
+const stamp = (naive: string) => `${labelDate(naive.slice(0, 10))} · ${hhmm(naive)}`
 
 function Meta({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -16,12 +19,13 @@ function Meta({ label, children }: { label: string; children: React.ReactNode })
 function detailMeta(item: Item) {
   const rows: [string, React.ReactNode][] = []
   if (item.recurrenceRule) rows.push(['repeats', <code key="rr">{item.recurrenceRule}</code>])
-  if (item.start) rows.push(['scheduled', `${item.start} · ${item.duration ?? 'PT1H'}`])
-  if (item.completedAt) rows.push(['completed', item.completedAt])
+  if (item.start)
+    rows.push(['scheduled', `${labelDate(item.start.slice(0, 10))} ${hhmm(item.start)} · ${item.duration ?? 'PT1H'}`])
+  if (item.completedAt) rows.push(['completed', stamp(item.completedAt)])
   if (item.appearAfter) rows.push(['hidden until', item.appearAfter])
   if (item.recurrenceOf) rows.push(['occurrence of', <code key="ro">{item.recurrenceOf}</code>])
-  rows.push(['created', item.createdAt])
-  rows.push(['updated', item.updatedAt])
+  rows.push(['created', stamp(item.createdAt)])
+  rows.push(['updated', stamp(item.updatedAt)])
   rows.push(['zone', item.timeZone])
   return rows
 }
@@ -122,7 +126,9 @@ export function ItemDetail({
                 {item.recoveries.map((r, i) => (
                   <div key={i} className="meta-row">
                     <span className="meta-label">↩ was</span>
-                    <span className="meta-value">{r.date} {r.scheduledStart.slice(11, 16)}</span>
+                    <span className="meta-value">
+                      {labelDate(r.date)} {r.scheduledStart.slice(11, 16)}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -134,7 +140,10 @@ export function ItemDetail({
                 {item.reschedules.map((r, i) => (
                   <div key={i} className="meta-row">
                     <span className="meta-label">→</span>
-                    <span className="meta-value">{r.from.slice(11, 16)} → {r.to} (at {r.at})</span>
+                    <span className="meta-value">
+                      {labelDateShort(r.from.slice(0, 10))} {hhmm(r.from)} → {labelDateShort(r.to.slice(0, 10))}{' '}
+                      {hhmm(r.to)} <span className="zone">(moved {stamp(r.at)})</span>
+                    </span>
                   </div>
                 ))}
               </div>
