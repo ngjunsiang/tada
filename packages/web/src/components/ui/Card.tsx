@@ -1,0 +1,27 @@
+import type { HTMLAttributes } from 'react'
+
+export type CardKind = 'floating' | 'task' | 'event' | 'occ' | 'done'
+
+export interface CardProps extends HTMLAttributes<HTMLDivElement> {
+  /** floating = neutral panel · task/event = kind palette · occ = dashed projection · done = ghost outline */
+  kind?: CardKind
+  /** completed — dims and strikes the title */
+  done?: boolean
+  /** cancelled — dims further */
+  cancelled?: boolean
+  /** mid-drag */
+  dragging?: boolean
+}
+
+export function Card({ kind = 'floating', done, cancelled, dragging, className, children, ...rest }: CardProps) {
+  const cls = ['ui-card', kind !== 'floating' ? `ui-card--${kind}` : '']
+  if (done) cls.push('is-done')
+  if (cancelled) cls.push('is-cancelled')
+  if (dragging) cls.push('is-dragging')
+  if (className) cls.push(className)
+  return (
+    <div className={cls.filter(Boolean).join(' ')} {...rest}>
+      {children}
+    </div>
+  )
+}

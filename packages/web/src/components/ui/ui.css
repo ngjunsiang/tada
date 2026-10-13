@@ -1,0 +1,136 @@
+/* ============================================================
+   tada primitives — Button, Chip, Card, Field, Check, Tab.
+   One source of truth per primitive; app code composes them and
+   may only add layout (positioning, margins), never a new skin.
+   ============================================================ */
+
+/* --- Button --- */
+.ui-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-2);
+  border: 1px solid transparent; border-radius: var(--r-md);
+  background: transparent; color: var(--ink);
+  font: inherit; font-size: var(--fs-md); line-height: 1; white-space: nowrap;
+  cursor: pointer; padding: 0 var(--sp-4); flex: none;
+}
+.ui-btn:disabled { opacity: 0.4; cursor: default; }
+
+.ui-btn--xs { height: var(--ctl-h-xs); min-width: var(--ctl-h-xs); padding: 0; font-size: var(--fs-sm); }
+.ui-btn--sm { height: var(--ctl-h-sm); padding: 0 var(--sp-3); }
+.ui-btn--md { height: var(--ctl-h-md); padding: 0 11px; }
+.ui-btn--square { width: var(--ctl-h-sm); padding: 0; }
+
+/* quiet: the default bordered control (mini in the old css) */
+.ui-btn--quiet { border-color: var(--line); background: var(--panel); color: var(--muted); }
+.ui-btn--quiet:not(:disabled):hover,
+.ui-btn--quiet.is-active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* primary: the one accent-filled action per surface */
+.ui-btn--primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+.ui-btn--primary:not(:disabled):hover { filter: brightness(1.08); }
+
+/* danger: destructive intent, outline only until pressed */
+.ui-btn--danger { border-color: var(--bad); color: var(--bad); background: transparent; }
+.ui-btn--danger:not(:disabled):hover { background: var(--bad-soft); }
+
+/* ghost: borderless — icon actions living inside cards */
+.ui-btn--ghost { color: var(--muted); }
+.ui-btn--ghost:not(:disabled):hover { color: var(--accent); background: var(--accent-soft); }
+
+/* pill shape for floating window pills (↑ older / ↓ later) */
+.ui-btn--pill { border-radius: var(--r-pill); }
+.ui-btn--dashed { border-style: dashed; }
+
+/* focus star: the one gold, stateful icon button (off = faint) */
+.ui-btn.star { color: var(--faint); font-size: var(--fs-base); background: none; }
+.ui-btn.star.on { color: var(--gold); }
+.ui-btn.star:not(:disabled):hover { color: var(--gold); background: transparent; }
+
+/* --- Check (the done checkbox) --- */
+.ui-check {
+  width: 15px; height: 15px; flex: none; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1.5px solid var(--muted); border-radius: var(--r-md);
+  background: var(--panel); color: var(--good);
+  font: inherit; font-size: var(--fs-sm); line-height: 1; cursor: pointer;
+}
+.ui-check:hover { border-color: var(--good); }
+.ui-check.is-on { background: var(--good); border-color: var(--good); color: #fff; }
+
+/* --- Chip --- */
+.ui-chip {
+  display: inline-flex; align-items: center;
+  font-size: var(--fs-xs); color: var(--muted);
+  border: 1px solid var(--line); border-radius: var(--r-md);
+  padding: 0 var(--sp-3); white-space: nowrap;
+}
+.ui-chip--accent { color: var(--accent); border-color: var(--accent); }
+.ui-chip--good { color: var(--good); border-color: var(--good); }
+.ui-chip--bad { color: var(--bad); border-color: var(--bad); }
+.ui-chip--gold { color: var(--gold); border-color: var(--gold); }
+
+/* count bubble: soft, no border — headers use neutral, the day label accent */
+.ui-chip--count {
+  border: none; border-radius: 9px; background: var(--bg);
+  font-size: var(--fs-md); font-weight: 400; padding: 1px 7px;
+}
+.ui-chip--count.ui-chip--accent {
+  background: var(--accent-soft); font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; padding: 0 var(--sp-3);
+}
+
+/* tag: bare #text, the quietest chip */
+.ui-tag { font-size: var(--fs-sm); color: var(--accent); white-space: nowrap; }
+
+/* --- Card --- */
+.ui-card {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
+  padding: var(--sp-3) 9px; font-size: var(--fs-base);
+  box-shadow: var(--shadow-1);
+}
+.ui-card--task { background: var(--task-bg); border-color: var(--task-border); }
+.ui-card--event { background: var(--event-bg); border-color: var(--event-border); }
+.ui-card--occ { background: var(--occ-bg); border-color: var(--occ-border); border-style: dashed; }
+.ui-card--done { background: transparent; border-style: dashed; box-shadow: none; }
+
+.ui-card.is-done { opacity: var(--done-dim); }
+.ui-card.is-cancelled { opacity: var(--cancelled-dim); }
+.ui-card.is-dragging { opacity: var(--dragging-dim); }
+.ui-card.is-done .ui-card-title,
+.ui-card.is-cancelled .ui-card-title { text-decoration: line-through; }
+
+/* card anatomy: one main line + optional tag line */
+.ui-card-line { display: flex; align-items: center; gap: 7px; flex: 1 1 100%; min-width: 0; }
+.ui-card-tags { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: var(--sp-3); padding-left: 24px; margin-top: -2px; }
+.ui-card-title {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ui-card-title.clickable { cursor: pointer; }
+.ui-card-title.clickable:hover { text-decoration: underline; text-decoration-color: var(--line); }
+.ui-card-title.grab { cursor: grab; user-select: none; }
+.ui-card-title.grab:active { cursor: grabbing; }
+.ui-card-title.focused { font-weight: 600; }
+
+/* event dot marker */
+.ui-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--event-border); flex: none; }
+
+/* --- Field --- */
+.ui-field {
+  min-width: 0; border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--bg); color: var(--ink); font: inherit;
+  padding: 0 9px;
+}
+.ui-field--sm { height: var(--ctl-h-sm); font-size: var(--fs-base); }
+.ui-field--md { height: var(--ctl-h-md); font-size: var(--fs-base); border-radius: var(--r-md); padding: 0 var(--sp-6); }
+.ui-field:focus {
+  outline: 2px solid var(--ring); border-color: var(--accent); background: var(--panel);
+}
+input.ui-field[type='date'] { padding: 0 var(--sp-2); }
+
+/* --- Tab (topbar nav) --- */
+.ui-tab {
+  border: none; background: transparent; padding: var(--sp-3) var(--sp-7); border-radius: var(--r-md);
+  cursor: pointer; font: inherit; font-size: var(--fs-body); color: var(--muted);
+}
+.ui-tab:hover { color: var(--ink); }
+.ui-tab.is-active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
