@@ -3,3 +3,6 @@ dist/
 *.tsbuildinfo
 # private TickTick export — never commit
 /reference/
+
+# local project notes — internal reference, never committed
+/.notes/
