@@ -161,6 +161,7 @@ tada/
 floating ──schedule──▶ scheduled ──done──▶ done (enters snapshot)
    ▲                      │
    │                      ├─rollover, not done──▶ floating (+ recovery marker)
+   │                      ├─unschedule (manual, tasks)──▶ floating (slot cleared, no marker)
    │                      ├─review: reschedule──▶ scheduled (new slot + log)
    └─defer (appearAfter)─ ▴ hidden until date
                            └─review: didn't happen (events)──▶ cancelled
@@ -198,9 +199,25 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 
 ### 7.1 Timeline (primary)
 
-- Days scroll horizontally; time scrolls vertically (calendar week-view style).
+- 1–3 days render side by side; time scrolls vertically (calendar week-view
+  style). The visible window is controlled per the multi-day rules below.
+- **Multi-day view (confirmed 2026-10-13):** 1–3 consecutive days render as
+  side-by-side columns sharing one hour gutter and one vertical scroll. The
+  count is a manual `1d / 2d / 3d` toggle in the topbar (day tab only, persists
+  in `localStorage`, default 1) — no auto-capping; columns just get narrower.
+  Below the phone breakpoint (≤720px) the toggle hides and the view is
+  single-day. ◀ / ▶ slide the window by one day; the date picker sets the
+  leftmost day; the date button shows the window's range and recenters to
+  today. Each column gets a weekday header (today highlighted), its own
+  now-line, and its own "done this day" list pinned below the timeline.
 - Scheduled items render as blocks; overlapping items render side-by-side columns.
 - Task blocks carry a checkbox directly on the block.
+- Task blocks also carry an **always-visible ↩ unschedule button** (works on
+  touch; no hover gating): pulls the task back to the floating frame with the
+  slot **silently cleared** — no recovery marker, duration kept (§10 row 16).
+  Recurring occurrences and events have no ↩ (occurrences resolve to their
+  series; events reconcile in review). Clicking a block opens the item card
+  (§7.5).
 - Items with `appearAfter` render only from that date onwards, even if their
   `start` is further out.
 - The floating frame is pinned alongside whatever day is in view.
@@ -210,8 +227,10 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 - Visible on every day, not just today — it "follows" the user.
 - Ordering: focus items first, then the rest newest-first — a new add lands
   right under the input and pushes the stack down.
-- Interactions: drag onto the timeline to schedule; toggle focus; complete from
-  the frame; defer with an appear-after date.
+- Rows are a single line: done ✓, title (drag onto the timeline to schedule),
+  ★ focus. Clicking a row opens the item card (§7.5) — the frame holds **no**
+  scheduling controls of its own: no overflow menus, no per-row panels
+  (confirmed 2026-10-13: the card is the single action surface).
 - Deferred items are hidden until their date.
 
 ### 7.3 Review screen
@@ -223,6 +242,28 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 
 - Full-text across title/notes/tags over live and historical items; results link
   to the item (and its day, if historical).
+
+### 7.5 Item card (unified detail dialog)
+
+- **One card per item, reachable from anywhere** (frame rows, timeline blocks,
+  search hits, occurrences): metadata (kind/status chips, scheduled slot,
+  created/updated/zone, recoveries, reschedule log, notes) plus all actions.
+  There are no other action cards — no overflow menus, no per-row panels
+  (confirmed 2026-10-13).
+- **Schedule section** (editable, non-series tasks only): time · duration · day
+  inputs, prefilled from the item's current slot; the button reads
+  "schedule" for floating items and "reschedule" for scheduled ones.
+- **Unschedule ↩** (scheduled tasks only): back to the floating frame, slot
+  silently cleared, duration kept (§10 row 16).
+- **Defer until** (floating tasks only): hide until a date (appear-after).
+- **Remove from frame** (bottom of the card, two-step confirm): this is the
+  cancel affordance — it marks the item `cancelled`; nothing is deleted and
+  the item stays in history & search (§6.3). Done and cancelled items are
+  frozen: no actions. Series templates and events are read-only here (events
+  reconcile in review).
+- The card stays open after a mutate; queries invalidate and the metadata
+  live-updates (e.g. schedule → the slot appears, button flips to
+  "reschedule", unschedule appears, defer steps aside).
 
 ## 8. CLI
 
@@ -236,6 +277,7 @@ tada show <uid> [--json]
 tada done <uid>              # completes a task, writes snapshot entry
 tada cancel <uid>
 tada schedule <uid> <when> [--duration …]
+tada unschedule <uid>         # tasks only: back to the frame, slot silently cleared
 tada defer <uid> <date>
 tada focus <uid> [--on|--off]
 tada tag <uid> add|remove <tag>
@@ -329,6 +371,9 @@ uncovered) — track that separately in the sysadmin repo.
 | 13 | Stack | TypeScript monorepo: shared `core`, React web, thin command adapters |
 | 14 | Backend path | JSON `FileStore` in v1; `MemoGardenStore` adapter when memogarden is ready |
 | 15 | Migration source | TickTick; full export kept at `reference/ticktick-20261010T2233/` (format decoded in its README), import driven through the CLI |
+| 16 | Unschedule | Manual pull-back to the frame: tasks only, slot **silently** cleared (no recovery marker), duration kept (confirmed 2026-10-13); web affordance = always-visible ↩ on task blocks, not hover-gated, not in the dialog |
+| 17 | Multi-day view | Manual `1d/2d/3d` toggle (persists, default 1), no width auto-cap; ◀/▶ shift one day; date picker sets leftmost day; per-day done lists; single-day ≤720px (confirmed 2026-10-13) |
+| 18 | Item actions | Single surface: the item card (§7.5) holds schedule/unschedule/defer/remove; frame rows carry only done/focus; no overflow menus or per-row panels (confirmed 2026-10-13, superseding the same-day row-panel experiment) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
@@ -372,3 +417,9 @@ uncovered) — track that separately in the sysadmin repo.
   dnd-kit), review (didn't-happen / move / floated), search with jump-to-day.
   TanStack Query + dnd-kit; 43 tests green. Remaining v1 polish: horizontal
   multi-day axis (TanStack Virtual), per-minute drag targets.
+- **2026-10-13 UI pass:** multi-day columns per §7.1 (1–3 days, manual toggle),
+  `unschedule` op across core/CLI/serve (§8, §10.16), unified item card per
+  §7.5 (single action surface; frame rows reduced to done/focus), and a
+  single-scroller layout fix — the content pane never scrolls; the day view
+  and review view own their internal scrolling. Web component tests added
+  (vitest + Testing Library, 9 tests; 54 total across the monorepo).
