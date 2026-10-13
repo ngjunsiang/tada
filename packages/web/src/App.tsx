@@ -69,10 +69,13 @@ function Shell() {
     }
   }
 
-  // Escape unwinds the panel stack one card at a time
+  // Escape unwinds the panel stack one card at a time — but never while typing in a field
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setStack((s) => s.slice(0, -1))
+      if (e.key !== 'Escape') return
+      const t = e.target as HTMLElement | null
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      setStack((s) => s.slice(0, -1))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

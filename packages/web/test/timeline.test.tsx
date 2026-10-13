@@ -141,6 +141,20 @@ describe('vertical timeline', () => {
     fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'new afloat thought' }))
   })
+
+  it('each future day offers a + that schedules straight onto that date', async () => {
+    const tomorrow = addDays(TODAY, 1)
+    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('yesterday thing')
+
+    fireEvent.click(screen.getByLabelText(`add to ${dayLabel(tomorrow)}`))
+    const title = screen.getByLabelText('item title')
+    fireEvent.change(title, { target: { value: 'dentist' } })
+    fireEvent.change(screen.getByLabelText('time'), { target: { value: '14:30' } })
+    fireEvent.submit(title.closest('form')!)
+
+    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', start: `${tomorrow}T14:30` }))
+  })
 })
 
 describe('app shell', () => {

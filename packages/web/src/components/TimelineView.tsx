@@ -208,7 +208,22 @@ interface DayRow {
 function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' }) {
   const day = useDay(date)
   const [open, setOpen] = useState(true)
+  const [adding, setAdding] = useState(false)
+  const [addTitle, setAddTitle] = useState('')
+  const [addTime, setAddTime] = useState('09:00')
   const drop = useDroppable(variant === 'future' ? { id: `day-${date}`, data: { date } } : { id: `past-${date}` })
+  const add = useTadaMutation(
+    (input: { title: string; start: string }) => api.add({ title: input.title, start: input.start }),
+    `added to ${dayLabel(date)}`,
+  )
+
+  const submitAdd = () => {
+    const t = addTitle.trim()
+    if (!t) return
+    add.mutate({ title: t, start: `${date}T${addTime || '09:00'}` })
+    setAddTitle('')
+    setAdding(false)
+  }
 
   const data = day.data?.day
   const rows: DayRow[] = []
@@ -266,6 +281,50 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
               {r.node}
             </div>
           ))}
+          {variant === 'future' && !day.isLoading &&
+            (adding ? (
+              <div className="tl-row">
+                <span className="tl-time" />
+                <form
+                  className="tl-addform"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    submitAdd()
+                  }}
+                >
+                  <input
+                    type="time"
+                    value={addTime}
+                    onChange={(e) => setAddTime(e.target.value)}
+                    aria-label="time"
+                  />
+                  <input
+                    type="text"
+                    autoFocus
+                    placeholder="what and when…"
+                    value={addTitle}
+                    onChange={(e) => setAddTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setAdding(false)
+                    }}
+                    aria-label="item title"
+                  />
+                  <button className="primary" type="submit" disabled={!addTitle.trim()}>
+                    add
+                  </button>
+                  <button className="mini" type="button" aria-label="cancel add" onClick={() => setAdding(false)}>
+                    ×
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="tl-row">
+                <span className="tl-time" />
+                <button className="tl-addbtn" onClick={() => setAdding(true)} aria-label={`add to ${dayLabel(date)}`}>
+                  ＋ add
+                </button>
+              </div>
+            ))}
         </div>
       )}
     </section>
@@ -313,7 +372,8 @@ export function TimelineView({
 
   const centerNow = () => nowRef.current?.scrollIntoView({ block: 'center' })
 
-  /** pill state follows the now-line: above the viewport → 'top' (browsing future), below → 'bottom' */
+  /** pill state follows the now-line: above the viewport → 'top' (browsing future), below → 'bottom'.
+   *  a proportional margin keeps it from nagging the moment the line slips off the edge */
   const updateNowPill = () => {
     const sc = scrollerRef.current
     const nowEl = nowRef.current
@@ -323,8 +383,9 @@ export function TimelineView({
     }
     const sTop = sc.getBoundingClientRect().top
     const nTop = nowEl.getBoundingClientRect().top
-    if (nTop < sTop - 8) setNowPill('top')
-    else if (nTop > sTop + sc.clientHeight + 8) setNowPill('bottom')
+    const margin = sc.clientHeight * 0.3
+    if (nTop < sTop - margin) setNowPill('top')
+    else if (nTop > sTop + sc.clientHeight + margin) setNowPill('bottom')
     else setNowPill(null)
   }
 
