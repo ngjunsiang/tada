@@ -173,6 +173,8 @@ h4 {
 .tl-dayname { font-weight: 600; }
 .tl-day.is-today .tl-dayname { color: var(--accent); }
 .tl-items { display: contents; }
+/* the per-day + pins to the content column's right edge (look = Button quiet square) */
+.tl-dayadd { grid-column: 2; justify-self: end; }
 .tl-row {
   grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
   align-items: start; padding: var(--sp-1) 0;
