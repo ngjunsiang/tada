@@ -2,11 +2,11 @@ import type { Store } from '../store.js'
 import type { Ctx } from '../ctx.js'
 import type { Item, ListDayResult, ReviewReport, SearchHit, SnapshotEntry } from '../types.js'
 import { rolloverSweep } from '../rollover.js'
-import { handleAdd, handleCancel, handleDefer, handleDone, handleFocus, handleLink, handleSchedule, handleTag, handleUnschedule } from './items.js'
+import { handleAdd, handleCancel, handleDefer, handleDone, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
 import { handleList, handleReview, handleSearch, handleShow } from './queries.js'
 
 export type Command =
-  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string } }
+  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean } }
   | { op: 'list'; args: { floating?: boolean; day?: string; all?: boolean; tags?: string[] } }
   | { op: 'show'; args: { ref: string } }
   | { op: 'done'; args: { ref: string } }
@@ -15,6 +15,7 @@ export type Command =
   | { op: 'unschedule'; args: { ref: string } }
   | { op: 'defer'; args: { ref: string; date: string } }
   | { op: 'focus'; args: { ref: string; on?: boolean; off?: boolean } }
+  | { op: 'notify'; args: { ref: string; on?: boolean; off?: boolean } }
   | { op: 'tag'; args: { ref: string; action: 'add' | 'remove'; tag: string } }
   | { op: 'link'; args: { refs: string[] } }
   | { op: 'review'; args: { date?: string } }
@@ -60,6 +61,8 @@ export async function dispatch(store: Store, cmd: Command, ctx: Ctx): Promise<Co
       return { type: 'item', item: await handleDefer(store, cmd, ctx) }
     case 'focus':
       return { type: 'item', item: await handleFocus(store, cmd, ctx) }
+    case 'notify':
+      return { type: 'item', item: await handleNotify(store, cmd, ctx) }
     case 'tag':
       return { type: 'item', item: await handleTag(store, cmd, ctx) }
     case 'link':

@@ -83,6 +83,7 @@ One JSON file per item, shaped after JSCalendar with extensions:
   "status": "confirmed",       // confirmed | tentative | cancelled
   "appearAfter": "2026-10-11", // optional visibility gate
   "focus": true,
+  "notify": true,              // optional: fire a notification when start is reached (§6.5)
   "tags": ["writing"],
   "refs": [                    // plain links in v1; rel is advisory only
     { "rel": "relates-to", "uid": "0191…" }
@@ -195,6 +196,28 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 - Live (floating/scheduled) items: fully editable.
 - Done/cancelled items: frozen. Snapshots: immutable. Corrections to history are
   explicitly out of scope — the journal stays honest.
+
+### 6.5 Notifications
+
+- `notify: true` on a scheduled item (or series template) means: ping every
+  registered device when `start` is reached. Mirrors TickTick's
+  `reminders: ["TRIGGER:PT0S"]` (≈6k import records); trigger offsets are not
+  modeled — the reminder fires **at** start (all-day tasks start at 09:00,
+  which matches TickTick's on-the-day reminders).
+- Delivery is **Web Push** (VAPID + `web-push`), so it works with the PWA
+  closed. Devices opt in via the topbar 🔔 affordance (permission → push
+  subscription → `POST /push/subscribe`); per-item toggle lives in the item
+  card and via `tada notify <uid> [--on|--off]`.
+- The **reminder sweep** in `tada serve` (20s cadence) fires due slots in a
+  15-minute grace window `[start, start+15m)` — later than that stays silent,
+  so downtime never dumps stale notifications. Fired slots are recorded in
+  `<root>/notify/state.json`, making the sweep restart-proof and at-most-once
+  per slot. Series fire per **virtual occurrence** — occurrences materialize
+  only on interaction, so waiting for items would silently never fire; a
+  materialized start suppresses its virtual twin (done occurrences stay quiet).
+- Server device state (`vapid.json`, `subscriptions.json`, `state.json` under
+  `<root>/notify/`) is deliberately **not** item data: it never enters the
+  dispatcher or snapshots, and dead subscriptions (404/410) are auto-dropped.
 
 ## 7. Views
 
@@ -318,7 +341,7 @@ Same store, no server required. Machine-readable output via `--json`; stable
 exit codes. This is also the agent-assisted migration path (see §10).
 
 ```
-tada add [--kind task|event] [--start …] [--duration …] [--tag …] [--defer …] "title"
+tada add [--kind task|event] [--start …] [--duration …] [--tag …] [--defer …] [--notify] "title"
 tada list [--floating | --day YYYY-MM-DD | --all] [--tag …] [--json]
 tada show <uid> [--json]
 tada done <uid>              # completes a task, writes snapshot entry
@@ -327,6 +350,7 @@ tada schedule <uid> <when> [--duration …]
 tada unschedule <uid>         # tasks only: back to the frame, slot silently cleared
 tada defer <uid> <date>
 tada focus <uid> [--on|--off]
+tada notify <uid> [--on|--off]  # toggle the start-time notification (scheduled items only)
 tada tag <uid> add|remove <tag>
 tada link <uid> <uid>…       # bidirectional plain refs
 tada review [date] [--json]
@@ -365,7 +389,10 @@ Exactly two seams:
 ### 9.3 Server-lite
 
 `tada serve` is a dumb bridge: static hosting for the built web bundle plus the
-generic command endpoint over the dispatcher. No state, no logic, no database.
+generic command endpoint over the dispatcher. No state, no logic, no database —
+except the one deliberate piece: the §6.5 reminder sweep and its `/push/*`
+device routes (`GET /push/vapid`, `POST /push/subscribe`, `POST
+/push/unsubscribe`), which keep their own state under `<root>/notify/`.
 When no server is running, the CLI writes through `FileStore` directly
 (single-writer rule: a live server is detected and mutations proxied through it).
 
@@ -413,7 +440,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 8 | References | Plain links in v1 |
 | 9 | Floating frame | Always visible, anchored at the timeline's center (§7.2) |
 | 10 | Review trigger | Manual, any day + optional configurable evening prompt |
-| 11 | v1 extras | Search, tags (no notifications, no .ics feature) |
+| 11 | v1 extras | Search, tags. ~~No notifications~~ — **superseded by 24** |
 | 12 | Migration | Agent-assisted, driven through the CLI |
 | 13 | Stack | TypeScript monorepo: shared `core`, React web, thin command adapters |
 | 14 | Backend path | JSON `FileStore` in v1; `MemoGardenStore` adapter when memogarden is ready |
@@ -426,6 +453,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 21 | Timeline window | Deliberate rendering bound: `↑ older` / `↓ later` pills extend the window, hard cap ±35 days; **no infinite scroll** (ruled 2026-10-13) |
 | 22 | Opening position | Restore the user's last scroll position for the day (localStorage, stale after midnight); no saved spot or a stale one → center the now-line (confirmed 2026-10-14) |
 | 23 | Day labels | Date first, relative name bracketed on near days — "Wed 14 (Today)", "Thu 15 (Tomorrow)", "Tue 13 (Yesterday)"; plain "Fri 16" beyond (confirmed 2026-10-14) |
+| 24 | Notifications | Start-time only (`notify: true` ≙ TickTick `TRIGGER:PT0S`; no offsets). Web Push via VAPID, sweep in serve (20s cadence, 15m grace, at-most-once per slot via `notify/state.json`); series fire per virtual occurrence; device state server-side under `<root>/notify/`, not in the dispatcher (built 2026-10-14; requested as the TickTick-replacement milestone) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
@@ -491,3 +519,12 @@ uncovered) — track that separately in the sysadmin repo.
   ui primitives, timeline rail, item card, app shell). Deployed via
   `tada.service`; deployment runbook at `.notes/deployment.md` (local,
   gitignored).
+- **2026-10-14 (later): notifications (§6.5, §10.24) + PWA service worker.**
+  The web bundle gained a service worker (app-shell caching; required for
+  Firefox installability — Chromium installs without one) and Web Push
+  handling. `notify` field + `notify` op shipped across core/CLI/serve/web;
+  reminder sweep in serve fires Web Push per §6.5. TickTick's dropped
+  `reminders` field backfilled onto the live open set via
+  `scripts/backfill-notify.mjs` (23 items/templates flagged 2026-10-14).
+  End-to-end verified: subscribe → due item → sweep fired → notification
+  displayed. Monorepo tests: 34 core + 19 adapters + 24 web.

@@ -33,6 +33,7 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
     kind,
     title,
     ...(a.notes ? { notes: a.notes } : {}),
+    ...(a.notify ? { notify: true } : {}),
     timeZone: ctx.zone,
     status: 'confirmed' as const,
     tags: [...new Set(a.tags ?? [])],
@@ -145,6 +146,18 @@ export async function handleFocus(store: Store, cmd: Command & { op: 'focus' }, 
   const next =
     cmd.args.on !== undefined ? cmd.args.on : cmd.args.off !== undefined ? !cmd.args.off : !item.focus
   const updated: Item = { ...item, focus: next, updatedAt: ctx.now }
+  await store.putItem(updated)
+  return updated
+}
+
+/** Toggle the start-time notification flag (PRD §6.1). Scheduled items only. */
+export async function handleNotify(store: Store, cmd: Command & { op: 'notify' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  if (!item.start) throw conflict('notify applies to scheduled items only — nothing to notify about while floating')
+  const next =
+    cmd.args.on !== undefined ? cmd.args.on : cmd.args.off !== undefined ? !cmd.args.off : !item.notify
+  const { notify, ...rest } = item
+  const updated: Item = { ...rest, ...(next ? { notify: true } : {}), updatedAt: ctx.now }
   await store.putItem(updated)
   return updated
 }

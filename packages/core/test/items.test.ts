@@ -217,3 +217,27 @@ test('series template is not editable via mutation commands', async () => {
   const s = await addItem(store, 'Weekly', { rrule: 'FREQ=WEEKLY;BYDAY=MO', start: '2026-10-05T09:00' })
   await expectThrows(() => run(store, { op: 'defer', args: { ref: s.uid.slice(0, 8), date: '2026-10-11' } }), 'series template')
 })
+
+test('add --notify sets the flag; notify op toggles it on scheduled items', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'Ping me', { start: '2026-10-11T09:00', notify: true })
+  assert.equal(a.notify, true)
+
+  // toggle off, then back on
+  let r = await run(store, { op: 'notify', args: { ref: a.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.notify, undefined)
+  r = await run(store, { op: 'notify', args: { ref: a.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.notify, true)
+  // explicit --off wins
+  r = await run(store, { op: 'notify', args: { ref: a.uid, off: true } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.notify, undefined)
+})
+
+test('notify applies to scheduled items only', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'Floating thing')
+  await expectThrows(() => run(store, { op: 'notify', args: { ref: a.uid } }), 'scheduled items only')
+})

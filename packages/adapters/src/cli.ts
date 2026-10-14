@@ -98,6 +98,7 @@ export async function runCli(argv: string[]): Promise<void> {
     .option('--defer <date>', 'hidden until YYYY-MM-DD')
     .option('--rrule <rule>', 'recurrence (RRULE), e.g. "FREQ=WEEKLY;BYDAY=MO" — creates a series')
     .option('--notes <notes>', 'free-text notes')
+    .option('--notify', 'fire a notification when the scheduled start is reached')
     .action(async (title: string, opts) => {
       await run({
         op: 'add',
@@ -110,6 +111,7 @@ export async function runCli(argv: string[]): Promise<void> {
           defer: opts.defer,
           rrule: opts.rrule,
           notes: opts.notes,
+          notify: opts.notify || undefined,
         },
       })
     })
@@ -170,6 +172,16 @@ export async function runCli(argv: string[]): Promise<void> {
     .option('--off', 'clear focus')
     .action(async (ref: string, opts) => {
       await run({ op: 'focus', args: { ref, on: opts.on === true ? true : undefined, off: opts.off === true ? true : undefined } })
+    })
+
+  program
+    .command('notify')
+    .description('toggle the start-time notification on a scheduled item')
+    .argument('<ref>', 'uid or uid prefix')
+    .option('--on', 'enable the notification')
+    .option('--off', 'disable the notification')
+    .action(async (ref: string, opts) => {
+      await run({ op: 'notify', args: { ref, on: opts.on === true ? true : undefined, off: opts.off === true ? true : undefined } })
     })
 
   program

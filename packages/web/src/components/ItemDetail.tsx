@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Item } from '@tada/core'
-import { Button, Chip, Input } from './ui/index.js'
+import { Button, Check, Chip, Input } from './ui/index.js'
 import { useShow, useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { addDays, hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
@@ -62,6 +62,7 @@ export function ItemDetail({
   const schedule = useTadaMutation((input: { ref: string; when: string; duration?: string }) => api.schedule(input.ref, input.when, input.duration))
   const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
   const defer = useTadaMutation((input: { ref: string; date: string }) => api.defer(input.ref, input.date))
+  const notify = useTadaMutation((input: { ref: string; on?: boolean }) => api.notify(input.ref, input.on))
 
   // prefill the scheduling inputs from the item's current slot
   useEffect(() => {
@@ -198,6 +199,20 @@ export function ItemDetail({
                   </Button>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* scheduled items of any kind can opt into start-time notifications */}
+          {item && !isTemplate && !item.completedAt && item.status !== 'cancelled' && item.start && (
+            <div className="detail-section">
+              <div className="act-line">
+                <Check
+                  on={Boolean(item.notify)}
+                  aria-label="notify at start"
+                  onClick={() => notify.mutate({ ref: item.uid, on: item.notify ? false : true })}
+                />
+                <span className="act-label">notify at start</span>
+              </div>
             </div>
           )}
 

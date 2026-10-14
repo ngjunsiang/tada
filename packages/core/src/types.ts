@@ -45,6 +45,8 @@ export const ItemSchema = z.object({
   status: Status.default('confirmed'),
   /** Visibility gate: hidden from frame and timeline before this date. */
   appearAfter: LocalDateSchema.optional(),
+  /** Fire a notification when `start` is reached (TickTick reminders ≙ TRIGGER:PT0S). */
+  notify: z.boolean().optional(),
   focus: z.boolean().optional(),
   tags: z.array(z.string().min(1)).default([]),
   refs: z.array(Ref).default([]),

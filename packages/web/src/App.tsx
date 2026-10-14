@@ -11,6 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Button, Tab } from './components/ui/index.js'
 import { ItemDetail } from './components/ItemDetail.js'
+import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
 import { TimelineView } from './components/TimelineView.js'
@@ -115,6 +116,7 @@ function Shell() {
           <Button size="sm" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">
             ⊙ now
           </Button>
+          <PushButton onToast={(msg) => { setToast(msg); setTimeout(() => setToast(null), 4000) }} />
         </div>
         <SearchBar onGoDay={(d) => setGoDay({ date: d, nonce: Date.now() })} />
         <nav className="tabs">

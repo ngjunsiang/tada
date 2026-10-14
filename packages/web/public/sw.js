@@ -112,3 +112,37 @@ async function cacheFirst(req) {
     return new Response('', { status: 504 })
   }
 }
+
+/* --- reminders (PRD §6.1): the server pushes when a notified item starts --- */
+
+self.addEventListener('push', (event) => {
+  let data = {}
+  try {
+    data = event.data?.json() ?? {}
+  } catch {
+    data = { body: event.data?.text() }
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title ?? 'tada', {
+      body: data.body ?? '',
+      tag: data.tag,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      data: { url: '/' },
+    }),
+  )
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      for (const client of clients) {
+        if ('focus' in client) return client.focus()
+      }
+      return self.clients.openWindow('/')
+    })(),
+  )
+})
+

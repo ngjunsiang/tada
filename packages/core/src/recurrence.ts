@@ -83,6 +83,7 @@ export async function materializeOccurrence(
     kind: template.kind,
     title: template.title,
     ...(template.notes !== undefined ? { notes: template.notes } : {}),
+    ...(template.notify ? { notify: true } : {}),
     start,
     duration: template.duration ?? 'PT1H',
     timeZone: template.timeZone,

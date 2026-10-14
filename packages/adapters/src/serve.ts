@@ -12,17 +12,27 @@ import {
 } from '@tada/core'
 import { FileStore } from './file-store.js'
 import { CachedStore } from './cached-store.js'
+import {
+  ensureVapid,
+  listSubscriptions,
+  subscribe,
+  sweepReminders,
+  unsubscribe,
+} from './notify.js'
 import { VERSION } from './version.js'
 
 /** Default port for `tada serve`; the CLI's single-writer probe uses it too. */
 export const DEFAULT_PORT = 7427
+
+/** Reminder sweep cadence (PRD §6.1): minute-granularity starts, well under it. */
+const SWEEP_INTERVAL_MS = 20_000
 
 const MAX_BODY_BYTES = 1_000_000
 
 /** The dispatcher's switch is exhaustive over Command, but the wire is not —
  *  reject unknown ops at the bridge with a 400 instead of dispatching undefined. */
 const KNOWN_OPS = new Set([
-  'add', 'list', 'show', 'done', 'cancel', 'schedule', 'unschedule', 'defer', 'focus', 'tag', 'link', 'review', 'search',
+  'add', 'list', 'show', 'done', 'cancel', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'review', 'search',
 ])
 
 const MIME: Record<string, string> = {
@@ -83,6 +93,8 @@ async function readBody(req: IncomingMessage): Promise<string> {
 export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> {
   const fileStore = await FileStore.open()
   const store = CachedStore.over(fileStore)
+  // Ensured before listen so /push/vapid can never race its own key file.
+  const vapid = await ensureVapid(fileStore.root)
   const webDist =
     opts.webDist ??
     path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist')
@@ -100,6 +112,33 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
       if (req.method === 'POST' && url.pathname === '/reload') {
         store.invalidateAll()
         return json(res, 200, { ok: true, reloaded: true })
+      }
+
+      // --- push notification device routes (PRD §9.3) ---
+      // Device state lives server-side under <root>/notify/ — deliberately not
+      // dispatcher commands, which are about items, not browsers.
+      if (req.method === 'GET' && url.pathname === '/push/vapid') {
+        return json(res, 200, { ok: true, publicKey: vapid.publicKey })
+      }
+
+      if (req.method === 'POST' && url.pathname === '/push/subscribe') {
+        try {
+          const body = JSON.parse(await readBody(req))
+          await subscribe(fileStore.root, body)
+          return json(res, 200, { ok: true, subscribed: true })
+        } catch (e) {
+          return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })
+        }
+      }
+
+      if (req.method === 'POST' && url.pathname === '/push/unsubscribe') {
+        try {
+          const body = JSON.parse(await readBody(req))
+          const removed = await unsubscribe(fileStore.root, String(body?.endpoint ?? ''))
+          return json(res, 200, { ok: true, removed })
+        } catch (e) {
+          return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })
+        }
       }
 
       if (req.method === 'POST' && url.pathname === '/cmd') {
@@ -145,6 +184,25 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
     server.once('error', reject)
     server.listen(port, '127.0.0.1', resolve)
   })
+
+  // Reminder sweep: fire Web Pushes for starts reached since the last pass.
+  // The timer is unref'd and overlap-guarded; sweep errors are logged, never fatal.
+  let sweeping = false
+  const sweepTimer = setInterval(() => {
+    if (sweeping) return
+    sweeping = true
+    sweepReminders(store, { root: fileStore.root, now: nowNaive(defaultZone()) })
+      .then((r) => {
+        if (r.fired || r.droppedSubscriptions || r.errors.length) {
+          console.error(`notify: fired=${r.fired} dropped=${r.droppedSubscriptions}`, r.errors)
+        }
+      })
+      .catch((e) => console.error('notify sweep failed:', (e as Error).message))
+      .finally(() => {
+        sweeping = false
+      })
+  }, SWEEP_INTERVAL_MS)
+  sweepTimer.unref()
 
   return {
     port: (server.address() as { port: number }).port,

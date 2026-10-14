@@ -64,3 +64,15 @@ test('wrong occurrence start is rejected; bare template ref to done is rejected'
   )
   await expectThrows(() => run(store, { op: 'done', args: { ref: series.uid.slice(0, 8) } }), 'series template')
 })
+
+test('materialized occurrences carry the template notify flag', async () => {
+  const store = new InMemoryStore()
+  const series = await addItem(store, 'Ping series', {
+    rrule: 'FREQ=DAILY;INTERVAL=2',
+    start: '2026-10-01T09:00',
+    notify: true,
+  })
+  const r = await run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-05T09:00` } })
+  if (r.type !== 'done') throw new Error('bad type')
+  assert.equal(r.item.notify, true)
+})
