@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { promises as fs } from 'node:fs'
 import * as path from 'node:path'
@@ -29,6 +30,22 @@ const SWEEP_INTERVAL_MS = 20_000
 
 const MAX_BODY_BYTES = 1_000_000
 
+/**
+ * Manual-sync trigger ceiling: scripts/sync-ticktick.mjs is a chain of
+ * `ticktick` CLI round-trips; well over a minute means something is wedged.
+ */
+const SYNC_TIMEOUT_MS = 120_000
+
+/** The script's final `sync pushed:N …` summary line, parsed into counts. */
+export interface SyncCounts {
+  pushed: number
+  completedNew: number
+  completedTransition: number
+  added: number
+  updated: number
+  removed: number
+}
+
 /** The dispatcher's switch is exhaustive over Command, but the wire is not —
  *  reject unknown ops at the bridge with a 400 instead of dispatching undefined. */
 const KNOWN_OPS = new Set([
@@ -57,6 +74,8 @@ export interface ServeOptions {
   port?: number
   /** Built web bundle; defaults to the sibling @tada/web dist. */
   webDist?: string
+  /** scripts/sync-ticktick.mjs for POST /sync/ticktick; defaults to the repo checkout three levels up from this file. */
+  syncScript?: string
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -85,6 +104,68 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8')
 }
 
+/** Log tail sent back to the client — enough to diagnose, not enough to flood. */
+const SYNC_LOG_TAIL = 16_000
+
+function parseSyncCounts(stdout: string): SyncCounts | null {
+  const line = stdout.split('\n').find((l) => l.startsWith('sync '))
+  if (!line) return null
+  const raw: Record<string, number> = {}
+  for (const m of line.matchAll(/(\w+):(\d+)/g)) raw[m[1]] = Number(m[2])
+  const pick = (k: string) => raw[k] ?? 0
+  return {
+    pushed: pick('pushed'),
+    completedNew: pick('completedNew'),
+    completedTransition: pick('completedTransition'),
+    added: pick('added'),
+    updated: pick('updated'),
+    removed: pick('removed'),
+  }
+}
+
+/**
+ * Spawn the sync script and answer the request with its outcome. The script
+ * refreshes this server's read cache itself via POST /reload at the end —
+ * TADA_SERVER_URL is pinned to the bound port so that works on any port.
+ */
+async function runTickTickSync(res: ServerResponse, script: string, serverPort: number): Promise<void> {
+  const child = spawn(process.execPath, [script], {
+    cwd: path.dirname(script),
+    env: { ...process.env, TADA_SERVER_URL: `http://127.0.0.1:${serverPort}` },
+    signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+  })
+  let out = ''
+  let err = ''
+  child.stdout.on('data', (c: Buffer) => { out += c })
+  child.stderr.on('data', (c: Buffer) => { err += c })
+  try {
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', resolve)
+    })
+    if (code !== 0) {
+      const name = err.trim() || `exit code ${code}`
+      return json(res, 500, { ok: false, error: `sync failed: ${name}`, log: `${out}${err}`.slice(-SYNC_LOG_TAIL) })
+    }
+    const warnings = out
+      .split('\n')
+      .filter((l) => l.startsWith('warning: '))
+      .map((l) => l.slice('warning: '.length).trim())
+    return json(res, 200, {
+      ok: true,
+      counts: parseSyncCounts(out),
+      warnings,
+      log: out.trim().slice(-SYNC_LOG_TAIL),
+    })
+  } catch (e) {
+    const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError'
+    return json(res, 500, {
+      ok: false,
+      error: timedOut ? `sync timed out after ${SYNC_TIMEOUT_MS / 1000}s and was killed` : (e as Error).message,
+    })
+  }
+}
+
 /**
  * tada serve (PRD §9.3) — a dumb bridge: static hosting for the built web
  * bundle plus the generic command endpoint over the dispatcher. No state, no
@@ -98,6 +179,9 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
   const webDist =
     opts.webDist ??
     path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist')
+  const syncScript =
+    opts.syncScript ??
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'sync-ticktick.mjs')
 
   const server = createServer(async (req, res) => {
     try {
@@ -112,6 +196,31 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
       if (req.method === 'POST' && url.pathname === '/reload') {
         store.invalidateAll()
         return json(res, 200, { ok: true, reloaded: true })
+      }
+
+      // Manual TickTick sync: serve only triggers the same script the daily
+      // run uses — one sync implementation. One at a time; the script ends by
+      // POSTing /reload here (TADA_SERVER_URL is pinned to the bound port).
+      if (req.method === 'POST' && url.pathname === '/sync/ticktick') {
+        if (syncRunning) {
+          return json(res, 409, { ok: false, error: 'a ticktick sync is already running', code: 'conflict' })
+        }
+        const stat = await fs.stat(syncScript).catch(() => null)
+        if (!stat?.isFile()) {
+          return json(res, 503, {
+            ok: false,
+            error: `sync script not found at ${syncScript} — pass ServeOptions.syncScript`,
+            code: 'unavailable',
+          })
+        }
+        syncRunning = true
+        const bound = (server.address() as { port: number }).port
+        runTickTickSync(res, syncScript, bound)
+          .catch(() => json(res, 500, { ok: false, error: 'sync runner crashed', code: 'internal' }))
+          .finally(() => {
+            syncRunning = false
+          })
+        return
       }
 
       // --- push notification device routes (PRD §9.3) ---
@@ -180,6 +289,9 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
   })
 
   const port = opts.port ?? DEFAULT_PORT
+  // Set false by the /sync/ticktick runner in .finally() — a crashed child
+  // must not brick the endpoint for the lifetime of the process.
+  let syncRunning = false
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
     server.listen(port, '127.0.0.1', resolve)

@@ -14,6 +14,7 @@ import { ItemDetail } from './components/ItemDetail.js'
 import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
+import { SyncButton } from './components/SyncButton.js'
 import { TimelineView } from './components/TimelineView.js'
 import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
 import { api } from './lib/api.js'
@@ -38,11 +39,13 @@ function Shell() {
   const wide = useMediaQuery(PANEL_QUERY)
   const today = useToday()
 
+  const showToast = (msg: string) => {
+    setToast(msg)
+    setTimeout(() => setToast(null), 4000)
+  }
+
   useEffect(() => {
-    setToastHandler((msg) => {
-      setToast(msg)
-      setTimeout(() => setToast(null), 4000)
-    })
+    setToastHandler(showToast)
     setDetailHandler((uid) => setStack((s) => [...s, { type: 'detail', uid }]))
   }, [])
 
@@ -116,7 +119,8 @@ function Shell() {
           <Button size="sm" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">
             ⊙ now
           </Button>
-          <PushButton onToast={(msg) => { setToast(msg); setTimeout(() => setToast(null), 4000) }} />
+          <PushButton onToast={showToast} />
+          <SyncButton onToast={showToast} />
         </div>
         <SearchBar onGoDay={(d) => setGoDay({ date: d, nonce: Date.now() })} />
         <nav className="tabs">

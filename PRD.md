@@ -390,9 +390,13 @@ Exactly two seams:
 
 `tada serve` is a dumb bridge: static hosting for the built web bundle plus the
 generic command endpoint over the dispatcher. No state, no logic, no database —
-except the one deliberate piece: the §6.5 reminder sweep and its `/push/*`
+except two deliberate pieces: the §6.5 reminder sweep and its `/push/*`
 device routes (`GET /push/vapid`, `POST /push/subscribe`, `POST
-/push/unsubscribe`), which keep their own state under `<root>/notify/`.
+/push/unsubscribe`), which keep their own state under `<root>/notify/`;
+and `POST /sync/ticktick`, a manual trigger that spawns
+`scripts/sync-ticktick.mjs` — the same script as the scheduled run, one sync
+implementation (in-flight runs answer 409; 120s ceiling; counts/warnings come
+back as JSON; the script refreshes the read cache itself via `POST /reload`).
 When no server is running, the CLI writes through `FileStore` directly
 (single-writer rule: a live server is detected and mutations proxied through it).
 
@@ -454,6 +458,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 22 | Opening position | Restore the user's last scroll position for the day (localStorage, stale after midnight); no saved spot or a stale one → center the now-line (confirmed 2026-10-14) |
 | 23 | Day labels | Date first, relative name bracketed on near days — "Wed 14 (Today)", "Thu 15 (Tomorrow)", "Tue 13 (Yesterday)"; plain "Fri 16" beyond (confirmed 2026-10-14) |
 | 24 | Notifications | Start-time only (`notify: true` ≙ TickTick `TRIGGER:PT0S`; no offsets). Web Push via VAPID, sweep in serve (20s cadence, 15m grace, at-most-once per slot via `notify/state.json`); series fire per virtual occurrence; device state server-side under `<root>/notify/`, not in the dispatcher (built 2026-10-14; requested as the TickTick-replacement milestone) |
+| 25 | Manual TickTick sync | Topbar **⟳ ticktick** button → `POST /sync/ticktick` (§9.3) spawns `scripts/sync-ticktick.mjs` — the same script as the scheduled run, never a reimplementation; toast reports counts + first warning (built 2026-10-14; replaces the by-hand `node scripts/…` invocation) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
@@ -528,3 +533,9 @@ uncovered) — track that separately in the sysadmin repo.
   `scripts/backfill-notify.mjs` (23 items/templates flagged 2026-10-14).
   End-to-end verified: subscribe → due item → sweep fired → notification
   displayed. Monorepo tests: 34 core + 19 adapters + 24 web.
+- **2026-10-14 (evening): manual TickTick sync (§10.25).** The topbar gained
+  a **⟳ ticktick** button → `POST /sync/ticktick` in serve spawns
+  `scripts/sync-ticktick.mjs` (same script as the scheduled run; §9.3).
+  Counts + warnings return as JSON and surface as a toast; concurrent runs
+  answer 409; 120s ceiling. The script's end-of-run `/reload` cache refresh
+  is pinned to the server's bound port via `TADA_SERVER_URL`.

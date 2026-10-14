@@ -122,3 +122,80 @@ test('missing web bundle yields a 503 with a build hint', async () => {
 test('DEFAULT_PORT is the documented 7427', () => {
   assert.equal(DEFAULT_PORT, 7427)
 })
+
+// --- POST /sync/ticktick -----------------------------------------------------
+
+// Stub scripts stand in for scripts/sync-ticktick.mjs: same spawn contract
+// (node <script>, counts parsed from the `sync …` summary line, warnings).
+const okStub = path.join(dir, 'sync-ok.mjs')
+await fs.writeFile(
+  okStub,
+  [
+    'await new Promise((r) => setTimeout(r, 300))',
+    "console.log('added: demo task')",
+    "console.log('sync pushed:1 completedNew:0 completedTransition:2 added:3 updated:4 removed:5')",
+    "console.log('warning: demo warning')",
+  ].join('\n'),
+  'utf8',
+)
+const failStub = path.join(dir, 'sync-fail.mjs')
+await fs.writeFile(failStub, "console.error('ticktick: boom')\nprocess.exit(3)\n", 'utf8')
+
+const syncSrv = await startServe({ port: 0, webDist: fakeDist, syncScript: okStub })
+const failSrv = await startServe({ port: 0, webDist: fakeDist, syncScript: failStub })
+const missSrv = await startServe({ port: 0, webDist: fakeDist, syncScript: path.join(dir, 'no-such-script.mjs') })
+
+const syncPost = (srv: { port: number }) => fetch(`http://127.0.0.1:${srv.port}/sync/ticktick`, { method: 'POST' })
+
+test('POST /sync/ticktick runs the script and returns parsed counts, warnings, log', async () => {
+  const res = await syncPost(syncSrv)
+  assert.equal(res.status, 200)
+  const body = (await res.json()) as {
+    ok: boolean
+    counts: Record<string, number>
+    warnings: string[]
+    log: string
+  }
+  assert.equal(body.ok, true)
+  assert.deepEqual(body.counts, {
+    pushed: 1,
+    completedNew: 0,
+    completedTransition: 2,
+    added: 3,
+    updated: 4,
+    removed: 5,
+  })
+  assert.deepEqual(body.warnings, ['demo warning'])
+  assert.match(body.log, /added: demo task/)
+})
+
+test('a sync already running answers 409; the guard releases when the child exits', async () => {
+  const first = syncPost(syncSrv)
+  await new Promise((r) => setTimeout(r, 75)) // stub sleeps 300ms — first is mid-run
+  const second = await syncPost(syncSrv)
+  assert.equal(second.status, 409)
+  assert.equal(((await second.json()) as { code: string }).code, 'conflict')
+  assert.equal((await first).status, 200)
+  // child has exited by now — a follow-up run must not be stuck behind the guard
+  const again = await syncPost(syncSrv)
+  assert.equal(again.status, 200)
+})
+
+test('non-zero script exit maps to a 500 carrying the output', async () => {
+  const res = await syncPost(failSrv)
+  assert.equal(res.status, 500)
+  const body = (await res.json()) as { ok: boolean; error: string; log: string }
+  assert.equal(body.ok, false)
+  assert.match(body.error, /sync failed/) // stderr when the script wrote any…
+  assert.match(body.log, /ticktick: boom/) // …and the log always carries it
+})
+
+test('missing sync script yields a 503, not a spawn error', async () => {
+  const res = await syncPost(missSrv)
+  assert.equal(res.status, 503)
+  const body = (await res.json()) as { error: string; code: string }
+  assert.equal(body.code, 'unavailable')
+  assert.match(body.error, /sync script not found/)
+})
+
+after(() => Promise.all([syncSrv.close(), failSrv.close(), missSrv.close()]))

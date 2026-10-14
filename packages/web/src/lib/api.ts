@@ -31,6 +31,20 @@ export type SearchResult = Extract<CommandResult, { type: 'search' }>
 export type DoneResult = Extract<CommandResult, { type: 'done' }>
 export type ItemResult = Extract<CommandResult, { type: 'item' }>
 
+/** POST /sync/ticktick payload (§9.3); counts is null if the script's summary line went missing. */
+export interface SyncTickTickResult {
+  counts: {
+    pushed: number
+    completedNew: number
+    completedTransition: number
+    added: number
+    updated: number
+    removed: number
+  } | null
+  warnings: string[]
+  log: string
+}
+
 /** Typed thin client over the §9.3 command bridge. */
 export const api = {
   add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; notes?: string }) =>
@@ -47,4 +61,17 @@ export const api = {
   notify: (ref: string, on?: boolean) => post('notify', on === undefined ? { ref } : { ref, on }) as Promise<ItemResult>,
   review: (date?: string) => post('review', date ? { date } : {}) as Promise<ReviewResult>,
   search: (query: string) => post('search', { query }) as Promise<SearchResult>,
+  /** Manual TickTick sync — not a dispatcher op; its own serve bridge endpoint. */
+  syncTickTick: async (): Promise<SyncTickTickResult> => {
+    const res = await fetch('/sync/ticktick', { method: 'POST' })
+    const body = (await res.json().catch(() => null)) as
+      | ({ ok: true } & SyncTickTickResult)
+      | { ok: false; error: string; code?: string }
+      | null
+    if (!res.ok || !body || body.ok !== true) {
+      const err = body && 'error' in body ? body.error : res.statusText
+      throw new ApiError(err, res.status, (body as { code?: string } | null)?.code ?? 'http')
+    }
+    return { counts: body.counts, warnings: body.warnings, log: body.log }
+  },
 }
