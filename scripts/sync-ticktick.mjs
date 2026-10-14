@@ -92,6 +92,9 @@ function buildItem(t, uid, projectNames, now, completedAt) {
   if (notes) item.notes = notes
   const start = startOf(t)
   if (start) { item.start = start; item.duration = DEFAULT_DURATION }
+  // TickTick reminders ≙ tada's start-time notification (PRD §6.5); all
+  // triggers in the data are TRIGGER:PT0S ("at start"), so it's a boolean.
+  if (t.reminders?.length) item.notify = true
   if (completedAt) item.completedAt = completedAt
   item.createdAt = t.createdTime ? toNaive(t.createdTime, item.timeZone) : now
   item.updatedAt = t.modifiedTime ? toNaive(t.modifiedTime, item.timeZone) : now
@@ -296,6 +299,10 @@ for (const rec of liveOpenActive) {
   } else {
     delete desired.recurrenceRule
   }
+  // master's reminders are authoritative — this also overwrites tada-side
+  // notify toggles (same master-wins rule as title/notes/tags)
+  if (rec.reminders?.length) desired.notify = true
+  else delete desired.notify
   desired.updatedAt = now
 
   // item ↔ template transitions: recreate under a fresh uid
@@ -314,7 +321,7 @@ for (const rec of liveOpenActive) {
     continue
   }
 
-  const comparable = (x) => JSON.stringify({ t: x.title, g: x.tags, n: x.notes ?? null, s: x.start ?? null, r: x.recurrenceRule ?? null })
+  const comparable = (x) => JSON.stringify({ t: x.title, g: x.tags, n: x.notes ?? null, s: x.start ?? null, r: x.recurrenceRule ?? null, y: x.notify ?? null })
   if (comparable(desired) !== comparable(stored)) {
     if (!DRY_RUN) {
       if (entry.type === 'template') await store.putTemplate(desired)
@@ -331,10 +338,15 @@ for (const [ttId, entry] of Object.entries(map.open)) {
   const file = entry.type === 'template'
     ? path.join(store.root, 'series', `${entry.uid}.json`)
     : path.join(store.root, 'items', `${entry.uid}.json`)
+  let title = entry.type
+  if (!DRY_RUN || entry.type === 'item') {
+    const stored = entry.type === 'template' ? await store.getTemplate(entry.uid) : await store.getItem(entry.uid)
+    if (stored?.title) title = stored.title.slice(0, 60)
+  }
   if (!DRY_RUN) await fs.rm(file, { force: true })
   delete map.open[ttId]
   stats.removed++
-  console.log(`removed: ${entry.type} ${ttId} (deleted in TickTick)`)
+  console.log(`removed: ${title} (deleted in TickTick)`)
 }
 
 // 9. persist state + log
