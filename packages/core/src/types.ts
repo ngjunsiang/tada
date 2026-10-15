@@ -56,6 +56,9 @@ export const ItemSchema = z.object({
   recurrenceRule: z.string().optional(),
   /** Set on materialized occurrences. */
   recurrenceOf: Uid.optional(),
+  /** Provenance: 'ticktick' = imported/synced (title/notes are master-owned in
+   *  TickTick, so the item is frozen here); absent = created in tada (editable). */
+  source: z.enum(['ticktick']).optional(),
   /** Tasks, at check time. */
   completedAt: NaiveDateTime.optional(),
   createdAt: NaiveDateTime,

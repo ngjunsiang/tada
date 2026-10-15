@@ -87,6 +87,7 @@ function buildItem(t, uid, projectNames, now, completedAt) {
     title: t.title.trim() || '(untitled)',
     timeZone: t.timeZone || JOURNAL_ZONE,
     status: 'confirmed',
+    source: 'ticktick',
     tags: tagsOf(t, projectNames),
   }
   const notes = notesOf(t)

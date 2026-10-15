@@ -93,6 +93,7 @@ export async function materializeOccurrence(
     recoveries: [],
     reschedules: [],
     recurrenceOf: template.uid,
+    ...(template.source ? { source: template.source } : {}),
     createdAt: ctx.now,
     updatedAt: ctx.now,
   }

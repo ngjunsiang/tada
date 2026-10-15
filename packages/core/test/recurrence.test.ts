@@ -55,6 +55,23 @@ test('completing an occurrence materializes it; template stays clean', async () 
   assert.equal(day2.day.occurrences.length, 1)
 })
 
+test('materialized occurrences inherit the template provenance', async () => {
+  const store = new InMemoryStore()
+  const series = await weekly(store)
+  await store.putTemplate({ ...series, source: 'ticktick' })
+
+  const r = await run(store, { op: 'done', args: { ref: `${series.uid.slice(0, 8)}@2026-10-05T09:00` } })
+  if (r.type !== 'done') throw new Error('bad type')
+  assert.equal(r.item.source, 'ticktick')
+
+  // an unstamped template materializes editable occurrences
+  const store2 = new InMemoryStore()
+  const local = await weekly(store2)
+  const r2 = await run(store2, { op: 'done', args: { ref: `${local.uid.slice(0, 8)}@2026-10-05T09:00` } })
+  if (r2.type !== 'done') throw new Error('bad type')
+  assert.equal(r2.item.source, undefined)
+})
+
 test('wrong occurrence start is rejected; bare template ref to done is rejected', async () => {
   const store = new InMemoryStore()
   const series = await weekly(store)
