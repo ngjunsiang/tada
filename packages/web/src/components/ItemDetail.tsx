@@ -64,6 +64,12 @@ export function ItemDetail({
   const defer = useTadaMutation((input: { ref: string; date: string }) => api.defer(input.ref, input.date))
   const notify = useTadaMutation((input: { ref: string; on?: boolean }) => api.notify(input.ref, input.on))
 
+  // a cancelled item keeps only its history row — nothing left to do in the
+  // card, so close it (the toast confirms what happened)
+  useEffect(() => {
+    if (cancel.isSuccess) onClose()
+  }, [cancel.isSuccess, onClose])
+
   // prefill the scheduling inputs from the item's current slot
   useEffect(() => {
     const it = q.data?.item
