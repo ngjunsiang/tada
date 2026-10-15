@@ -25,6 +25,7 @@ import * as path from 'node:path'
 import { DateTime } from 'luxon'
 import { v7 as uuidv7 } from 'uuid'
 import { FileStore } from '/home/kureshii/ngjunsiang/tada/packages/adapters/dist/index.js'
+import { expandOccurrences } from '/home/kureshii/ngjunsiang/tada/packages/core/dist/index.js'
 
 const execFile = promisify(execFileCb)
 const DRY_RUN = process.env.TADA_SYNC_DRY_RUN === '1'
@@ -37,7 +38,7 @@ const SERVER_BASE = process.env.TADA_SERVER_URL ?? 'http://127.0.0.1:7427'
 // 200 most-recent cap on `task completed` — warn at the ceiling
 const COMPLETED_CAP = 200
 
-const stats = { pushed: 0, completedNew: 0, completedTransition: 0, added: 0, updated: 0, removed: 0, skippedArchived: 0 }
+const stats = { pushed: 0, completedNew: 0, completedTransition: 0, deduped: 0, added: 0, updated: 0, removed: 0, skippedArchived: 0 }
 const warnings = []
 
 const tt = async (args) => {
@@ -191,6 +192,135 @@ const completedIds = new Set(Object.keys(map.completed).map((k) => k.split('|')[
 const justCompleted = new Set(completedSince.map((r) => r.id))
 const now = DateTime.now().setZone(JOURNAL_ZONE).toFormat("yyyy-MM-dd'T'HH:mm")
 
+// --- series reconciliation (pull-side) --------------------------------------
+// A completed TickTick instance's id is never in map.open: TickTick mints a new
+// id per completed instance, and only the open instance's id is mapped to the
+// template. So an unmapped completion is matched to a mapped series template by
+// exact title, then to tada's own record of that day's occurrence:
+//   occurrence already done in tada (that day) → keep tada's record, map it only
+//   occurrence open with start that day        → complete it with master's timestamp
+//   occurrence started that day (done another) → map it only
+//   virtual occurrence that day (±1)           → materialize it as done, so the
+//                                                timeline drops the settled occurrence
+//   nothing matches                            → standalone archive (old behavior)
+// Without this, checking a series off in both apps filed two history records
+// (the 2026-10-13 duplicates).
+
+const templatesByTitle = new Map()
+let allItemsCache = null
+
+async function mappedTemplateByTitle(title) {
+  if (templatesByTitle.size === 0) {
+    for (const e of Object.values(map.open)) {
+      if (e.type !== 'template') continue
+      const t = await store.getTemplate(e.uid)
+      if (!t?.recurrenceRule) continue
+      // ambiguous titles are never guessed — they fall back to standalone archive
+      templatesByTitle.set(t.title, templatesByTitle.has(t.title) ? null : t)
+    }
+  }
+  return templatesByTitle.get(title.trim()) ?? null
+}
+
+async function occurrencesOf(templateUid) {
+  allItemsCache ??= await store.listItems()
+  return allItemsCache.filter((i) => i.recurrenceOf === templateUid)
+}
+
+const snapshotEntryOf = (item) => ({
+  uid: item.uid, kind: item.kind, title: item.title,
+  ...(item.notes ? { notes: item.notes } : {}),
+  ...(item.start ? { start: item.start, duration: item.duration ?? DEFAULT_DURATION } : {}),
+  completedAt: item.completedAt, tags: item.tags,
+})
+
+async function reconcileSeriesCompletion(rec, key, completedAt) {
+  const template = await mappedTemplateByTitle(rec.title)
+  if (!template) return false
+  const day = completedAt.slice(0, 10)
+  const occs = await occurrencesOf(template.uid)
+
+  const doneSameDay = occs.find((i) => i.completedAt?.slice(0, 10) === day)
+  if (doneSameDay) {
+    map.completed[key] = doneSameDay.uid
+    stats.deduped++
+    console.log(`dedup: ${rec.title.slice(0, 60)} — occurrence already done in tada (${doneSameDay.completedAt})`)
+    return true
+  }
+
+  const openSameDay = occs.find((i) => !i.completedAt && i.start?.slice(0, 10) === day)
+  if (openSameDay) {
+    const fresh = { ...openSameDay, completedAt, updatedAt: completedAt }
+    if (!DRY_RUN) {
+      await store.putItem(fresh)
+      await store.appendSnapshotEntries(day, [snapshotEntryOf(fresh)], JOURNAL_ZONE)
+    }
+    map.completed[key] = openSameDay.uid
+    stats.completedTransition++
+    console.log(`done: ${fresh.title.slice(0, 60)} → ${completedAt} (tada occurrence completed)`)
+    return true
+  }
+
+  const startedSameDay = occs.find((i) => i.start?.slice(0, 10) === day)
+  if (startedSameDay) {
+    map.completed[key] = startedSameDay.uid
+    stats.deduped++
+    console.log(`dedup: ${rec.title.slice(0, 60)} — occurrence already recorded in tada`)
+    return true
+  }
+
+  // no materialized record: complete the virtual occurrence master settled, so
+  // the timeline stops offering one tada would otherwise double-file later.
+  // The ±1d window absorbs completions logged a day early/late; exact day wins.
+  const taken = new Set(occs.map((i) => i.start).filter(Boolean))
+  const zoneDay = DateTime.fromISO(day, { zone: JOURNAL_ZONE })
+  const from = zoneDay.minus({ days: 1 }).toISODate()
+  const to = zoneDay.plus({ days: 1 }).toISODate()
+  let start
+  try {
+    const untaken = expandOccurrences(template, from, to).filter((s) => !taken.has(s))
+    start =
+      untaken.find((s) => s.slice(0, 10) === day) ??
+      untaken.find((s) => s.slice(0, 10) === from) ??
+      untaken.find((s) => s.slice(0, 10) === to)
+  } catch (e) {
+    warnings.push(`series reconciliation skipped for "${rec.title.slice(0, 50)}": ${e.message}`)
+    return false
+  }
+  if (start) {
+    const uid = uuidv7()
+    const item = {
+      uid,
+      kind: template.kind,
+      title: template.title,
+      ...(template.notes ? { notes: template.notes } : {}),
+      ...(template.notify ? { notify: true } : {}),
+      start,
+      duration: template.duration ?? DEFAULT_DURATION,
+      timeZone: template.timeZone,
+      status: 'confirmed',
+      tags: [...template.tags],
+      refs: template.refs.map((r) => ({ ...r })),
+      recoveries: [],
+      reschedules: [],
+      recurrenceOf: template.uid,
+      ...(template.source ? { source: template.source } : {}),
+      completedAt,
+      createdAt: now,
+      updatedAt: completedAt,
+    }
+    if (!DRY_RUN) {
+      await store.putItem(item)
+      await store.appendSnapshotEntries(day, [snapshotEntryOf(item)], JOURNAL_ZONE)
+    }
+    map.completed[key] = uid
+    stats.completedTransition++
+    console.log(`done: ${item.title.slice(0, 60)} → ${completedAt} (occurrence materialized from series)`)
+    return true
+  }
+  return false
+}
+
 // 6. pull completions
 for (const rec of completedSince) {
   const key = `${rec.id}|${rec.completedTime}`
@@ -198,6 +328,12 @@ for (const rec of completedSince) {
   const zone = rec.timeZone || JOURNAL_ZONE
   const completedAt = toNaive(rec.completedTime, zone)
   const entry = map.open[rec.id]
+
+  if (!entry) {
+    // series completions arrive under per-instance ids the map can't know —
+    // try to reconcile them with tada's own record before archiving a twin
+    if (await reconcileSeriesCompletion(rec, key, completedAt)) continue
+  }
 
   if (entry?.type === 'item') {
     // open in tada → mark the existing item done (master fields win before freeze)
@@ -360,5 +496,5 @@ if (!DRY_RUN) {
 }
 
 console.log('---')
-console.log(`sync ${DRY_RUN ? '(DRY RUN) ' : ''}pushed:${stats.pushed} completedNew:${stats.completedNew} completedTransition:${stats.completedTransition} added:${stats.added} updated:${stats.updated} removed:${stats.removed}`)
+console.log(`sync ${DRY_RUN ? '(DRY RUN) ' : ''}pushed:${stats.pushed} completedNew:${stats.completedNew} completedTransition:${stats.completedTransition} deduped:${stats.deduped} added:${stats.added} updated:${stats.updated} removed:${stats.removed}`)
 if (warnings.length) for (const w of warnings) console.log(`warning: ${w}`)

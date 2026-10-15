@@ -37,6 +37,7 @@ export interface SyncTickTickResult {
     pushed: number
     completedNew: number
     completedTransition: number
+    deduped: number
     added: number
     updated: number
     removed: number

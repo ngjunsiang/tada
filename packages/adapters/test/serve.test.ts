@@ -133,7 +133,7 @@ await fs.writeFile(
   [
     'await new Promise((r) => setTimeout(r, 300))',
     "console.log('added: demo task')",
-    "console.log('sync pushed:1 completedNew:0 completedTransition:2 added:3 updated:4 removed:5')",
+    "console.log('sync pushed:1 completedNew:0 completedTransition:2 deduped:1 added:3 updated:4 removed:5')",
     "console.log('warning: demo warning')",
   ].join('\n'),
   'utf8',
@@ -161,6 +161,7 @@ test('POST /sync/ticktick runs the script and returns parsed counts, warnings, l
     pushed: 1,
     completedNew: 0,
     completedTransition: 2,
+    deduped: 1,
     added: 3,
     updated: 4,
     removed: 5,

@@ -41,6 +41,7 @@ export interface SyncCounts {
   pushed: number
   completedNew: number
   completedTransition: number
+  deduped: number
   added: number
   updated: number
   removed: number
@@ -117,6 +118,7 @@ function parseSyncCounts(stdout: string): SyncCounts | null {
     pushed: pick('pushed'),
     completedNew: pick('completedNew'),
     completedTransition: pick('completedTransition'),
+    deduped: pick('deduped'),
     added: pick('added'),
     updated: pick('updated'),
     removed: pick('removed'),

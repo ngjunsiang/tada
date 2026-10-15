@@ -38,6 +38,7 @@ function describeSync(r: SyncTickTickResult): string {
   const parts: string[] = []
   const completed = c.completedNew + c.completedTransition
   if (completed) parts.push(`completed ${completed}`)
+  if (c.deduped) parts.push(`merged ${c.deduped}`)
   if (c.added) parts.push(`added ${c.added}`)
   if (c.updated) parts.push(`updated ${c.updated}`)
   if (c.removed) parts.push(`removed ${c.removed}`)
