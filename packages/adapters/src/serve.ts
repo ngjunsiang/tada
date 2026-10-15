@@ -267,11 +267,16 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
         }
         const zone = defaultZone()
         const ctx: Ctx = { zone, now: nowNaive(zone) }
+        // One line per command — the journal is the only telemetry this has,
+        // and "op status duration" is what diagnoses lag reports later.
+        const t0 = Date.now()
         try {
           const result = await dispatch(store, cmd, ctx)
+          console.log(`cmd ${cmd.op} 200 ${Date.now() - t0}ms`)
           return json(res, 200, { ok: true, result })
         } catch (e) {
           const status = statusForError(e)
+          console.error(`cmd ${cmd.op} ${status} ${Date.now() - t0}ms — ${(e as Error).message}`)
           if (status === 500) console.error(e)
           return json(res, status, { ok: false, error: (e as Error).message, code: e instanceof CommandError ? e.code : 'internal' })
         }
