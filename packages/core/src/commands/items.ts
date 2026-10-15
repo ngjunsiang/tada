@@ -100,6 +100,31 @@ export async function handleCancel(store: Store, cmd: Command & { op: 'cancel' }
   return updated
 }
 
+/** Edit title/notes — tada-created open items only. TickTick-imported items
+ *  are frozen: their content is master-owned there, and the next sync's
+ *  edit-mirror would silently overwrite any tada-side change. An empty-notes
+ *  string clears the notes field (same shape the sync mirror uses). */
+export async function handleEdit(store: Store, cmd: Command & { op: 'edit' }, ctx: Ctx): Promise<Item> {
+  const item = await resolveEditable(store, cmd.args.ref)
+  if (item.source === 'ticktick') {
+    throw conflict(`${item.uid} is imported from TickTick — edit it there and sync`)
+  }
+  const title = cmd.args.title?.trim()
+  if (title !== undefined && !title) throw new CommandError('title must not be empty')
+  if (cmd.args.title === undefined && cmd.args.notes === undefined) {
+    throw new CommandError('nothing to edit — pass title and/or notes')
+  }
+  const updated: Item = { ...item, updatedAt: ctx.now }
+  if (title) updated.title = title
+  if (cmd.args.notes !== undefined) {
+    const notes = cmd.args.notes.trim()
+    if (notes) updated.notes = notes
+    else delete updated.notes
+  }
+  await store.putItem(updated)
+  return updated
+}
+
 export async function handleSchedule(store: Store, cmd: Command & { op: 'schedule' }, ctx: Ctx): Promise<Item> {
   const item = await resolveEditable(store, cmd.args.ref)
   const start = parseWhen(cmd.args.when, ctx.zone)

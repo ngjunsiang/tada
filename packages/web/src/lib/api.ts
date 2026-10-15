@@ -55,6 +55,7 @@ export const api = {
   listDay: (day: string) => post('list', { day }) as Promise<DayResult>,
   done: (ref: string) => post('done', { ref }) as Promise<DoneResult>,
   cancel: (ref: string) => post('cancel', { ref }) as Promise<ItemResult>,
+  edit: (ref: string, input: { title?: string; notes?: string }) => post('edit', { ref, ...input }) as Promise<ItemResult>,
   schedule: (ref: string, when: string, duration?: string) => post('schedule', duration ? { ref, when, duration } : { ref, when }) as Promise<ItemResult>,
   unschedule: (ref: string) => post('unschedule', { ref }) as Promise<ItemResult>,
   defer: (ref: string, date: string) => post('defer', { ref, date }) as Promise<ItemResult>,

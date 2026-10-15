@@ -2,7 +2,7 @@ import type { Store } from '../store.js'
 import type { Ctx } from '../ctx.js'
 import type { Item, ListDayResult, ReviewReport, SearchHit, SnapshotEntry } from '../types.js'
 import { rolloverSweep } from '../rollover.js'
-import { handleAdd, handleCancel, handleDefer, handleDone, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
+import { handleAdd, handleCancel, handleDefer, handleDone, handleEdit, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
 import { handleList, handleReview, handleSearch, handleShow } from './queries.js'
 
 export type Command =
@@ -11,6 +11,7 @@ export type Command =
   | { op: 'show'; args: { ref: string } }
   | { op: 'done'; args: { ref: string } }
   | { op: 'cancel'; args: { ref: string } }
+  | { op: 'edit'; args: { ref: string; title?: string; notes?: string } }
   | { op: 'schedule'; args: { ref: string; when: string; duration?: string } }
   | { op: 'unschedule'; args: { ref: string } }
   | { op: 'defer'; args: { ref: string; date: string } }
@@ -53,6 +54,8 @@ export async function dispatch(store: Store, cmd: Command, ctx: Ctx): Promise<Co
     }
     case 'cancel':
       return { type: 'item', item: await handleCancel(store, cmd, ctx) }
+    case 'edit':
+      return { type: 'item', item: await handleEdit(store, cmd, ctx) }
     case 'schedule':
       return { type: 'item', item: await handleSchedule(store, cmd, ctx) }
     case 'unschedule':

@@ -53,6 +53,9 @@ export function ItemDetail({
 }) {
   const q = useShow(uid)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [editTitle, setEditTitle] = useState('')
+  const [editNotes, setEditNotes] = useState('')
   const [when, setWhen] = useState('09:00')
   const [dur, setDur] = useState('1h')
   const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
@@ -63,12 +66,22 @@ export function ItemDetail({
   const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
   const defer = useTadaMutation((input: { ref: string; date: string }) => api.defer(input.ref, input.date))
   const notify = useTadaMutation((input: { ref: string; on?: boolean }) => api.notify(input.ref, input.on))
+  const edit = useTadaMutation(
+    (input: { ref: string; title?: string; notes?: string }) =>
+      api.edit(input.ref, { title: input.title, notes: input.notes }),
+    'saved',
+  )
 
   // a cancelled item keeps only its history row — nothing left to do in the
   // card, so close it (the toast confirms what happened)
   useEffect(() => {
     if (cancel.isSuccess) onClose()
   }, [cancel.isSuccess, onClose])
+
+  // leave the edit form only once the save actually landed
+  useEffect(() => {
+    if (edit.isSuccess) setEditing(false)
+  }, [edit.isSuccess])
 
   // prefill the scheduling inputs from the item's current slot
   useEffect(() => {
@@ -93,6 +106,10 @@ export function ItemDetail({
   const isTemplate = q.data?.isTemplate
   // the unified action hub: editable, non-series tasks only (events reconcile in review)
   const canSchedule = Boolean(item && !isTemplate && item.kind === 'task' && !item.completedAt && item.status !== 'cancelled')
+  // tada-created open items are editable; TickTick-imported ones are frozen —
+  // their content is master-owned in TickTick and the sync mirror would
+  // overwrite any tada-side change
+  const canEdit = Boolean(item && !isTemplate && !item.completedAt && item.status !== 'cancelled' && item.source !== 'ticktick')
   const hasStart = Boolean(item?.start)
 
   const body = (
@@ -103,6 +120,7 @@ export function ItemDetail({
         <>
           <header className="detail-head">
             <Chip>{item.kind}</Chip>
+            {item.source === 'ticktick' && <Chip>from ticktick</Chip>}
             {isTemplate && <Chip tone="accent">↻ series template</Chip>}
             {item.status === 'cancelled' && <Chip tone="bad">cancelled</Chip>}
             {item.completedAt && <Chip tone="good">done</Chip>}
@@ -112,7 +130,28 @@ export function ItemDetail({
             </Button>
           </header>
 
-          <h2 className="detail-title">{item.title}</h2>
+          {editing ? (
+            <div className="detail-editline">
+              <Input aria-label="edit title" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+            </div>
+          ) : (
+            <div className="detail-titleline">
+              <h2 className="detail-title">{item.title}</h2>
+              {canEdit && (
+                <Button
+                  size="sm"
+                  aria-label="edit title and notes"
+                  onClick={() => {
+                    setEditTitle(item.title)
+                    setEditNotes(item.notes ?? '')
+                    setEditing(true)
+                  }}
+                >
+                  edit
+                </Button>
+              )}
+            </div>
+          )}
 
           {item.tags.length > 0 && (
             <div className="detail-tags">
@@ -159,7 +198,31 @@ export function ItemDetail({
             </div>
           )}
 
-          {item.notes ? (
+          {editing ? (
+            <div className="detail-section">
+              <h4>notes</h4>
+              <textarea
+                className="ui-field detail-notes-edit"
+                aria-label="edit notes"
+                rows={5}
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+                placeholder="notes"
+              />
+              <div className="act-line">
+                <Button size="sm" onClick={() => setEditing(false)}>
+                  cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => edit.mutate({ ref: item.uid, title: editTitle, notes: editNotes })}
+                >
+                  save
+                </Button>
+              </div>
+            </div>
+          ) : item.notes ? (
             <div className="detail-section">
               <h4>notes</h4>
               <div className="notes">{item.notes}</div>

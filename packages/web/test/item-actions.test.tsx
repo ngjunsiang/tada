@@ -14,6 +14,7 @@ vi.mock('../src/lib/api.js', () => ({
     unschedule: vi.fn(),
     defer: vi.fn(),
     cancel: vi.fn(),
+    edit: vi.fn(),
     add: vi.fn(),
     show: vi.fn(),
     listDay: vi.fn(),
@@ -119,5 +120,33 @@ describe('unified item detail card', () => {
     expect(apiMock.cancel).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'really remove' }))
     await waitFor(() => expect(apiMock.cancel).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+  })
+
+  it('cancelling auto-closes the card', async () => {
+    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false })
+    const onClose = vi.fn()
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={onClose} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    fireEvent.click(screen.getByRole('button', { name: 'remove from frame' }))
+    fireEvent.click(screen.getByRole('button', { name: 'really remove' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('tada-created item: edit opens the inline form, prefilled, and saves', async () => {
+    await renderDetail(makeItem({ notes: 'original note' }))
+    fireEvent.click(screen.getByRole('button', { name: 'edit title and notes' }))
+    expect((screen.getByLabelText('edit title') as HTMLInputElement).value).toBe('Finish EOY P1 Q3 marking')
+    expect((screen.getByLabelText('edit notes') as HTMLTextAreaElement).value).toBe('original note')
+    fireEvent.change(screen.getByLabelText('edit title'), { target: { value: 'Renamed task' } })
+    fireEvent.click(screen.getByRole('button', { name: 'save' }))
+    await waitFor(() =>
+      expect(apiMock.edit).toHaveBeenCalledWith('abcd1234-test-item-uid', { title: 'Renamed task', notes: 'original note' }),
+    )
+  })
+
+  it('ticktick-imported item: provenance chip, no edit affordance', async () => {
+    await renderDetail(makeItem({ source: 'ticktick' }))
+    expect(screen.getByText('from ticktick')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'edit title and notes' })).toBeNull()
   })
 })

@@ -241,3 +241,36 @@ test('notify applies to scheduled items only', async () => {
   const a = await addItem(store, 'Floating thing')
   await expectThrows(() => run(store, { op: 'notify', args: { ref: a.uid } }), 'scheduled items only')
 })
+
+test('edit rewrites title/notes on tada-created items; empty notes clears', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Typo Titlle', { notes: 'original note' })
+  const r = await run(store, { op: 'edit', args: { ref: t.uid.slice(0, 8), title: 'Typo Title', notes: '' } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.title, 'Typo Title')
+  assert.equal(r.item.notes, undefined)
+
+  const shown = await run(store, { op: 'show', args: { ref: t.uid } })
+  if (shown.type !== 'item') throw new Error('bad type')
+  assert.equal(shown.item.title, 'Typo Title')
+  assert.equal(shown.item.notes, undefined)
+})
+
+test('edit is frozen for ticktick-imported, done and cancelled items; empty edit rejected', async () => {
+  const store = new InMemoryStore()
+  const tt = await addItem(store, 'Imported')
+  await store.putItem({ ...tt, source: 'ticktick' })
+  await expectThrows(() => run(store, { op: 'edit', args: { ref: tt.uid, title: 'X' } }), 'TickTick')
+
+  const d = await addItem(store, 'Done thing')
+  await run(store, { op: 'done', args: { ref: d.uid } })
+  await expectThrows(() => run(store, { op: 'edit', args: { ref: d.uid, title: 'X' } }), 'frozen')
+
+  const c = await addItem(store, 'Cancelled thing')
+  await run(store, { op: 'cancel', args: { ref: c.uid } })
+  await expectThrows(() => run(store, { op: 'edit', args: { ref: c.uid, title: 'X' } }), 'frozen')
+
+  const ok = await addItem(store, 'Editable thing')
+  await expectThrows(() => run(store, { op: 'edit', args: { ref: ok.uid } }), 'nothing to edit')
+  await expectThrows(() => run(store, { op: 'edit', args: { ref: ok.uid, title: '  ' } }), 'must not be empty')
+})
