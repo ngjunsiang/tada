@@ -8,6 +8,12 @@ export function todayLocal(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+/** Naive local date-time, tada's wire format ("2026-10-15T14:23"). */
+export function nowLocal(): string {
+  const d = new Date()
+  return `${todayLocal()}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 export function addDays(date: string, n: number): string {
   const [y, m, d] = date.split('-').map(Number)
   return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10)

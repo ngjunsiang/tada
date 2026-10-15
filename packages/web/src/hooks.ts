@@ -1,7 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './lib/api.js'
-import { todayLocal } from './lib/time.js'
+import { applyOptimisticDone, restoreRollback, type Rollback } from './lib/optimistic.js'
+import { nowLocal, todayLocal } from './lib/time.js'
 import { reportError, reportInfo } from './lib/toast.js'
 
 export const useFloating = () => useQuery({ queryKey: ['floating'], queryFn: api.listFloating })
@@ -63,5 +64,21 @@ export function useTadaMutation<T>(fn: (input: T) => Promise<unknown>, successMs
       if (successMsg) reportInfo(successMsg)
     },
     onError: reportError,
+  })
+}
+
+/** done with instant feedback: the caches are patched on click and the server
+ *  roundtrip (one tunnel RTT + the refetch wave) merely confirms. On failure
+ *  the patch is rolled back so nothing silently half-happens. */
+export function useDoneMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (ref: string) => api.done(ref),
+    onMutate: (ref: string) => applyOptimisticDone(qc, ref, nowLocal()),
+    onError: (error: unknown, _ref: string, rollback: Rollback[] | undefined) => {
+      restoreRollback(qc, rollback)
+      reportError(error)
+    },
+    onSuccess: () => qc.invalidateQueries(),
   })
 }

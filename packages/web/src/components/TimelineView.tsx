@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
-import { useDay, useFloating, useTadaMutation, useToday } from '../hooks.js'
+import { useDay, useDoneMutation, useFloating, useTadaMutation, useToday } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { reportInfo } from '../lib/toast.js'
@@ -49,7 +49,7 @@ export function dayLabel(date: string): string {
 /* --- cards --- */
 
 function FloatingCard({ item }: { item: Item }) {
-  const done = useTadaMutation((ref: string) => api.done(ref))
+  const done = useDoneMutation()
   const focus = useTadaMutation((ref: string) => api.focus(ref))
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `fl-${item.uid}`,
@@ -102,7 +102,7 @@ function FloatingCard({ item }: { item: Item }) {
 }
 
 function ScheduledCard({ item }: { item: Item }) {
-  const complete = useTadaMutation((ref: string) => api.done(ref))
+  const complete = useDoneMutation()
   const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
   const done = Boolean(item.completedAt)
   const cancelled = item.status === 'cancelled'
