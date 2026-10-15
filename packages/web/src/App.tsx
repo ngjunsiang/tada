@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   DndContext,
   DragOverlay,
@@ -35,9 +35,23 @@ function Shell() {
   const [dragging, setDragging] = useState<{ title: string } | null>(null)
   const [centerSignal, setCenterSignal] = useState(0)
   const [goDay, setGoDay] = useState<{ date: string; nonce: number } | null>(null)
+  const topbarRef = useRef<HTMLElement>(null)
 
   const wide = useMediaQuery(PANEL_QUERY)
   const today = useToday()
+
+  // The phone topbar is pinned, so sticky day heads and scroll targets must
+  // clear its height — published as --topbar-h wherever the bar resizes
+  // (wrapping, safe-area insets, font zoom).
+  useEffect(() => {
+    const el = topbarRef.current
+    if (!el) return
+    const set = () => document.documentElement.style.setProperty('--topbar-h', `${el.offsetHeight}px`)
+    set()
+    const ro = new ResizeObserver(set)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -113,7 +127,7 @@ function Shell() {
 
   return (
     <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
-      <header className="topbar">
+      <header className="topbar" ref={topbarRef}>
         <div className="topbar-left">
           <span className="brand">tada</span>
           <Button size="sm" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">

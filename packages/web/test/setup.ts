@@ -17,3 +17,13 @@ if (!window.matchMedia) {
 if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {}
 }
+
+// App's topbar-height publisher; jsdom has no ResizeObserver
+if (!('ResizeObserver' in globalThis)) {
+  class RO {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = RO
+}

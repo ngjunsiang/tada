@@ -291,11 +291,21 @@ h4 {
   :root { --tl-gutter: 58px; }
 
   html, body, #root { height: auto; min-height: 100dvh; }
-  .topbar { grid-template-columns: 1fr auto; gap: var(--sp-3) var(--sp-5); }
+  /* the page is the scroller on phone — keep the bar pinned; content (incl.
+     sticky day heads) slides beneath its solid background */
+  .topbar { position: sticky; top: 0; z-index: 10; grid-template-columns: 1fr auto; gap: var(--sp-3) var(--sp-5); }
   .topbar .searchbar { grid-column: 1 / -1; grid-row: 2; }
+  /* day heads stick just below the pinned bar; jump-to-day must land clear of it too.
+     --topbar-h is kept current by a ResizeObserver in App (height varies: wrap + notch) */
+  .tl-dayhead { top: calc(var(--topbar-h, 0px) + var(--sp-2)); }
+  .tl-day { scroll-margin-top: calc(var(--topbar-h, 0px) + var(--sp-2)); }
 
   .tl-layout { display: block; }
-  .tl-scroll { overflow-y: visible; }
+  /* fully visible, not just overflow-y — with overflow-x hidden, overflow-y
+     computes to auto and .tl-scroll becomes an (inert) scroll container, which
+     silently eats the day heads' position:sticky: they'd stick inside a box
+     that never scrolls instead of the page */
+  .tl-scroll { overflow: visible; }
   /* phone scrolls the page, so the pill must pin to the viewport, not the timeline;
      both states sit bottom-center — the ▲/▼ arrow carries the direction */
   .tl-nowpill, .tl-nowpill.top, .tl-nowpill.bottom {
