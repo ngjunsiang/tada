@@ -134,4 +134,17 @@ describe('phone layout css invariants (stand-in: browser e2e owns sticky geometr
     expect(rule('\\.tl-dayhead')).toMatch(/var\(--topbar-h/)
     expect(rule('\\.tl-day')).toMatch(/scroll-margin-top:[^;]*var\(--topbar-h/)
   })
+
+  it('never shrinks the left button group — no min-width: 0, or its buttons slide under the search', () => {
+    // the 2026-10-16 overlap regression: with min-width:0 the left track could
+    // shrink below the group's intrinsic width and the search column painted
+    // over the 🔔/⟳ buttons on every window narrower than ~1400px
+    expect(css).toMatch(/\.topbar-left \{[^}]*\}/)
+    expect(css.match(/\.topbar-left \{([^}]*)\}/)![1]).not.toMatch(/min-width:\s*0/)
+  })
+
+  it('wraps the search to its own row on narrow desktop where one line cannot fit', () => {
+    expect(css).toMatch(/@media \(min-width: 721px\) and \(max-width: 810px\) \{[\s\S]*?\.topbar \{ grid-template-columns: 1fr auto; \}/)
+    expect(css).toMatch(/@media \(min-width: 721px\) and \(max-width: 810px\) \{[\s\S]*?\.topbar \.searchbar \{ grid-column: 1 \/ -1; grid-row: 2; \}/)
+  })
 })
