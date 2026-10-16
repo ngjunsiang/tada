@@ -147,7 +147,7 @@ describe('vertical timeline', () => {
     await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith('abcd1234-test-item-uid'))
 
     fireEvent.click(screen.getByLabelText('toggle focus'))
-    await waitFor(() => expect(apiMock.focus).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+    await waitFor(() => expect(apiMock.focus).toHaveBeenCalledWith('abcd1234-test-item-uid', true))
   })
 
   it('ticktick-imported rows carry the ⟳ provenance mark; tada-created rows do not', async () => {

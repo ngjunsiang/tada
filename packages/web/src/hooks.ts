@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './lib/api.js'
-import { applyOptimisticDone, restoreRollback, type Rollback } from './lib/optimistic.js'
+import { applyOptimisticDone, applyOptimisticFocus, restoreRollback, type Rollback } from './lib/optimistic.js'
 import { nowLocal, todayLocal } from './lib/time.js'
 import { reportError, reportInfo } from './lib/toast.js'
 
@@ -76,6 +76,23 @@ export function useDoneMutation() {
     mutationFn: (ref: string) => api.done(ref),
     onMutate: (ref: string) => applyOptimisticDone(qc, ref, nowLocal()),
     onError: (error: unknown, _ref: string, rollback: Rollback[] | undefined) => {
+      restoreRollback(qc, rollback)
+      reportError(error)
+    },
+    onSuccess: () => qc.invalidateQueries(),
+  })
+}
+
+/** ★ focus, same instant-feedback pattern as done: the star fills on click,
+ *  the server roundtrip (and the focused-first re-sort it triggers) confirms.
+ *  `next` is explicit so what the user sees is exactly what gets sent — a
+ *  stale cache can never make the server's own toggle disagree. */
+export function useFocusMutation() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: { ref: string; next: boolean }) => api.focus(input.ref, input.next),
+    onMutate: (input: { ref: string; next: boolean }) => applyOptimisticFocus(qc, input.ref, input.next),
+    onError: (error: unknown, _input: { ref: string; next: boolean }, rollback: Rollback[] | undefined) => {
       restoreRollback(qc, rollback)
       reportError(error)
     },

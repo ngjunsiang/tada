@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
-import { applyOptimisticDone, restoreRollback, type Rollback } from '../src/lib/optimistic.js'
-import type { DayResult, FloatingResult } from '../src/lib/api.js'
+import { applyOptimisticDone, applyOptimisticFocus, restoreRollback, type Rollback } from '../src/lib/optimistic.js'
+import type { DayResult, FloatingResult, ItemResult } from '../src/lib/api.js'
 
 function makeItem(over: Partial<Item> = {}): Item {
   return {
@@ -127,5 +127,32 @@ describe('applyOptimisticDone', () => {
     restoreRollback(qc, rollback)
     expect(qc.getQueryData(['floating'])).toEqual(before[0])
     expect(qc.getQueryData(['day', TODAY])).toEqual(before[1])
+  })
+})
+
+describe('applyOptimisticFocus', () => {
+  it('flips focus in the frame and the open detail card, rollback in hand', () => {
+    const qc = seededClient()
+    const show: ItemResult = { type: 'item', item: makeItem({ notes: 'open in detail' }), isTemplate: false }
+    qc.setQueryData(['show', UID], show)
+
+    const rollback = applyOptimisticFocus(qc, UID, true)
+
+    expect(qc.getQueryData<FloatingResult>(['floating'])!.items.find((i) => i.uid === UID)?.focus).toBe(true)
+    expect(qc.getQueryData<ItemResult>(['show', UID])!.item.focus).toBe(true)
+    // the other frame row is untouched
+    expect(qc.getQueryData<FloatingResult>(['floating'])!.items.find((i) => i.uid !== UID)?.focus).toBeUndefined()
+    expect(rollback.map((r) => r.key)).toEqual([['floating'], ['show', UID]])
+
+    restoreRollback(qc, rollback)
+    expect(qc.getQueryData<FloatingResult>(['floating'])!.items.find((i) => i.uid === UID)?.focus).toBeUndefined()
+    expect(qc.getQueryData<ItemResult>(['show', UID])!.item.focus).toBeUndefined()
+  })
+
+  it('a uid in no cache patches nothing', () => {
+    const qc = seededClient()
+    const before = qc.getQueryData(['floating'])
+    expect(applyOptimisticFocus(qc, 'zzzz9999-not-anywhere', true)).toEqual([])
+    expect(qc.getQueryData(['floating'])).toEqual(before)
   })
 })

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
-import { useDay, useDoneMutation, useFloating, useTadaMutation, useToday } from '../hooks.js'
+import { useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { reportInfo } from '../lib/toast.js'
@@ -60,7 +60,7 @@ function TtMark() {
 
 function FloatingCard({ item }: { item: Item }) {
   const done = useDoneMutation()
-  const focus = useTadaMutation((ref: string) => api.focus(ref))
+  const focus = useFocusMutation()
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `fl-${item.uid}`,
     data: { uid: item.uid, title: item.title, floating: true } satisfies TlDragData,
@@ -93,7 +93,7 @@ function FloatingCard({ item }: { item: Item }) {
           aria-label="toggle focus"
           onClick={(e) => {
             e.stopPropagation()
-            focus.mutate(item.uid)
+            focus.mutate({ ref: item.uid, next: !item.focus })
           }}
         >
           ★

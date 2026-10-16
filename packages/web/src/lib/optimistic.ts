@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type { Item, SnapshotEntry } from '@tada/core'
-import type { DayResult, FloatingResult } from './api.js'
+import type { DayResult, FloatingResult, ItemResult } from './api.js'
 
 /** Everything the patch touched, for restoring on error. */
 export interface Rollback {
@@ -54,6 +54,34 @@ export function applyOptimisticDone(qc: QueryClient, uid: string, now: string): 
 
 export function restoreRollback(qc: QueryClient, rollback: Rollback[] | undefined): void {
   for (const { key, data } of rollback ?? []) qc.setQueryData(key, data)
+}
+
+/**
+ * Optimistically flip `focus` in the caches that render the star: the floating
+ * frame and the open detail card. Focus applies to floating items only (core
+ * rejects it on scheduled ones), so no day-cache walk is needed. The frame's
+ * focused-first re-sort lands with the confirming refetch — only the star
+ * itself should never wait on the network.
+ */
+export function applyOptimisticFocus(qc: QueryClient, uid: string, next: boolean): Rollback[] {
+  const rollback: Rollback[] = []
+
+  const floating = qc.getQueryData<FloatingResult>(['floating'])
+  if (floating?.items.some((i) => i.uid === uid)) {
+    rollback.push({ key: ['floating'], data: floating })
+    qc.setQueryData<FloatingResult>(['floating'], {
+      ...floating,
+      items: floating.items.map((i) => (i.uid === uid ? { ...i, focus: next } : i)),
+    })
+  }
+
+  const show = qc.getQueryData<ItemResult>(['show', uid])
+  if (show?.item) {
+    rollback.push({ key: ['show', uid], data: show })
+    qc.setQueryData<ItemResult>(['show', uid], { ...show, item: { ...show.item, focus: next } })
+  }
+
+  return rollback
 }
 
 function entryFrom(item: Item, completedAt: string): SnapshotEntry {
