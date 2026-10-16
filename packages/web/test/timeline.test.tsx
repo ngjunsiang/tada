@@ -179,9 +179,9 @@ describe('vertical timeline', () => {
     await waitFor(() => expect(apiMock.unschedule).toHaveBeenCalledWith('abcd1234-test-item-uid'))
   })
 
-  it('the add form captures a floating task', async () => {
+  it('the add form captures a floating item', async () => {
     render(withClient(<TimelineView goDay={null} />))
-    const input = screen.getByPlaceholderText('add a floating task…')
+    const input = screen.getByPlaceholderText('add a floating item…')
     fireEvent.change(input, { target: { value: 'new afloat thought' } })
     fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'new afloat thought' }))

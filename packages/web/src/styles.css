@@ -248,6 +248,7 @@ h4 {
 .tl-frame-hint { margin-left: auto; font-size: var(--fs-sm); color: var(--accent); }
 .tl-frame-list { padding: var(--sp-3) 0 var(--sp-1); display: flex; flex-direction: column; gap: var(--sp-1); }
 .add-form { display: flex; gap: var(--sp-3); }
+.add-form .ui-field { flex: 1; }
 .tl-frame .add-form { padding: var(--sp-3) 0 var(--sp-1); }
 .tl-frame-hintbar {
   padding: 7px var(--sp-1) var(--sp-1); border-top: 1px solid var(--line);

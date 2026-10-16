@@ -596,7 +596,7 @@ export function TimelineView({
             <Input
               type="text"
               size="md"
-              placeholder="add a floating task…"
+              placeholder="add a floating item…"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />
