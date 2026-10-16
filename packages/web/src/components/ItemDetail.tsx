@@ -56,6 +56,7 @@ export function ItemDetail({
   const [editing, setEditing] = useState(false)
   const [editTitle, setEditTitle] = useState('')
   const [editNotes, setEditNotes] = useState('')
+  const [newTag, setNewTag] = useState('')
   const [when, setWhen] = useState('09:00')
   const [dur, setDur] = useState('1h')
   const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
@@ -70,6 +71,10 @@ export function ItemDetail({
     (input: { ref: string; title?: string; notes?: string }) =>
       api.edit(input.ref, { title: input.title, notes: input.notes }),
     'saved',
+  )
+  // chips update in place via the refetch wave, so no toast here
+  const tag = useTadaMutation((input: { ref: string; action: 'add' | 'remove'; tag: string }) =>
+    api.tag(input.ref, input.action, input.tag),
   )
 
   // a cancelled item keeps only its history row — nothing left to do in the
@@ -153,13 +158,44 @@ export function ItemDetail({
             </div>
           )}
 
-          {item.tags.length > 0 && (
+          {/* tags share the title/notes freeze: imported items' tags are
+              master-owned in TickTick and the sync would revert tada-side
+              changes; done/cancelled stay frozen outright */}
+          {(item.tags.length > 0 || canEdit) && (
             <div className="detail-tags">
               {item.tags.map((t) => (
-                <Chip key={t} tag>
+                <Chip
+                  key={t}
+                  tag
+                  onRemove={canEdit ? () => tag.mutate({ ref: item.uid, action: 'remove', tag: t }) : undefined}
+                  removeLabel={`remove tag ${t}`}
+                >
                   #{t}
                 </Chip>
               ))}
+              {canEdit && (
+                <form
+                  className="detail-tagadd"
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const t = newTag.trim()
+                    if (!t) return
+                    tag.mutate({ ref: item.uid, action: 'add', tag: t })
+                    setNewTag('')
+                  }}
+                >
+                  <Input
+                    size="sm"
+                    placeholder="add tag…"
+                    aria-label="add tag"
+                    value={newTag}
+                    onChange={(e) => setNewTag(e.target.value)}
+                  />
+                </form>
+              )}
+              {item.source === 'ticktick' && item.tags.length > 0 && (
+                <span className="detail-tags-note">tags sync from ticktick</span>
+              )}
             </div>
           )}
 

@@ -56,6 +56,7 @@ export const api = {
   done: (ref: string) => post('done', { ref }) as Promise<DoneResult>,
   cancel: (ref: string) => post('cancel', { ref }) as Promise<ItemResult>,
   edit: (ref: string, input: { title?: string; notes?: string }) => post('edit', { ref, ...input }) as Promise<ItemResult>,
+  tag: (ref: string, action: 'add' | 'remove', tag: string) => post('tag', { ref, action, tag }) as Promise<ItemResult>,
   schedule: (ref: string, when: string, duration?: string) => post('schedule', duration ? { ref, when, duration } : { ref, when }) as Promise<ItemResult>,
   unschedule: (ref: string) => post('unschedule', { ref }) as Promise<ItemResult>,
   defer: (ref: string, date: string) => post('defer', { ref, date }) as Promise<ItemResult>,

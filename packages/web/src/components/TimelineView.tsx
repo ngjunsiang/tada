@@ -7,6 +7,7 @@ import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { reportInfo } from '../lib/toast.js'
 import { addDays, diffDays, hhmm, todayLocal } from '../lib/time.js'
+import { parseTagTokens } from '../lib/tags.js'
 
 /** Prototype caps — the timeline window won't extend past ±this many days. */
 export const PAST_MAX = 35
@@ -261,14 +262,15 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
   const [addTime, setAddTime] = useState('09:00')
   const drop = useDroppable(variant === 'future' ? { id: `day-${date}`, data: { date } } : { id: `past-${date}` })
   const add = useTadaMutation(
-    (input: { title: string; start: string }) => api.add({ title: input.title, start: input.start }),
+    (input: { title: string; tags: string[]; start: string }) =>
+      api.add({ title: input.title, tags: input.tags, start: input.start }),
     `added to ${dayLabel(date)}`,
   )
 
   const submitAdd = () => {
-    const t = addTitle.trim()
-    if (!t) return
-    add.mutate({ title: t, start: `${date}T${addTime || '09:00'}` })
+    const { title, tags } = parseTagTokens(addTitle)
+    if (!title) return
+    add.mutate({ title, tags, start: `${date}T${addTime || '09:00'}` })
     setAddTitle('')
     setAdding(false)
   }
@@ -345,7 +347,7 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
                 }}
                 aria-label="item title"
               />
-              <Button variant="primary" size="sm" type="submit" disabled={!addTitle.trim()}>
+              <Button variant="primary" size="sm" type="submit" disabled={!parseTagTokens(addTitle).title.trim()}>
                 add
               </Button>
               <Button size="sm" square aria-label="cancel add" onClick={() => setAdding(false)}>
@@ -411,7 +413,8 @@ export function TimelineView({
   const [nowPill, setNowPill] = useState<'top' | 'bottom' | null>(null)
 
   const floating = useFloating()
-  const add = useTadaMutation((title: string) => api.add({ title }))
+  // "#tag" tokens ride along on the title — the add form parses them out
+  const add = useTadaMutation((input: { title: string; tags: string[] }) => api.add({ title: input.title, tags: input.tags }))
   const [newTitle, setNewTitle] = useState('')
   const frameDrop = useDroppable({ id: 'frame-zone' })
 
@@ -587,9 +590,9 @@ export function TimelineView({
             className="add-form"
             onSubmit={(e) => {
               e.preventDefault()
-              const t = newTitle.trim()
-              if (!t) return
-              add.mutate(t)
+              const { title, tags } = parseTagTokens(newTitle)
+              if (!title) return
+              add.mutate({ title, tags })
               setNewTitle('')
             }}
           >
@@ -600,7 +603,7 @@ export function TimelineView({
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />
-            <Button variant="primary" type="submit" disabled={!newTitle.trim()}>
+            <Button variant="primary" type="submit" disabled={!parseTagTokens(newTitle).title.trim()}>
               add
             </Button>
           </form>

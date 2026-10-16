@@ -276,7 +276,9 @@ views below describe the shipped UI.
 - Ordering: focus items first, then newest-first — a new add lands right under
   the input and pushes the stack down.
 - The frame header carries the name, a count chip, and (while dragging) a
-  "drop to pull back afloat" hint. An add form sits at the top; a hint bar at
+  "drop to pull back afloat" hint. An add form sits at the top — it spans the
+  full frame width, and inline `#tag` tokens are lifted out of the typed title
+  into real tags (the per-day + form parses them too; §10.29). A hint bar at
   the foot explains the drag semantics.
 - Rows are single-line cards: done ✓, title (drag onto a day to schedule),
   notes glyph, ★ focus; tags render under the title. Clicking a row opens the
@@ -318,6 +320,11 @@ views below describe the shipped UI.
 - **Unschedule ↩** (scheduled tasks only): back to the floating frame, slot
   silently cleared, duration kept (§10.16).
 - **Defer until** (floating tasks only): hide until a date (appear-after).
+- **Tags row**: tag chips render under the title. On editable items — the
+  same freeze as title/notes (§10.26) — each chip carries a remove ×, and an
+  "add tag…" input sits at the end of the row; updates land through the
+  refetch wave and the chips update in place. Imported items show their tags
+  read-only with a "tags sync from ticktick" note (§10.29).
 - **Remove from frame** (bottom of the card, two-step confirm): this is the
   cancel affordance — it marks the item `cancelled`; nothing is deleted and
   the item stays in history & search (§6.3). Done and cancelled items are
@@ -468,6 +475,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 26 | Provenance & editability | `ItemSchema.source: 'ticktick'` (absent = created in tada). Imported items + occurrences of imported series are frozen: no title/notes edits (TickTick is master; the sync mirror would overwrite tada-side edits anyway) — the card shows a "from ticktick" chip instead of an edit button. Tada-created open items get an **edit** button → inline title/notes form (dispatcher `edit` op, empty notes clears). Done/cancelled items stay frozen outright (confirmed 2026-10-16; backfilled via `scripts/backfill-source.mjs`). Timeline rows mark imported items with a muted ⟳ ("synced from ticktick") on afloat + scheduled cards; virtual occurrence rows lean on their ↻ (all series are TickTick-derived today) and done rows stay unmarked — snapshot history carries no `source` and is ~all imported |
 | 27 | Series completion reconciliation | The sync pull matches an unmapped completion (TickTick mints a per-instance id) to a mapped series template by exact title, then to tada's own record of that day: already-done → map only (`deduped` count); open occurrence → completed with master's timestamp; virtual occurrence that day (±1d, exact day preferred) → materialized as done; nothing → standalone archive. Fixes the 2026-10-13 double-filed occurrences (built 2026-10-16) |
 | 28 | One-row topbar & now-pill direction | The topbar is a single row at every width — brand · ⟳ ticktick | search (flexes via `minmax(0,1fr)`, capped 480px) | review — the search never wraps to a second row, and the topbar ⊙ now button is gone (the now-pill supersedes it: it exists exactly while now is off-screen, and opening centers on it anyway). Pill fix (2026-10-16): on phone the show/hide decision measured the now-line against the scroller's rect, which moves *with* the page — scroll-invariant, so the pill froze on "▼ now" at the bottom; it now measures against the viewport top, and the future state pins fixed just below the pinned topbar (▲), past state at the bottom (▼). Guarded by stand-in tests — `nowPillFor` unit tests + source/CSS invariants — while browser e2e still owns real sticky geometry (confirmed 2026-10-16) |
+| 29 | Tag editing in the web | Tags were v0.1 core/CLI-only (the web only displayed them). Now: inline `#tag` tokens on **both add forms** (afloat + per-day +) are lifted out of the typed title into real tags — a `#` counts at a word boundary only, case is kept as typed, duplicates collapse, and a tags-only input keeps the add button disabled. The item card edits tags via the dispatcher `tag` op: remove × per chip + "add tag…" input, feedback via the refetch wave (no toast). The freeze extends to tags: the core `tag` op conflicts on `source: 'ticktick'` — imported items' tags are master-owned there (the sync re-stamps them on every run), same rule as title/notes (§10.26); the card shows imported tags read-only with a "tags sync from ticktick" note (confirmed 2026-10-17) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 

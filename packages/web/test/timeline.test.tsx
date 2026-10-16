@@ -184,7 +184,24 @@ describe('vertical timeline', () => {
     const input = screen.getByPlaceholderText('add a floating item…')
     fireEvent.change(input, { target: { value: 'new afloat thought' } })
     fireEvent.submit(input.closest('form')!)
-    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'new afloat thought' }))
+    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'new afloat thought', tags: [] }))
+  })
+
+  it('the add form lifts #tags out of the title', async () => {
+    render(withClient(<TimelineView goDay={null} />))
+    const input = screen.getByPlaceholderText('add a floating item…')
+    fireEvent.change(input, { target: { value: 'milk #buy #buy' } })
+    fireEvent.submit(input.closest('form')!)
+    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'milk', tags: ['buy'] }))
+  })
+
+  it('a tags-only input keeps the add button disabled', async () => {
+    render(withClient(<TimelineView goDay={null} />))
+    const input = screen.getByPlaceholderText('add a floating item…')
+    fireEvent.change(input, { target: { value: '#buy' } })
+    const submit = input.closest('form')!.querySelector('button[type="submit"]') as HTMLButtonElement
+    expect(submit.disabled).toBe(true)
+    expect(apiMock.add).not.toHaveBeenCalled()
   })
 
   it('each future day offers a + that schedules straight onto that date', async () => {
@@ -198,7 +215,23 @@ describe('vertical timeline', () => {
     fireEvent.change(screen.getByLabelText('time'), { target: { value: '14:30' } })
     fireEvent.submit(title.closest('form')!)
 
-    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', start: `${tomorrow}T14:30` }))
+    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', tags: [], start: `${tomorrow}T14:30` }))
+  })
+
+  it('the per-day add lifts #tags out of the title too', async () => {
+    const tomorrow = addDays(TODAY, 1)
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('yesterday thing')
+
+    fireEvent.click(screen.getByLabelText(`add to ${dayLabel(tomorrow)}`))
+    const title = screen.getByLabelText('item title')
+    fireEvent.change(title, { target: { value: 'dentist #checkup' } })
+    fireEvent.change(screen.getByLabelText('time'), { target: { value: '14:30' } })
+    fireEvent.submit(title.closest('form')!)
+
+    await waitFor(() =>
+      expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', tags: ['checkup'], start: `${tomorrow}T14:30` }),
+    )
   })
 })
 

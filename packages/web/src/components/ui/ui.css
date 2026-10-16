@@ -80,6 +80,14 @@
 /* tag: bare #text, the quietest chip */
 .ui-tag { font-size: var(--fs-sm); color: var(--accent); white-space: nowrap; }
 
+/* inline remove × inside a chip (tag housekeeping in the detail card) */
+.ui-chip-x {
+  border: none; background: transparent; padding: 1px 3px; margin-left: 1px;
+  color: inherit; font: inherit; font-size: var(--fs-sm); line-height: 1;
+  cursor: pointer; opacity: 0.55; border-radius: var(--r-sm);
+}
+.ui-chip-x:hover, .ui-chip-x:focus-visible { opacity: 1; }
+
 /* --- Card --- */
 .ui-card {
   display: flex; align-items: center; gap: 7px; flex-wrap: wrap;

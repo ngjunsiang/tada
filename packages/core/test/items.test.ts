@@ -175,6 +175,14 @@ test('tag filter (--tag) requires all given tags', async () => {
   assert.deepEqual(r.items.map((i) => i.title), ['Has both'])
 })
 
+test('tags on ticktick-imported items are frozen (sync re-stamps them)', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Imported', { tags: ['from ticktick'] })
+  await store.putItem({ ...t, source: 'ticktick' })
+  await expectThrows(() => run(store, { op: 'tag', args: { ref: t.uid, action: 'remove', tag: 'from ticktick' } }), 'TickTick')
+  await expectThrows(() => run(store, { op: 'tag', args: { ref: t.uid, action: 'add', tag: 'local' } }), 'TickTick')
+})
+
 test('link builds bidirectional refs among all listed items', async () => {
   const store = new InMemoryStore()
   const a = await addItem(store, 'A')

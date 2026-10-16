@@ -15,6 +15,7 @@ vi.mock('../src/lib/api.js', () => ({
     defer: vi.fn(),
     cancel: vi.fn(),
     edit: vi.fn(),
+    tag: vi.fn(),
     add: vi.fn(),
     show: vi.fn(),
     listDay: vi.fn(),
@@ -148,5 +149,27 @@ describe('unified item detail card', () => {
     await renderDetail(makeItem({ source: 'ticktick' }))
     expect(screen.getByText('from ticktick')).toBeDefined()
     expect(screen.queryByRole('button', { name: 'edit title and notes' })).toBeNull()
+  })
+
+  it('tada-created item: tags gain a remove × and an add-tag input', async () => {
+    await renderDetail(makeItem({ tags: ['buy', 'errand'] }))
+    fireEvent.click(screen.getByRole('button', { name: 'remove tag buy' }))
+    await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'remove', 'buy'))
+    fireEvent.change(screen.getByLabelText('add tag'), { target: { value: 'home' } })
+    fireEvent.submit(screen.getByLabelText('add tag').closest('form')!)
+    await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'add', 'home'))
+  })
+
+  it('ticktick-imported item: tags are read-only, with the sync note', async () => {
+    await renderDetail(makeItem({ source: 'ticktick', tags: ['from ticktick'] }))
+    expect(screen.getByText('tags sync from ticktick')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'remove tag from ticktick' })).toBeNull()
+    expect(screen.queryByLabelText('add tag')).toBeNull()
+  })
+
+  it('done item: tags stay read-only', async () => {
+    await renderDetail(makeItem({ completedAt: '2026-10-13T07:18', tags: ['buy'] }))
+    expect(screen.queryByRole('button', { name: 'remove tag buy' })).toBeNull()
+    expect(screen.queryByLabelText('add tag')).toBeNull()
   })
 })

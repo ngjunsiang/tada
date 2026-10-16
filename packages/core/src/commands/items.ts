@@ -187,8 +187,15 @@ export async function handleNotify(store: Store, cmd: Command & { op: 'notify' }
   return updated
 }
 
+/** Add/remove one tag — tada-created open items only. Imported items' tags
+ *  are master-owned in TickTick (the sync mirror re-stamps them from the
+ *  record on every run), so a tada-side change there would be silently
+ *  reverted — same rule as the edit op. */
 export async function handleTag(store: Store, cmd: Command & { op: 'tag' }, ctx: Ctx): Promise<Item> {
   const item = await resolveEditable(store, cmd.args.ref)
+  if (item.source === 'ticktick') {
+    throw conflict(`${item.uid} is imported from TickTick — manage its tags there and sync`)
+  }
   const tag = cmd.args.tag.trim()
   if (!tag) throw new CommandError('tag must not be empty')
   let tags: string[]
