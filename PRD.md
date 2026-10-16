@@ -232,7 +232,8 @@ views below describe the shipped UI.
   items + occurrences) → the window edge. Today renders on **both sides** of
   the frame: its done entries above, its remaining undone schedule below.
 - Opening position: the user's last scroll spot for the day (position memory,
-  §10.22), else the now-line centered. The topbar ⊙ now button re-centers.
+  §10.22), else the now-line centered. The now-pill (below) is the only
+  jump-to-now control.
 - Each day is a group with a left gutter (76px desktop / 58px phone): a sticky
   **day label** — date first, relative names bracketed on the near days
   ("Wed 14 (Today)", "Thu 15 (Tomorrow)", plain "Fri 16" beyond; month appears
@@ -258,9 +259,13 @@ views below describe the shipped UI.
   extend by a week / ten days, hard-capped at ±35 days. This bound is
   deliberate — no infinite scroll (§10.21).
 - **Now-pill:** once the now-line is ≥30% of the viewport past an edge, a
-  floating "▲ now" / "▼ now" pill appears (top edge when browsing the future,
-  bottom when in the past; on phone it pins fixed to the viewport bottom — the
-  phone page scrolls, the desktop scroller scrolls). Click re-centers.
+  floating "▲ now" / "▼ now" pill appears — **top edge pointing up when
+  browsing the future** (on phone, fixed just below the pinned topbar via
+  `--topbar-h`), bottom edge when in the past. The boundary it measures
+  against is the viewport on phone (the page scrolls — the scroller's rect
+  moves with it and could never see the line cross an edge) and the scroller
+  box on desktop. Click re-centers; it replaced the topbar ⊙ now button
+  (§10.28).
 - Phone (≤720px): the page itself scrolls (no nested scroller), tighter gutter,
   card text one step larger.
 
@@ -291,9 +296,10 @@ views below describe the shipped UI.
 
 ### 7.4 Search
 
-- Inline topbar field (kept truly centered by a 3-zone topbar grid); results
-  open in a dropdown **on typing** (not on focus), grouped items / series /
-  snapshots with counts, capped at 100 hits.
+- Inline topbar field on the single topbar row — it flexes with the window
+  (no second row at any width, §10.28); results open in a dropdown **on
+  typing** (not on focus), grouped items / series / snapshots with counts,
+  capped at 100 hits.
 - A hit opens the item card; "view day" jumps the timeline to the hit's day,
   widening the window if needed (toast if beyond the ±35-day cap).
 
@@ -461,6 +467,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 25 | Manual TickTick sync | Topbar **⟳ ticktick** button → `POST /sync/ticktick` (§9.3) spawns `scripts/sync-ticktick.mjs` — the same script as the scheduled run, never a reimplementation; toast reports counts + first warning (built 2026-10-14; replaces the by-hand `node scripts/…` invocation) |
 | 26 | Provenance & editability | `ItemSchema.source: 'ticktick'` (absent = created in tada). Imported items + occurrences of imported series are frozen: no title/notes edits (TickTick is master; the sync mirror would overwrite tada-side edits anyway) — the card shows a "from ticktick" chip instead of an edit button. Tada-created open items get an **edit** button → inline title/notes form (dispatcher `edit` op, empty notes clears). Done/cancelled items stay frozen outright (confirmed 2026-10-16; backfilled via `scripts/backfill-source.mjs`). Timeline rows mark imported items with a muted ⟳ ("synced from ticktick") on afloat + scheduled cards; virtual occurrence rows lean on their ↻ (all series are TickTick-derived today) and done rows stay unmarked — snapshot history carries no `source` and is ~all imported |
 | 27 | Series completion reconciliation | The sync pull matches an unmapped completion (TickTick mints a per-instance id) to a mapped series template by exact title, then to tada's own record of that day: already-done → map only (`deduped` count); open occurrence → completed with master's timestamp; virtual occurrence that day (±1d, exact day preferred) → materialized as done; nothing → standalone archive. Fixes the 2026-10-13 double-filed occurrences (built 2026-10-16) |
+| 28 | One-row topbar & now-pill direction | The topbar is a single row at every width — brand · ⟳ ticktick | search (flexes via `minmax(0,1fr)`, capped 480px) | review — the search never wraps to a second row, and the topbar ⊙ now button is gone (the now-pill supersedes it: it exists exactly while now is off-screen, and opening centers on it anyway). Pill fix (2026-10-16): on phone the show/hide decision measured the now-line against the scroller's rect, which moves *with* the page — scroll-invariant, so the pill froze on "▼ now" at the bottom; it now measures against the viewport top, and the future state pins fixed just below the pinned topbar (▲), past state at the bottom (▼). Guarded by stand-in tests — `nowPillFor` unit tests + source/CSS invariants — while browser e2e still owns real sticky geometry (confirmed 2026-10-16) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 

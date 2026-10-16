@@ -75,7 +75,6 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
     <div className="searchbar" ref={boxRef}>
       <Input
         ref={inputRef}
-        size="md"
         type="search"
         placeholder="search titles, notes, tags…"
         aria-label="search"

@@ -231,6 +231,19 @@ function writeSavedPos(today: string, y: number) {
 /** phone: the page scrolls (the .tl-scroll box is overflow-visible); desktop: the scroller does */
 const isPhoneScroll = () => window.matchMedia('(max-width: 720px)').matches
 
+/**
+ * Where the "back to now" pill belongs, from geometry: the now-line above the
+ * window → 'top' (browsing the future), below → 'bottom' (in the past), inside
+ * → hidden. A proportional margin keeps it from nagging the moment the line
+ * slips off the edge.
+ */
+export function nowPillFor(lineTop: number, winTop: number, winHeight: number): 'top' | 'bottom' | null {
+  const margin = winHeight * 0.3
+  if (lineTop < winTop - margin) return 'top'
+  if (lineTop > winTop + winHeight + margin) return 'bottom'
+  return null
+}
+
 /* --- day groups --- */
 
 interface DayRow {
@@ -381,11 +394,8 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
 /* --- the view --- */
 
 export function TimelineView({
-  centerSignal,
   goDay,
 }: {
-  /** increment to scroll the afloat frame back to center */
-  centerSignal: number
   /** request to scroll to a specific day (search "view day") */
   goDay: { date: string; nonce: number } | null
 }) {
@@ -427,7 +437,9 @@ export function TimelineView({
   const currentY = () => (isPhoneScroll() ? window.scrollY : (scrollerRef.current?.scrollTop ?? 0))
 
   /** pill state follows the now-line: above the viewport → 'top' (browsing future), below → 'bottom'.
-   *  a proportional margin keeps it from nagging the moment the line slips off the edge */
+   *  on phone the page scrolls, so the window is the viewport itself — the
+   *  scroller's rect moves WITH the page, and comparing against it can never see
+   *  the line cross an edge (the pill once froze on 'bottom' for exactly that) */
   const updateNowPill = () => {
     const sc = scrollerRef.current
     const nowEl = nowRef.current
@@ -435,13 +447,9 @@ export function TimelineView({
       setNowPill(null)
       return
     }
-    const sTop = sc.getBoundingClientRect().top
-    const nTop = nowEl.getBoundingClientRect().top
-    const basis = isPhoneScroll() ? window.innerHeight : sc.clientHeight
-    const margin = basis * 0.3
-    if (nTop < sTop - margin) setNowPill('top')
-    else if (nTop > sTop + basis + margin) setNowPill('bottom')
-    else setNowPill(null)
+    const winTop = isPhoneScroll() ? 0 : sc.getBoundingClientRect().top
+    const winHeight = isPhoneScroll() ? window.innerHeight : sc.clientHeight
+    setNowPill(nowPillFor(nowEl.getBoundingClientRect().top, winTop, winHeight))
   }
 
   // opening position: the user's last spot today, else the now-line centered — done
@@ -507,10 +515,6 @@ export function TimelineView({
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [])
-
-  useEffect(() => {
-    if (centerSignal > 0) centerNow()
-  }, [centerSignal])
 
   // layout shifts from window changes move the now-line without a scroll event
   useEffect(() => {

@@ -36,31 +36,24 @@ h4 {
 }
 
 /* --- top bar --- */
-/* three zones so the search field stays truly centered: left | search | right */
+/* one row at every width: brand + buttons | search | tabs. the auto tracks keep
+   their intrinsic width; the search track is the only shrinker */
 .topbar {
-  display: grid; grid-template-columns: 1fr minmax(220px, 480px) 1fr; align-items: center;
-  gap: var(--sp-6);
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: var(--sp-5);
   /* viewport-fit=cover: keep clear of the notch/home-indicator on installed PWAs */
   padding: calc(8px + env(safe-area-inset-top)) calc(14px + env(safe-area-inset-right)) 8px
     calc(14px + env(safe-area-inset-left));
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
-/* no min-width: 0 here — the left group must keep its intrinsic width (~434px
-   with all four controls) or its buttons slide under the search column; the
-   search track shrinks toward its 220px floor instead */
-.topbar-left { display: flex; align-items: center; gap: var(--sp-6); }
-.topbar .searchbar { margin: 0; max-width: none; min-width: 0; }
+/* no min-width: 0 here — the left group must keep its intrinsic width or its
+   buttons slide under the search column (the 2026-10-16 overlap regression) */
+.topbar-left { display: flex; align-items: center; gap: var(--sp-5); }
+.topbar .searchbar { margin: 0; max-width: 480px; min-width: 0; width: 100%; justify-self: center; }
+.topbar .searchbar .ui-field { width: 100%; }
 .topbar .tabs { justify-self: end; }
 .brand { font-weight: 700; font-size: var(--fs-title); color: var(--accent); letter-spacing: 0.5px; }
-
-/* narrow desktop between phone and one-line-fit (left 434 + search 220 + tabs
-   70 + padding/gaps ≈ 800px): wrap the search to its own row — the phone bar's
-   two-line shape, minus the sticky/page-scroll bits */
-@media (min-width: 721px) and (max-width: 810px) {
-  .topbar { grid-template-columns: 1fr auto; }
-  .topbar .searchbar { grid-column: 1 / -1; grid-row: 2; }
-}
 
 /* --- inline topbar search --- */
 .searchbar { position: relative; min-width: 170px; }
@@ -309,9 +302,9 @@ h4 {
 
   html, body, #root { height: auto; min-height: 100dvh; }
   /* the page is the scroller on phone — keep the bar pinned; content (incl.
-     sticky day heads) slides beneath its solid background */
-  .topbar { position: sticky; top: 0; z-index: 10; grid-template-columns: 1fr auto; gap: var(--sp-3) var(--sp-5); }
-  .topbar .searchbar { grid-column: 1 / -1; grid-row: 2; }
+     sticky day heads) slides beneath its solid background. the search stays on
+     the single row and flexes (same shape as desktop, no second row) */
+  .topbar { position: sticky; top: 0; z-index: 10; gap: var(--sp-4); }
   /* day heads stick just below the pinned bar; jump-to-day must land clear of it too.
      --topbar-h is kept current by a ResizeObserver in App (height varies: wrap + notch) */
   .tl-dayhead { top: calc(var(--topbar-h, 0px) + var(--sp-2)); }
@@ -323,11 +316,16 @@ h4 {
      silently eats the day heads' position:sticky: they'd stick inside a box
      that never scrolls instead of the page */
   .tl-scroll { overflow: visible; }
-  /* phone scrolls the page, so the pill must pin to the viewport, not the timeline;
-     both states sit bottom-center — the ▲/▼ arrow carries the direction */
-  .tl-nowpill, .tl-nowpill.top, .tl-nowpill.bottom {
+  /* phone scrolls the page, so the pill pins to the viewport, not the timeline:
+     in the past → bottom (clear of the home indicator); browsing the future →
+     just below the pinned bar, pointing up at it */
+  .tl-nowpill, .tl-nowpill.bottom {
     position: fixed; top: auto;
     bottom: calc(var(--sp-8) + env(safe-area-inset-bottom));
+  }
+  .tl-nowpill.top {
+    position: fixed; bottom: auto;
+    top: calc(var(--topbar-h, 0px) + var(--sp-2));
   }
   .tl-col { max-width: none; padding: var(--sp-3) var(--sp-5) 40vh; }
   .tl-daylabel { font-size: var(--fs-sm); }

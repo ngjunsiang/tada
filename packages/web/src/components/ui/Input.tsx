@@ -1,7 +1,7 @@
 import { forwardRef } from 'react'
 
 export interface InputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'size'> {
-  /** sm = inline forms (26px) · md = standalone / search (28px); shadows the native size attribute */
+  /** sm = inline forms & the topbar search (26px) · md = standalone fields (28px); shadows the native size attribute */
   size?: 'sm' | 'md'
 }
 

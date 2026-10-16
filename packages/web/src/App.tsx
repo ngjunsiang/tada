@@ -33,7 +33,6 @@ function Shell() {
   const [stack, setStack] = useState<Panel[]>([])
   const [toast, setToast] = useState<string | null>(null)
   const [dragging, setDragging] = useState<{ title: string } | null>(null)
-  const [centerSignal, setCenterSignal] = useState(0)
   const [goDay, setGoDay] = useState<{ date: string; nonce: number } | null>(null)
   const topbarRef = useRef<HTMLElement>(null)
 
@@ -130,9 +129,6 @@ function Shell() {
       <header className="topbar" ref={topbarRef}>
         <div className="topbar-left">
           <span className="brand">tada</span>
-          <Button size="sm" onClick={() => setCenterSignal((n) => n + 1)} title="scroll back to now">
-            ⊙ now
-          </Button>
           <PushButton onToast={showToast} />
           <SyncButton onToast={showToast} />
         </div>
@@ -146,7 +142,7 @@ function Shell() {
 
       <div className="tl-layout">
         <div className="tl-main">
-          <TimelineView centerSignal={centerSignal} goDay={goDay} />
+          <TimelineView goDay={goDay} />
         </div>
         {stack.length > 0 && wide && (
           <aside className="tl-side" aria-label="detail panel">

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
 import App from '../src/App.js'
-import { TimelineView, dayLabel } from '../src/components/TimelineView.js'
+import { TimelineView, dayLabel, nowPillFor } from '../src/components/TimelineView.js'
 import { api } from '../src/lib/api.js'
 import { addDays, todayLocal } from '../src/lib/time.js'
 
@@ -91,7 +91,7 @@ describe('dayLabel', () => {
 describe('opening position', () => {
   it("restores today's saved scroll position instead of centering now", async () => {
     localStorage.setItem('tada.tl.pos', JSON.stringify({ d: TODAY, y: 400 }))
-    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
     const sc = container.querySelector('.tl-scroll')!
     await waitFor(() => expect(sc.scrollTop).toBe(400))
@@ -99,7 +99,7 @@ describe('opening position', () => {
 
   it('stale saved positions (a previous day) are ignored — opens centered on now', async () => {
     localStorage.setItem('tada.tl.pos', JSON.stringify({ d: '2020-01-01', y: 400 }))
-    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
     // let the 450ms re-anchor window pass; the scrollIntoView stub is a no-op,
     // so a now-centered open means scrollTop never moves
@@ -109,7 +109,7 @@ describe('opening position', () => {
 
   it('corrupt or malformed saved positions are ignored', async () => {
     localStorage.setItem('tada.tl.pos', 'not json')
-    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
     await new Promise((r) => setTimeout(r, 550))
     expect(container.querySelector('.tl-scroll')!.scrollTop).toBe(0)
@@ -118,7 +118,7 @@ describe('opening position', () => {
 
 describe('vertical timeline', () => {
   it('orders the rail: done days above, afloat frame at center, future days below', async () => {
-    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
 
     const labels = [...container.querySelectorAll('.tl-dayname')].map((e) => e.textContent)
@@ -140,7 +140,7 @@ describe('vertical timeline', () => {
 
   it('floating quick actions: done and focus fire from the card', async () => {
     apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [makeItem()] })
-    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
 
     fireEvent.click(screen.getByLabelText('mark done'))
@@ -156,7 +156,7 @@ describe('vertical timeline', () => {
       date: TODAY,
       items: [makeItem({ title: 'Imported thing', source: 'ticktick' }), makeItem({ title: 'Native thing' })],
     })
-    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Imported thing')
 
     expect(screen.getByLabelText('synced from ticktick')).toBeDefined()
@@ -168,7 +168,7 @@ describe('vertical timeline', () => {
 
   it("today's remaining schedule sits below the frame; unschedule pulls it back afloat", async () => {
     mockDays([makeItem({ start: `${TODAY}T09:00` })])
-    const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
 
     const frame = container.querySelector('.tl-frame')!
@@ -180,7 +180,7 @@ describe('vertical timeline', () => {
   })
 
   it('the add form captures a floating task', async () => {
-    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    render(withClient(<TimelineView goDay={null} />))
     const input = screen.getByPlaceholderText('add a floating task…')
     fireEvent.change(input, { target: { value: 'new afloat thought' } })
     fireEvent.submit(input.closest('form')!)
@@ -189,7 +189,7 @@ describe('vertical timeline', () => {
 
   it('each future day offers a + that schedules straight onto that date', async () => {
     const tomorrow = addDays(TODAY, 1)
-    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
 
     fireEvent.click(screen.getByLabelText(`add to ${dayLabel(tomorrow)}`))
@@ -223,5 +223,39 @@ describe('app shell', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'close review' }))
     await waitFor(() => expect(screen.queryByText(/on this day/)).toBeNull())
+  })
+})
+
+/* --- now pill (regression: on phone it froze on "▼ now" while browsing the
+   future, because the pill decision compared the now-line against the
+   scroller's rect — which moves WITH the page when the page is the scroller,
+   making the test scroll-invariant; the boundary must be the viewport) --- */
+
+describe('now pill geometry (nowPillFor)', () => {
+  const H = 800
+  const M = H * 0.3 // the 30% hysteresis margin
+
+  it('now-line above the window (browsing the future) → pill at the top, pointing up', () => {
+    expect(nowPillFor(-2000, 0, H)).toBe('top')
+  })
+
+  it('now-line below the window (browsing the past) → pill at the bottom, pointing down', () => {
+    expect(nowPillFor(3000, 0, H)).toBe('bottom')
+  })
+
+  it('now-line inside the window → no pill', () => {
+    expect(nowPillFor(H / 2, 0, H)).toBeNull()
+  })
+
+  it('holds the 30% margin before showing — no nag the moment the line slips off', () => {
+    expect(nowPillFor(-M + 1, 0, H)).toBeNull()
+    expect(nowPillFor(-M - 1, 0, H)).toBe('top')
+    expect(nowPillFor(H + M - 1, 0, H)).toBeNull()
+    expect(nowPillFor(H + M + 1, 0, H)).toBe('bottom')
+  })
+
+  it('works against a lowered window top (desktop scroller below the topbar)', () => {
+    expect(nowPillFor(40, 60, H)).toBeNull() // just under the window's top edge, inside margin
+    expect(nowPillFor(-200, 60, H)).toBe('top') // past the margin (60 - 240 = -180)
   })
 })
