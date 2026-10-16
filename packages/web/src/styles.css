@@ -27,6 +27,7 @@ body {
 .clickable { cursor: pointer; }
 .clickable:hover { text-decoration: underline; text-decoration-color: var(--line); }
 .notes-ico { color: var(--accent); font-size: var(--fs-base); flex: none; line-height: 1; }
+.tt-mark { color: var(--muted); font-size: var(--fs-sm); flex: none; line-height: 1; }
 .rr { color: var(--accent); margin-right: 3px; }
 h3 { margin: var(--sp-7) 18px var(--sp-3); font-size: var(--fs-lg); }
 h4 {

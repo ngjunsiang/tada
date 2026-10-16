@@ -48,6 +48,15 @@ export function dayLabel(date: string): string {
 
 /* --- cards --- */
 
+/** provenance mark: this row's content is master-owned in TickTick (PRD §10.26) */
+function TtMark() {
+  return (
+    <span className="tt-mark" title="synced from ticktick" aria-label="synced from ticktick">
+      ⟳
+    </span>
+  )
+}
+
 function FloatingCard({ item }: { item: Item }) {
   const done = useDoneMutation()
   const focus = useTadaMutation((ref: string) => api.focus(ref))
@@ -70,6 +79,7 @@ function FloatingCard({ item }: { item: Item }) {
         >
           {item.title}
         </span>
+        {item.source === 'ticktick' && <TtMark />}
         {item.notes && (
           <span className="notes-ico" title="has notes" aria-label="has notes">
             ≡
@@ -143,6 +153,7 @@ function ScheduledCard({ item }: { item: Item }) {
       >
         {item.title}
       </span>
+      {item.source === 'ticktick' && <TtMark />}
       {item.notes && (
         <span className="notes-ico" title="has notes" aria-label="has notes">
           ≡

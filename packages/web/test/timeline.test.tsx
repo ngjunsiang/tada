@@ -150,6 +150,22 @@ describe('vertical timeline', () => {
     await waitFor(() => expect(apiMock.focus).toHaveBeenCalledWith('abcd1234-test-item-uid'))
   })
 
+  it('ticktick-imported rows carry the ⟳ provenance mark; tada-created rows do not', async () => {
+    apiMock.listFloating.mockResolvedValue({
+      type: 'floating',
+      date: TODAY,
+      items: [makeItem({ title: 'Imported thing', source: 'ticktick' }), makeItem({ title: 'Native thing' })],
+    })
+    render(withClient(<TimelineView centerSignal={0} goDay={null} />))
+    await screen.findByText('Imported thing')
+
+    expect(screen.getByLabelText('synced from ticktick')).toBeDefined()
+    const importedCard = screen.getByText('Imported thing').closest('.tl-card')!
+    const nativeCard = screen.getByText('Native thing').closest('.tl-card')!
+    expect(importedCard.querySelector('.tt-mark')).not.toBeNull()
+    expect(nativeCard.querySelector('.tt-mark')).toBeNull()
+  })
+
   it("today's remaining schedule sits below the frame; unschedule pulls it back afloat", async () => {
     mockDays([makeItem({ start: `${TODAY}T09:00` })])
     const { container } = render(withClient(<TimelineView centerSignal={0} goDay={null} />))

@@ -57,6 +57,7 @@ export async function occurrencesOnDay(store: Store, day: LocalDate): Promise<Oc
         title: template.title,
         kind: template.kind,
         duration: template.duration,
+        ...(template.source ? { source: template.source } : {}),
       })
     }
   }

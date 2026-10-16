@@ -92,6 +92,8 @@ export interface Occurrence {
   title: string
   kind: Item['kind']
   duration?: string
+  /** Inherited from the template (PRD §10.26). */
+  source?: Item['source']
 }
 
 export type ListDayResult = {

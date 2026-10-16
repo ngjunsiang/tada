@@ -72,6 +72,16 @@ test('materialized occurrences inherit the template provenance', async () => {
   assert.equal(r2.item.source, undefined)
 })
 
+test('virtual occurrences carry the template provenance', async () => {
+  const store = new InMemoryStore()
+  const series = await weekly(store)
+  await store.putTemplate({ ...series, source: 'ticktick' })
+  const day = await run(store, { op: 'list', args: { day: '2026-10-05' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.occurrences.length, 1)
+  assert.equal(day.day.occurrences[0].source, 'ticktick')
+})
+
 test('wrong occurrence start is rejected; bare template ref to done is rejected', async () => {
   const store = new InMemoryStore()
   const series = await weekly(store)
