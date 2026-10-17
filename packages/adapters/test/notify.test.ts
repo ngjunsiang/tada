@@ -11,6 +11,7 @@ import {
   subscribe,
   sweepReminders,
   unsubscribe,
+  type PushPayload,
   type PushSubscriptionLike,
 } from '../src/notify.js'
 
@@ -121,6 +122,124 @@ test('subscribe validates and unsubscribes idempotently', async () => {
   assert.equal((await listSubscriptions(root)).length, 1)
   assert.equal(await unsubscribe(root, 'https://push.example/abc'), true)
   assert.equal(await unsubscribe(root, 'https://push.example/abc'), false)
+})
+
+test('sweepRetract: an item done after firing pulls its notification back exactly once', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  const item = fakeItem({ title: 'Due', start: '2026-10-14T09:50', notify: true })
+  await store.putItem(item)
+  await subscribe(root, fakeSub())
+
+  const sent: PushPayload[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
+    sent.push(payload)
+  }
+
+  const r1 = await sweepReminders(store, { root, now: NOW, send: record })
+  assert.equal(r1.fired, 1)
+
+  await store.putItem({ ...item, completedAt: '2026-10-14T10:05' })
+  const r2 = await sweepReminders(store, { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r2.fired, 0)
+  assert.equal(r2.retracted, 1)
+  assert.deepEqual(sent[1], { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] })
+
+  // the retractedAt mark makes it at-most-once, like firing
+  const r3 = await sweepReminders(store, { root, now: '2026-10-14T10:40', send: record })
+  assert.equal(r3.retracted, 0)
+  assert.deepEqual(sent.slice(2), [])
+})
+
+test('sweepRetract: deletions and series slots resolve to tags, open items stay quiet', async () => {
+  const root = await tmpRoot()
+  await subscribe(root, fakeSub())
+  const sent: PushPayload[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
+    sent.push(payload)
+  }
+
+  // the item file vanished (the TickTick sync removes deleted open tasks)
+  const store1 = new InMemoryStore()
+  const item = fakeItem({ title: 'Temp', start: '2026-10-14T09:50', notify: true })
+  await store1.putItem(item)
+  await sweepReminders(store1, { root, now: NOW, send: record })
+  const r2 = await sweepReminders(new InMemoryStore(), { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r2.retracted, 1)
+  assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] })
+
+  // the series template was deleted after its virtual occurrence fired
+  const store3 = new InMemoryStore()
+  const template = fakeItem({
+    title: 'Series',
+    start: '2026-10-07T09:00',
+    recurrenceRule: 'FREQ=DAILY',
+    notify: true,
+  })
+  await store3.putTemplate(template)
+  await sweepReminders(store3, { root, now: '2026-10-14T09:10', send: record })
+  const r4 = await sweepReminders(new InMemoryStore(), { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r4.retracted, 1)
+  assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`series|${template.uid}|2026-10-14T09:00`] })
+
+  // occurrence materialized + done while the template lives — resolved via the occurrence
+  const store5 = new InMemoryStore()
+  const templateB = fakeItem({
+    title: 'Chores',
+    start: '2026-10-07T09:00',
+    recurrenceRule: 'FREQ=DAILY',
+    notify: true,
+  })
+  await store5.putTemplate(templateB)
+  await sweepReminders(store5, { root, now: '2026-10-14T09:10', send: record })
+  await store5.putItem(
+    fakeItem({
+      title: 'Chores',
+      start: '2026-10-14T09:00',
+      notify: true,
+      recurrenceOf: templateB.uid,
+      completedAt: '2026-10-14T09:30',
+    }),
+  )
+  const r6 = await sweepReminders(store5, { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r6.retracted, 1)
+  assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`series|${templateB.uid}|2026-10-14T09:00`] })
+
+  // same store, one pass later: everything settled — nothing re-sends
+  const r7 = await sweepReminders(store5, { root, now: '2026-10-14T10:40', send: record })
+  assert.equal(r7.fired, 0)
+  assert.equal(r7.retracted, 0)
+})
+
+test('sweepRetract: legacy plain-string state marks normalize — no re-fire, retract still resolves', async () => {
+  const root = await tmpRoot()
+  const store = new InMemoryStore()
+  const item = fakeItem({
+    title: 'Done',
+    start: '2026-10-14T09:50',
+    notify: true,
+    completedAt: '2026-10-14T09:55',
+  })
+  await store.putItem(item)
+  const key = `${item.uid}|2026-10-14T09:50`
+  await fs.mkdir(path.join(root, 'notify'), { recursive: true })
+  await fs.writeFile(
+    path.join(root, 'notify', 'state.json'),
+    `${JSON.stringify({ [key]: '2026-10-14T09:50' }, null, 2)}\n`,
+  )
+  await subscribe(root, fakeSub())
+
+  const sent: PushPayload[] = []
+  const r = await sweepReminders(store, {
+    root,
+    now: '2026-10-14T10:10',
+    send: async (_sub, payload) => {
+      sent.push(payload)
+    },
+  })
+  assert.equal(r.fired, 0) // the legacy mark still suppresses re-firing
+  assert.equal(r.retracted, 1) // and the done item still retracts
+  assert.deepEqual(sent, [{ type: 'retract', tags: [key] }])
 })
 
 test('ensureVapid generates once and is stable', async () => {

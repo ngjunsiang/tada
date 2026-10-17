@@ -1,4 +1,4 @@
-/* tada service worker — app-shell caching only.
+/* tada service worker — app-shell caching + reminder push.
  *
  * /cmd, /health, /reload always hit the network untouched: the server is the
  * single writer, so cached command results would be lies. Static assets are
@@ -113,7 +113,8 @@ async function cacheFirst(req) {
   }
 }
 
-/* --- reminders (PRD §6.1): the server pushes when a notified item starts --- */
+/* --- reminders (PRD §6.1): the server pushes when a notified item starts,
+ *     and pushes a silent retract when that item finishes afterwards --- */
 
 self.addEventListener('push', (event) => {
   let data = {}
@@ -121,6 +122,15 @@ self.addEventListener('push', (event) => {
     data = event.data?.json() ?? {}
   } catch {
     data = { body: event.data?.text() }
+  }
+  if (data.type === 'retract') {
+    const gone = new Set(Array.isArray(data.tags) ? data.tags : [])
+    event.waitUntil(
+      self.registration.getNotifications().then((list) => {
+        for (const n of list) if (gone.has(n.tag)) n.close()
+      }),
+    )
+    return
   }
   event.waitUntil(
     self.registration.showNotification(data.title ?? 'tada', {

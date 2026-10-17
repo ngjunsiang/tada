@@ -304,16 +304,20 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
     server.listen(port, '127.0.0.1', resolve)
   })
 
-  // Reminder sweep: fire Web Pushes for starts reached since the last pass.
-  // The timer is unref'd and overlap-guarded; sweep errors are logged, never fatal.
+  // Reminder sweep: fire Web Pushes for starts reached since the last pass,
+  // retract delivered ones whose item finished since. The timer is unref'd and
+  // overlap-guarded; sweep errors are logged, never fatal.
   let sweeping = false
   const sweepTimer = setInterval(() => {
     if (sweeping) return
     sweeping = true
     sweepReminders(store, { root: fileStore.root, now: nowNaive(defaultZone()) })
       .then((r) => {
-        if (r.fired || r.droppedSubscriptions || r.errors.length) {
-          console.error(`notify: fired=${r.fired} dropped=${r.droppedSubscriptions}`, r.errors)
+        if (r.fired || r.retracted || r.droppedSubscriptions || r.errors.length) {
+          console.error(
+            `notify: fired=${r.fired} retracted=${r.retracted} dropped=${r.droppedSubscriptions}`,
+            r.errors,
+          )
         }
       })
       .catch((e) => console.error('notify sweep failed:', (e as Error).message))

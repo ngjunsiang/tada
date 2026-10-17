@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import * as path from 'node:path'
 import webpush from 'web-push'
-import { expandOccurrences, type Naive, type Store } from '@tada/core'
+import { expandOccurrences, type Item, type Naive, type Store } from '@tada/core'
 
 /**
  * Scheduled-item notifications (PRD §6.1): a sweep in `tada serve` fires a Web
@@ -28,6 +28,7 @@ export interface PushSubscriptionLike {
 }
 
 export interface ReminderPayload {
+  type: 'reminder'
   title: string
   body: string
   tag: string
@@ -35,7 +36,22 @@ export interface ReminderPayload {
   start: Naive
 }
 
-export type PushSender = (sub: PushSubscriptionLike, payload: ReminderPayload) => Promise<void>
+/** Silent pull-back for delivered reminders whose item finished after firing. */
+export interface RetractPayload {
+  type: 'retract'
+  tags: string[]
+}
+
+export type PushPayload = ReminderPayload | RetractPayload
+
+export type PushSender = (sub: PushSubscriptionLike, payload: PushPayload) => Promise<void>
+
+/** One fired slot in state.json. Rows written before 2026-10-17 were plain
+ *  sentAt strings — `readState` normalizes them on load. */
+interface FireMark {
+  sentAt: string
+  retractedAt?: string
+}
 
 /** Treat naive wall-clock as UTC for arithmetic (same convention as recurrence). */
 const shiftNaive = (naive: Naive, ms: number): Naive =>
@@ -53,6 +69,13 @@ async function atomicWrite(file: string, data: string): Promise<void> {
   const tmp = `${file}.tmp-${process.pid}`
   await fs.writeFile(tmp, data, 'utf8')
   await fs.rename(tmp, file)
+}
+
+async function readState(file: string): Promise<Record<string, FireMark>> {
+  const raw = await readJson<Record<string, string | FireMark>>(file, {})
+  const out: Record<string, FireMark> = {}
+  for (const [k, v] of Object.entries(raw)) out[k] = typeof v === 'string' ? { sentAt: v } : v
+  return out
 }
 
 /** Load (generating on first use) the VAPID keypair for this store. */
@@ -112,6 +135,7 @@ export async function dueReminders(
     out.push({
       key: `${item.uid}|${item.start}`,
       payload: {
+        type: 'reminder',
         title: 'tada',
         body: `${item.title} — ${item.start.slice(11)}`,
         tag: `${item.uid}|${item.start}`,
@@ -134,6 +158,7 @@ export async function dueReminders(
       out.push({
         key: `series|${template.uid}|${start}`,
         payload: {
+          type: 'reminder',
           title: 'tada',
           body: `${template.title} — ${start.slice(11)}`,
           tag: `series|${template.uid}|${start}`,
@@ -148,26 +173,29 @@ export async function dueReminders(
 
 export interface SweepResult {
   fired: number
+  retracted: number
   droppedSubscriptions: number
   errors: string[]
 }
 
 /**
- * One reminder pass. `send` is injectable for tests; production uses web-push
- * over every stored subscription, dropping ones the push service reports gone.
+ * One reminder pass: fire due slots, then retract delivered ones whose item
+ * has since finished. `send` is injectable for tests; production uses
+ * web-push over every stored subscription, dropping ones the push service
+ * reports gone.
  */
 export async function sweepReminders(
   store: Store,
   opts: { root: string; now: Naive; send?: PushSender },
 ): Promise<SweepResult> {
-  const result: SweepResult = { fired: 0, droppedSubscriptions: 0, errors: [] }
+  const result: SweepResult = { fired: 0, retracted: 0, droppedSubscriptions: 0, errors: [] }
   const stateFile = path.join(opts.root, 'notify', 'state.json')
-  const state = await readJson<Record<string, string>>(stateFile, {})
+  const state = await readState(stateFile)
 
   // Prune sent-marks older than the retention window so the file stays small.
   const staleMark = shiftNaive(opts.now, -STATE_PRUNE_MS)
-  const next: Record<string, string> = {}
-  for (const [k, at] of Object.entries(state)) if (at > staleMark) next[k] = at
+  const next: Record<string, FireMark> = {}
+  for (const [k, v] of Object.entries(state)) if (v.sentAt > staleMark) next[k] = v
   let dirty = Object.keys(next).length !== Object.keys(state).length
 
   const subs = await listSubscriptions(opts.root)
@@ -189,7 +217,56 @@ export async function sweepReminders(
         }
       }
     }
-    next[key] = opts.now
+    next[key] = { sentAt: opts.now }
+    dirty = true
+  }
+
+  // Retract pass (PRD §6.5): a fired slot whose item finished after the fact —
+  // done, cancelled, or deleted (the TickTick sync removes vanished open
+  // tasks' files outright) — gets one silent retract push; the service worker
+  // closes the matching tray entries by tag. Series slots resolve against
+  // their materialized occurrence (a deleted template retracts outright,
+  // a still-virtual occurrence has nothing on screen to pull back). Marked
+  // unconditionally after the attempt — same at-most-once posture as firing.
+  const items = await store.listItems()
+  const byUid = new Map(items.map((i) => [i.uid, i]))
+  const occBySlot = new Map<string, Item>()
+  for (const i of items) if (i.recurrenceOf && i.start) occBySlot.set(`${i.recurrenceOf}|${i.start}`, i)
+  const templateUids = new Set((await store.listTemplates()).map((t) => t.uid))
+
+  const finished = (key: string): boolean => {
+    if (key.startsWith('series|')) {
+      const [, templateUid, start] = key.split('|')
+      if (!templateUids.has(templateUid)) return true
+      const occ = occBySlot.get(`${templateUid}|${start}`)
+      return Boolean(occ && (occ.completedAt || occ.status === 'cancelled'))
+    }
+    const item = byUid.get(key.slice(0, key.indexOf('|')))
+    return !item || Boolean(item.completedAt) || item.status === 'cancelled'
+  }
+
+  const retractedKeys = Object.entries(next)
+    .filter(([key, v]) => !v.retractedAt && finished(key))
+    .map(([key]) => key)
+
+  if (retractedKeys.length) {
+    const payload: RetractPayload = { type: 'retract', tags: retractedKeys }
+    for (const sub of subs) {
+      try {
+        await send(sub, payload)
+        result.retracted += retractedKeys.length
+      } catch (e) {
+        const status = (e as { statusCode?: number }).statusCode
+        if (status === 404 || status === 410) {
+          await unsubscribe(opts.root, sub.endpoint)
+          subs.splice(subs.indexOf(sub), 1)
+          result.droppedSubscriptions++
+        } else {
+          result.errors.push(`retract ${sub.endpoint.slice(0, 48)}: ${(e as Error).message}`)
+        }
+      }
+    }
+    for (const key of retractedKeys) next[key] = { ...next[key], retractedAt: opts.now }
     dirty = true
   }
 
@@ -198,5 +275,7 @@ export async function sweepReminders(
 }
 
 const defaultSender: PushSender = async (sub, payload) => {
-  await webpush.sendNotification(sub as never, JSON.stringify(payload))
+  // a retract that arrives a day late closes nothing worth a device wake-up
+  const options = payload.type === 'retract' ? { TTL: 24 * 3600 } : undefined
+  await webpush.sendNotification(sub as never, JSON.stringify(payload), options)
 }

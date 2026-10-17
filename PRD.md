@@ -215,6 +215,16 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
   per slot. Series fire per **virtual occurrence** — occurrences materialize
   only on interaction, so waiting for items would silently never fire; a
   materialized start suppresses its virtual twin (done occurrences stay quiet).
+- **Auto-retract** (2026-10-17): a fired slot whose item finished afterwards —
+  done, cancelled, or deleted (the TickTick sync removes vanished open tasks'
+  files) — is pulled back by one silent `{type:'retract'}` push; the service
+  worker closes the matching tray entries by tag, so a completed item's
+  reminder never outlives it. Same state.json (`retractedAt` marks; legacy
+  plain-string marks normalize on read), same at-most-once posture; retract
+  pushes carry a 24h TTL — a device unreachable longer than that just keeps
+  the entry. Deliberate scope: done/cancelled/deleted only; a rescheduled
+  item's old slot is left alone. In-app control of the behavior arrives with
+  app settings.
 - Server device state (`vapid.json`, `subscriptions.json`, `state.json` under
   `<root>/notify/`) is deliberately **not** item data: it never enters the
   dispatcher or snapshots, and dead subscriptions (404/410) are auto-dropped.
@@ -476,6 +486,8 @@ uncovered) — track that separately in the sysadmin repo.
 | 27 | Series completion reconciliation | The sync pull matches an unmapped completion (TickTick mints a per-instance id) to a mapped series template by exact title, then to tada's own record of that day: already-done → map only (`deduped` count); open occurrence → completed with master's timestamp; virtual occurrence that day (±1d, exact day preferred) → materialized as done; nothing → standalone archive. Fixes the 2026-10-13 double-filed occurrences (built 2026-10-16) |
 | 28 | One-row topbar & now-pill direction | The topbar is a single row at every width — brand · ⟳ ticktick | search (flexes via `minmax(0,1fr)`, capped 480px) | review — the search never wraps to a second row, and the topbar ⊙ now button is gone (the now-pill supersedes it: it exists exactly while now is off-screen, and opening centers on it anyway). Pill fix (2026-10-16): on phone the show/hide decision measured the now-line against the scroller's rect, which moves *with* the page — scroll-invariant, so the pill froze on "▼ now" at the bottom; it now measures against the viewport top, and the future state pins fixed just below the pinned topbar (▲), past state at the bottom (▼). Guarded by stand-in tests — `nowPillFor` unit tests + source/CSS invariants — while browser e2e still owns real sticky geometry (confirmed 2026-10-16) |
 | 29 | Tag editing in the web | Tags were v0.1 core/CLI-only (the web only displayed them). Now: inline `#tag` tokens on **both add forms** (afloat + per-day +) are lifted out of the typed title into real tags — a `#` counts at a word boundary only, case is kept as typed, duplicates collapse, and a tags-only input keeps the add button disabled. The item card edits tags via the dispatcher `tag` op: remove × per chip + "add tag…" input, feedback via the refetch wave (no toast). The freeze extends to tags: the core `tag` op conflicts on `source: 'ticktick'` — imported items' tags are master-owned there (the sync re-stamps them on every run), same rule as title/notes (§10.26); the card shows imported tags read-only with a "tags sync from ticktick" note (confirmed 2026-10-17) |
+| 30 | Auto-retract notifications | Reminder pushes were fire-and-forget — an item completed after its reminder fired (usually via a TickTick sync) left the tray entry until manual dismissal. The §6.5 sweep now also retracts: a fired slot whose item has since finished (done/cancelled, or the file vanished) gets one silent `{type:'retract'}` push (TTL 24h) and the service worker closes matching tray entries by tag — no visible flash. Series slots resolve against their materialized occurrence; a deleted template retracts outright. Same state.json (`retractedAt` marks), same at-most-once posture; legacy plain-string marks normalize on read. Scope is done/cancelled/deleted only (a rescheduled item's old slot stays); in-app control comes with app settings (confirmed 2026-10-17) |
+| 31 | Notes: interpret markdown escapes pull-side | TickTick note fields are Markdown **source** — its app renders `\(` as `(`, so a WhatsApp paste carrying LaTeX-style `\(…\)` delimiters displays clean in TickTick but showed the raw backslashes in tada's plain-text notes (exactly 2 of 10,237 store items, both synced 2026-10-17 — see the issue archive). The sync now unescapes markdown punctuation escapes in `desc`/`content`/checklist bullets on pull (`notesOf`), so the store holds what TickTick displays. **Going forward only** — existing rows stay as imported (user decision; both affected items are done history). tada never writes notes back, so no master-wins conflict |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
