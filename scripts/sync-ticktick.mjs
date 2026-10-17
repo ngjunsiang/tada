@@ -66,15 +66,23 @@ const tagsOf = (t, projectNames) => {
   return out
 }
 
+// TickTick note fields arrive as Markdown *source*: its app renders
+// `\⟨punct⟩` as the bare character, so pasted text like `\(SSC\)` displays
+// clean there. tada renders notes as plain text, so interpret the same
+// escapes pull-side — what lands in the store is what TickTick shows
+// (applies going forward only; existing rows stay as imported, 2026-10-17).
+const UNESCAPE_MD = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g
+const unescapeMd = (s) => s.replace(UNESCAPE_MD, '$1')
+
 const notesOf = (t) => {
   const parts = []
   for (const k of ['desc', 'content']) {
     const v = t[k]
-    if (typeof v === 'string' && v.trim()) parts.push(v.replace(/\r\n/g, '\n').trim())
+    if (typeof v === 'string' && v.trim()) parts.push(unescapeMd(v.replace(/\r\n/g, '\n').trim()))
   }
   const bullets = (t.items ?? [])
     .filter((i) => typeof i.title === 'string' && i.title.trim())
-    .map((i) => `- ${i.title.replace(/\s*\n\s*/g, ' ').trim()}`)
+    .map((i) => `- ${unescapeMd(i.title.replace(/\s*\n\s*/g, ' ').trim())}`)
   if (bullets.length) parts.push(bullets.join('\n'))
   return parts.length ? parts.join('\n\n') : undefined
 }

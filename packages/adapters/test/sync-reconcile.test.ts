@@ -177,6 +177,28 @@ test('reconciliation: no matching series falls through to the standalone archive
   assert.equal(item.source, 'ticktick')
 })
 
+test('notes: ticktick markdown escapes are interpreted pull-side (tada shows plain text)', async () => {
+  const { store, bin } = await makeScaffold('standalone')
+  // the stub's JSON.stringify round-trip simulates the API delivering
+  // backslash-escaped note source — what the WhatsApp paste produced
+  await fs.writeFile(
+    path.join(bin, 'completed.json'),
+    JSON.stringify([{
+      id: INSTANCE_ID,
+      title: 'Water plants',
+      projectId: 'p1',
+      timeZone: 'Asia/Singapore',
+      completedTime: COMPLETED_TIME,
+      content: 'Claim \\(SSC\\) details \\(incl. fee\\); literal C:\\Users survives',
+    }]),
+  )
+  await runSync(store, bin)
+
+  const file = (await fs.readdir(path.join(store, 'items'))).find((f) => f.endsWith('.json'))
+  const item = JSON.parse(await fs.readFile(path.join(store, 'items', file!), 'utf8'))
+  assert.equal(item.notes, 'Claim (SSC) details (incl. fee); literal C:\\Users survives')
+})
+
 /** The completed key the sync must have written for the fake instance. */
 async function readMapKey(store: string): Promise<string> {
   const map = JSON.parse(await fs.readFile(path.join(store, 'import', 'ticktick-map.json'), 'utf8'))
