@@ -97,7 +97,32 @@ export async function handleList(store: Store, cmd: Command & { op: 'list' }, ct
 
 export async function handleShow(store: Store, cmd: Command & { op: 'show' }) {
   const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
-  return { type: 'item' as const, item, isTemplate }
+  // Chain enrichment (PRD §10.32): follow-ons in creation order; the
+  // predecessor resolved when this item is itself a follow-on (null =
+  // dangling, e.g. a sync removal deleted it).
+  const followons = (await store.listItems())
+    .filter((i) => i.followedFrom === item.uid)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uid.localeCompare(b.uid))
+  const predecessor =
+    item.followedFrom !== undefined ? ((await store.getItem(item.followedFrom)) ?? null) : undefined
+  return {
+    type: 'item' as const,
+    item,
+    isTemplate,
+    followons,
+    ...(item.followedFrom !== undefined ? { predecessor } : {}),
+  }
+}
+
+/** One scan over live items: uid → number of follow-ons (PRD §10.32).
+ *  Powers the timeline glyphs, including done rows whose snapshot entries
+ *  carry no link fields. */
+export async function handleChains(store: Store) {
+  const counts: Record<string, number> = {}
+  for (const i of await store.listItems()) {
+    if (i.followedFrom !== undefined) counts[i.followedFrom] = (counts[i.followedFrom] ?? 0) + 1
+  }
+  return { type: 'chains' as const, counts }
 }
 
 export async function handleReview(store: Store, cmd: Command & { op: 'review' }, ctx: Ctx): Promise<{ type: 'review'; report: ReviewReport }> {

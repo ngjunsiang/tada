@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
-import { useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
+import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { reportInfo } from '../lib/toast.js'
@@ -58,6 +58,31 @@ function TtMark() {
   )
 }
 
+/** follow-on chain marks (PRD §10.32): ↳ = this item followed on from
+ *  another; ⤷n = it has n follow-ons. Muted and non-interactive — the card's
+ *  detail view is where the links are followed. */
+const followLabel = (n: number) => `${n} follow-on${n === 1 ? '' : 's'}`
+
+function ChainMarks({ uid, followedFrom }: { uid: string; followedFrom?: string }) {
+  const chains = useChains()
+  const count = chains.data?.counts[uid] ?? 0
+  if (!followedFrom && count === 0) return null
+  return (
+    <>
+      {followedFrom && (
+        <span className="chain-mark" title="followed on from another item" aria-label="followed on from another item">
+          ↳
+        </span>
+      )}
+      {count > 0 && (
+        <span className="chain-mark" title={followLabel(count)} aria-label={followLabel(count)}>
+          ⤷{count}
+        </span>
+      )}
+    </>
+  )
+}
+
 function FloatingCard({ item }: { item: Item }) {
   const done = useDoneMutation()
   const focus = useFocusMutation()
@@ -81,6 +106,7 @@ function FloatingCard({ item }: { item: Item }) {
           {item.title}
         </span>
         {item.source === 'ticktick' && <TtMark />}
+        <ChainMarks uid={item.uid} followedFrom={item.followedFrom} />
         {item.notes && (
           <span className="notes-ico" title="has notes" aria-label="has notes">
             ≡
@@ -155,6 +181,7 @@ function ScheduledCard({ item }: { item: Item }) {
         {item.title}
       </span>
       {item.source === 'ticktick' && <TtMark />}
+      <ChainMarks uid={item.uid} followedFrom={item.followedFrom} />
       {item.notes && (
         <span className="notes-ico" title="has notes" aria-label="has notes">
           ≡
@@ -195,10 +222,18 @@ function OccurrenceCard({ occ }: { occ: Occurrence }) {
 }
 
 function DoneRow({ e }: { e: SnapshotEntry }) {
+  // snapshot entries carry no link fields, so only the follow-on count shows
+  const chains = useChains()
+  const count = chains.data?.counts[e.uid] ?? 0
   return (
     <Card kind="done" className="tl-card clickable" onClick={() => openDetail(e.uid)} title="click for detail">
       <Check on aria-hidden="true" tabIndex={-1} />
       <span className="ui-card-title">{e.title}</span>
+      {count > 0 && (
+        <span className="chain-mark" title={followLabel(count)} aria-label={followLabel(count)}>
+          ⤷{count}
+        </span>
+      )}
       {e.tags.slice(0, 3).map((t) => (
         <Chip key={t} tag>
           #{t}

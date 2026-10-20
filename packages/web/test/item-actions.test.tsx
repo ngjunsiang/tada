@@ -22,6 +22,14 @@ vi.mock('../src/lib/api.js', () => ({
   },
 }))
 
+vi.mock('../src/lib/detail.js', () => ({
+  openDetail: vi.fn(),
+  setDetailHandler: vi.fn(),
+}))
+
+import { openDetail } from '../src/lib/detail.js'
+const openDetailMock = vi.mocked(openDetail)
+
 const apiMock = vi.mocked(api)
 
 function makeItem(over: Partial<Item> = {}): Item {
@@ -50,7 +58,7 @@ function withClient(ui: React.ReactElement) {
 }
 
 async function renderDetail(item: Item, isTemplate = false) {
-  apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate })
+  apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate, followons: [] })
   render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
   await screen.findByText(item.title)
 }
@@ -171,5 +179,79 @@ describe('unified item detail card', () => {
     await renderDetail(makeItem({ completedAt: '2026-10-13T07:18', tags: ['buy'] }))
     expect(screen.queryByRole('button', { name: 'remove tag buy' })).toBeNull()
     expect(screen.queryByLabelText('add tag')).toBeNull()
+  })
+})
+
+describe('follow-on items (§10.32)', () => {
+  it('add follow-on: form submits the parsed title+#tags with followsFrom', async () => {
+    await renderDetail(makeItem())
+    fireEvent.click(screen.getByRole('button', { name: 'add follow-on' }))
+    fireEvent.change(screen.getByLabelText('new follow-on title'), { target: { value: 'Pick up keys #admin' } })
+    fireEvent.submit(screen.getByLabelText('new follow-on title').closest('form')!)
+    await waitFor(() =>
+      expect(apiMock.add).toHaveBeenCalledWith({
+        title: 'Pick up keys',
+        tags: ['admin'],
+        followsFrom: 'abcd1234-test-item-uid',
+      }),
+    )
+  })
+
+  it('creating a follow-on opens the new item card on top of the stack', async () => {
+    apiMock.add.mockResolvedValue({ type: 'item', item: makeItem({ uid: 'eeee1111-created-uid', title: 'Created follow-on' }), followons: [] })
+    await renderDetail(makeItem())
+    fireEvent.click(screen.getByRole('button', { name: 'add follow-on' }))
+    fireEvent.change(screen.getByLabelText('new follow-on title'), { target: { value: 'Created follow-on' } })
+    fireEvent.submit(screen.getByLabelText('new follow-on title').closest('form')!)
+    await waitFor(() => expect(openDetailMock).toHaveBeenCalledWith('eeee1111-created-uid'))
+  })
+
+  it('series template: no follow-on affordance at all', async () => {
+    await renderDetail(makeItem({ recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO' }), true)
+    expect(screen.queryByRole('button', { name: 'add follow-on' })).toBeNull()
+  })
+
+  it('done item: follow-on still offered — any status attaches', async () => {
+    await renderDetail(makeItem({ completedAt: '2026-10-13T07:18' }))
+    expect(screen.getByRole('button', { name: 'add follow-on' })).toBeDefined()
+  })
+
+  it('follows row: predecessor title, click opens it', async () => {
+    const pred = makeItem({ uid: 'pred-uid-4242', title: 'Move in', completedAt: '2026-10-12T10:00' })
+    apiMock.show.mockResolvedValue({
+      type: 'item',
+      item: makeItem({ followedFrom: pred.uid }),
+      isTemplate: false,
+      followons: [],
+      predecessor: pred,
+    })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    expect(screen.getByText('Move in')).toBeDefined()
+    fireEvent.click(screen.getByText('Move in'))
+    expect(openDetailMock).toHaveBeenCalledWith('pred-uid-4242')
+  })
+
+  it('dangling link: muted (missing item)', async () => {
+    apiMock.show.mockResolvedValue({
+      type: 'item',
+      item: makeItem({ followedFrom: 'gone-0000-0000' }),
+      isTemplate: false,
+      followons: [],
+      predecessor: null,
+    })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    expect(screen.getByText('(missing item)')).toBeDefined()
+  })
+
+  it('follow-ons list: each row opens its item', async () => {
+    const fol = makeItem({ uid: 'fol-uid-11111', title: 'Book mover' })
+    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false, followons: [fol] })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    expect(screen.getByText('Book mover')).toBeDefined()
+    fireEvent.click(screen.getByText('Book mover'))
+    expect(openDetailMock).toHaveBeenCalledWith('fol-uid-11111')
   })
 })

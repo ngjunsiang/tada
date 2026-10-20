@@ -30,6 +30,7 @@ export type ReviewResult = Extract<CommandResult, { type: 'review' }>
 export type SearchResult = Extract<CommandResult, { type: 'search' }>
 export type DoneResult = Extract<CommandResult, { type: 'done' }>
 export type ItemResult = Extract<CommandResult, { type: 'item' }>
+export type ChainsResult = Extract<CommandResult, { type: 'chains' }>
 
 /** POST /sync/ticktick payload (§9.3); counts is null if the script's summary line went missing. */
 export interface SyncTickTickResult {
@@ -48,7 +49,7 @@ export interface SyncTickTickResult {
 
 /** Typed thin client over the §9.3 command bridge. */
 export const api = {
-  add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; notes?: string }) =>
+  add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; notes?: string; followsFrom?: string }) =>
     post('add', args) as Promise<ItemResult>,
   show: (ref: string) => post('show', { ref }) as Promise<ItemResult>,
   listFloating: () => post('list', { floating: true }) as Promise<FloatingResult>,
@@ -64,6 +65,7 @@ export const api = {
   notify: (ref: string, on?: boolean) => post('notify', on === undefined ? { ref } : { ref, on }) as Promise<ItemResult>,
   review: (date?: string) => post('review', date ? { date } : {}) as Promise<ReviewResult>,
   search: (query: string) => post('search', { query }) as Promise<SearchResult>,
+  chains: () => post('chains', {}) as Promise<ChainsResult>,
   /** Manual TickTick sync — not a dispatcher op; its own serve bridge endpoint. */
   syncTickTick: async (): Promise<SyncTickTickResult> => {
     const res = await fetch('/sync/ticktick', { method: 'POST' })

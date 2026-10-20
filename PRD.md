@@ -96,6 +96,7 @@ One JSON file per item, shaped after JSCalendar with extensions:
   ],
   "recurrenceRule": "FREQ=WEEKLY;BYDAY=MO",  // series templates only
   "recurrenceOf": "0190…",     // set on materialized occurrences
+  "followedFrom": "0190…",     // set on follow-on items: the item this one is a result of (§10.32)
   "completedAt": "2026-10-10T16:45",          // tasks, at check time
   "createdAt": "…", "updatedAt": "…"
 }
@@ -255,7 +256,9 @@ views below describe the shipped UI.
   from the below-frame rail (resolved — reachable via review/search). Task
   cards carry a checkbox; scheduled task cards carry an always-visible
   **↩ unschedule** (slot silently cleared, §10.16). Click opens the item card
-  (§7.5).
+  (§7.5). Rows also carry muted non-interactive **chain glyphs** (§10.32): ↳
+  when the item followed on from another, ⤷n when it has n follow-ons (done
+  rows show the count only — snapshot entries carry no link fields).
 - Drag-to-schedule: a floating title drags onto any future day (schedules at
   the item's previous time, else 09:00); a scheduled task drags back onto the
   frame to unschedule. Drop targets highlight.
@@ -335,6 +338,15 @@ views below describe the shipped UI.
   "add tag…" input sits at the end of the row; updates land through the
   refetch wave and the chips update in place. Imported items show their tags
   read-only with a "tags sync from ticktick" note (§10.29).
+- **Follow-ons section** (§10.32): a "follows" meta row names the item this
+  one followed on from (click opens it; a sync-removed predecessor renders a
+  muted "(missing item)"), and a follow-ons list rows every item created as a
+  result of this one (click opens it). **+ add follow-on** (any item status;
+  hidden on series templates) toggles an inline title input — `#tag` tokens
+  lift like the add forms, the new item inherits the predecessor's tags, and
+  on creation its card opens on top of the stack (Escape unwinds back). The
+  link writes to the new item only, so done/cancelled/imported predecessors
+  are never touched.
 - **Remove from frame** (bottom of the card, two-step confirm): this is the
   cancel affordance — it marks the item `cancelled`; nothing is deleted and
   the item stays in history & search (§6.3). Done and cancelled items are
@@ -364,7 +376,8 @@ Same store, no server required. Machine-readable output via `--json`; stable
 exit codes. This is also the agent-assisted migration path (see §10).
 
 ```
-tada add [--kind task|event] [--start …] [--duration …] [--tag …] [--defer …] [--notify] "title"
+tada add [--kind task|event] [--start …] [--duration …] [--tag …] [--defer …] [--notify] [--after <uid>] "title"
+                            # --after: create as a follow-on of the item (§10.32)
 tada list [--floating | --day YYYY-MM-DD | --all] [--tag …] [--json]
 tada show <uid> [--json]
 tada done <uid>              # completes a task, writes snapshot entry
@@ -488,6 +501,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 29 | Tag editing in the web | Tags were v0.1 core/CLI-only (the web only displayed them). Now: inline `#tag` tokens on **both add forms** (afloat + per-day +) are lifted out of the typed title into real tags — a `#` counts at a word boundary only, case is kept as typed, duplicates collapse, and a tags-only input keeps the add button disabled. The item card edits tags via the dispatcher `tag` op: remove × per chip + "add tag…" input, feedback via the refetch wave (no toast). The freeze extends to tags: the core `tag` op conflicts on `source: 'ticktick'` — imported items' tags are master-owned there (the sync re-stamps them on every run), same rule as title/notes (§10.26); the card shows imported tags read-only with a "tags sync from ticktick" note (confirmed 2026-10-17) |
 | 30 | Auto-retract notifications | Reminder pushes were fire-and-forget — an item completed after its reminder fired (usually via a TickTick sync) left the tray entry until manual dismissal. The §6.5 sweep now also retracts: a fired slot whose item has since finished (done/cancelled, or the file vanished) gets one silent `{type:'retract'}` push (TTL 24h) and the service worker closes matching tray entries by tag — no visible flash. Series slots resolve against their materialized occurrence; a deleted template retracts outright. Same state.json (`retractedAt` marks), same at-most-once posture; legacy plain-string marks normalize on read. Scope is done/cancelled/deleted only (a rescheduled item's old slot stays); in-app control comes with app settings (confirmed 2026-10-17) |
 | 31 | Notes: interpret markdown escapes pull-side | TickTick note fields are Markdown **source** — its app renders `\(` as `(`, so a WhatsApp paste carrying LaTeX-style `\(…\)` delimiters displays clean in TickTick but showed the raw backslashes in tada's plain-text notes (exactly 2 of 10,237 store items, both synced 2026-10-17 — see the issue archive). The sync now unescapes markdown punctuation escapes in `desc`/`content`/checklist bullets on pull (`notesOf`), so the store holds what TickTick displays. **Going forward only** — existing rows stay as imported (user decision; both affected items are done history). tada never writes notes back, so no master-wins conflict |
+| 32 | Follow-on items (chain of events) | An item can be created **as the result of another item** — a semantic chain-of-events link, deliberately not parent-child and not a blocking dependency. Model: `ItemSchema.followedFrom: Uid` carried by the new item only (the `recurrenceOf` pattern, §5.2) — the predecessor is never written, so done/cancelled/imported freeze rules hold untouched, and the reverse direction ("its follow-ons") is computed by scanning, never stored. Creation: from any item's card (**+ add follow-on**, hidden on series templates — they never "happen"; any status accepted) or `tada add --after <uid>`; the new item starts afloat and **inherits the predecessor's tags** (typed `#tags` merge in, deduped); on creation its card opens on top of the stack (Escape unwinds back). Browsing: the card gains a "follows" meta row (click opens the predecessor; sync-removed links render a muted "(missing item)") + a follow-ons list, and timeline rows carry muted chain glyphs (↳ / ⤷n; done rows count-only) backed by the `chains` op — one scan returning uid→count, one shared query. Single predecessor per follow-on (fan-out allowed, no fan-in); links are set at creation only — no attach/detach (confirmed 2026-10-20) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 

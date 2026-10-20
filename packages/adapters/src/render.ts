@@ -33,6 +33,7 @@ function describeFlags(item: Item): string {
   if (item.focus) f.push(green('★'))
   if (item.recurrenceRule) f.push(`↻ ${item.recurrenceRule}`)
   if (item.recurrenceOf) f.push(`↻${uid8(item.recurrenceOf)}`)
+  if (item.followedFrom) f.push(`↳${uid8(item.followedFrom)}`)
   if (item.appearAfter) f.push(`⏵from ${item.appearAfter}`)
   if (item.recoveries.length > 0) f.push(`↩×${item.recoveries.length}`)
   for (const t of item.tags) f.push(dim(`#${t}`))
@@ -121,7 +122,17 @@ export function renderResult(result: CommandResult): string {
     case 'item': {
       const head = result.isTemplate ? bold('series template') : null
       const lines = result.item.notes ? [itemLine(result.item), '', ...result.item.notes.split('\n').map((l) => dim(`  ${l}`))] : [itemLine(result.item)]
-      return (head ? [head, ''] : []).concat(lines).join('\n')
+      const chain: string[] = []
+      if (result.predecessor === null) {
+        chain.push(`${dim('after:')} ${dim('(missing item)')}`)
+      } else if (result.predecessor) {
+        chain.push(`${dim('after:')} ${result.predecessor.title}  ${dim(uid8(result.predecessor.uid))}`)
+      }
+      for (const f of result.followons ?? []) {
+        const state = f.completedAt ? dim(' (done)') : f.status === 'cancelled' ? dim(' (cancelled)') : ''
+        chain.push(`${dim('↳')} ${f.title}${state}  ${dim(uid8(f.uid))}`)
+      }
+      return (head ? [head, ''] : []).concat(lines, chain.length ? ['', ...chain] : []).join('\n')
     }
     case 'done': {
       const notes: string[] = []
@@ -155,5 +166,13 @@ export function renderResult(result: CommandResult): string {
       return result.hits.length
         ? renderSearchHits(result.hits).join('\n')
         : dim('no matches')
+    case 'chains': {
+      const entries = Object.entries(result.counts)
+      if (entries.length === 0) return dim('no follow-on chains')
+      return [
+        bold(`follow-on chains (${entries.length})`),
+        ...entries.sort(([a], [b]) => a.localeCompare(b)).map(([uid, n]) => `  ${dim(uid8(uid))}  ↳×${n}`),
+      ].join('\n')
+    }
   }
 }

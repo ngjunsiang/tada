@@ -28,6 +28,8 @@ body {
 .clickable:hover { text-decoration: underline; text-decoration-color: var(--line); }
 .notes-ico { color: var(--accent); font-size: var(--fs-base); flex: none; line-height: 1; }
 .tt-mark { color: var(--muted); font-size: var(--fs-sm); flex: none; line-height: 1; }
+/* follow-on chain glyphs on timeline rows (§10.32) */
+.chain-mark { color: var(--muted); font-size: var(--fs-sm); flex: none; line-height: 1; }
 .rr { color: var(--accent); margin-right: 3px; }
 h3 { margin: var(--sp-7) 18px var(--sp-3); font-size: var(--fs-lg); }
 h4 {
@@ -126,6 +128,13 @@ h4 {
 .meta-label { color: var(--muted); flex: none; width: 96px; }
 .meta-value { color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
 .meta-value code { font-size: var(--fs-sm); background: var(--bg); padding: 1px var(--sp-2); border-radius: var(--r-sm); }
+/* follow-on chain links inside the detail card (§10.32) */
+.meta-link { background: none; border: none; padding: 0; font: inherit; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line); cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.meta-link:hover { text-decoration-color: var(--ink); }
+.chain-state { color: var(--muted); font-size: var(--fs-sm); }
+.chain-missing { color: var(--muted); font-style: italic; }
+.detail-followadd { display: flex; gap: var(--sp-4); margin-top: var(--sp-3); align-items: center; }
+.detail-followadd .ui-field { flex: 1; min-width: 0; }
 .detail-section { margin-top: var(--sp-5); }
 .detail-section h4 { margin: 0 0 var(--sp-2); padding: 0; }
 .notes {

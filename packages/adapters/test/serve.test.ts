@@ -67,6 +67,24 @@ test('POST /cmd add → list → done round-trips through the dispatcher', async
   // The snapshot file landed in the store the server was opened on.
   const snap = JSON.parse(await fs.readFile(path.join(dir, 'snapshots', `${today}.json`), 'utf8'))
   assert.ok(snap.entries.some((e: { uid: string }) => e.uid === uid))
+
+  // follow-on (§10.32): add with followsFrom links back, show enriches, chains counts
+  const fol = await post('add', { title: 'serve follow-on', followsFrom: uid })
+  assert.equal(fol.status, 200)
+  const folBody = (await fol.json()) as { result: { item: { followedFrom: string; tags: string[] } } }
+  assert.equal(folBody.result.item.followedFrom, uid)
+  assert.deepEqual(folBody.result.item.tags, []) // predecessor carried none
+
+  const shown = await post('show', { ref: uid })
+  const shownBody = (await shown.json()) as { result: { followons: { uid: string }[] } }
+  assert.deepEqual(shownBody.result.followons.map((f) => f.uid), [folBody.result.item.uid])
+
+  const chains = await post('chains', {})
+  assert.equal(chains.status, 200)
+  const chainsBody = (await chains.json()) as { result: { type: string; counts: Record<string, number> } }
+  assert.equal(chainsBody.result.type, 'chains')
+  assert.equal(chainsBody.result.counts[uid], 1)
+
 })
 
 test('command errors map to status codes: validation 400, not_found 404, conflict 409', async () => {
