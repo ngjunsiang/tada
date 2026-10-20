@@ -5,7 +5,7 @@ import { ItemSchema, SnapshotEntrySchema, type Item } from '../types.js'
 import { CommandError, conflict } from '../errors.js'
 import { newUid } from '../ids.js'
 import { dayOf, nowNaive, parseDuration, parseWhen } from '../time.js'
-import { resolveEditable, resolveForCompletion } from '../resolve.js'
+import { resolveAny, resolveEditable, resolveForCompletion } from '../resolve.js'
 
 /** Default duration applied on first scheduling (PRD §11; configurable later). */
 export const DEFAULT_DURATION = 'PT1H'
@@ -29,6 +29,21 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
   if (!title) throw new CommandError('title must not be empty')
   const kind = a.kind ?? 'task'
 
+  // Follow-on (PRD §10.32): the new item links back to a pre-existing item.
+  // Any predecessor status/kind/provenance is fine — the link is written to
+  // the new item only, so done/cancelled/imported freeze rules are untouched.
+  let followedFrom: string | undefined
+  let inheritedTags: string[] = []
+  if (a.followsFrom !== undefined) {
+    if (a.rrule) throw new CommandError('a series template cannot be a follow-on')
+    const { item: pred, isTemplate } = await resolveAny(store, a.followsFrom)
+    if (isTemplate) {
+      throw conflict(`follow-ons attach to items — ${pred.uid} is a series template`)
+    }
+    followedFrom = pred.uid
+    inheritedTags = pred.tags
+  }
+
   const base = {
     kind,
     title,
@@ -36,7 +51,7 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
     ...(a.notify ? { notify: true } : {}),
     timeZone: ctx.zone,
     status: 'confirmed' as const,
-    tags: [...new Set(a.tags ?? [])],
+    tags: [...new Set([...inheritedTags, ...(a.tags ?? [])])],
     refs: [],
     recoveries: [],
     reschedules: [],
@@ -65,6 +80,7 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
     uid: newUid(),
     ...(start ? { start, duration: a.duration ? parseDuration(a.duration) : DEFAULT_DURATION } : {}),
     ...(a.defer ? { appearAfter: parseDate(a.defer) } : {}),
+    ...(followedFrom ? { followedFrom } : {}),
   })
   await store.putItem(item)
   return item

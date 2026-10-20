@@ -3,7 +3,9 @@ import type { Item } from '@tada/core'
 import { Button, Check, Chip, Input } from './ui/index.js'
 import { useShow, useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
+import { openDetail } from '../lib/detail.js'
 import { addDays, hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
+import { parseTagTokens } from '../lib/tags.js'
 
 /** Naive "2026-10-13T09:16" → "Tue 2026-10-13 · 09:16". */
 const stamp = (naive: string) => `${labelDate(naive.slice(0, 10))} · ${hhmm(naive)}`
@@ -57,6 +59,8 @@ export function ItemDetail({
   const [editTitle, setEditTitle] = useState('')
   const [editNotes, setEditNotes] = useState('')
   const [newTag, setNewTag] = useState('')
+  const [addingFollowon, setAddingFollowon] = useState(false)
+  const [newFollowon, setNewFollowon] = useState('')
   const [when, setWhen] = useState('09:00')
   const [dur, setDur] = useState('1h')
   const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
@@ -76,6 +80,19 @@ export function ItemDetail({
   const tag = useTadaMutation((input: { ref: string; action: 'add' | 'remove'; tag: string }) =>
     api.tag(input.ref, input.action, input.tag),
   )
+  // the created card opening on top of the stack is the confirmation — no
+  // toast; Escape unwinds back to this card
+  const addFollowon = useTadaMutation(
+    (input: { ref: string; title: string; tags: string[] }) =>
+      api.add({ title: input.title, tags: input.tags, followsFrom: input.ref }),
+  )
+  useEffect(() => {
+    if (addFollowon.isSuccess && addFollowon.data) {
+      openDetail(addFollowon.data.item.uid)
+      setAddingFollowon(false)
+      setNewFollowon('')
+    }
+  }, [addFollowon.isSuccess, addFollowon.data])
 
   // a cancelled item keeps only its history row — nothing left to do in the
   // card, so close it (the toast confirms what happened)
@@ -99,13 +116,9 @@ export function ItemDetail({
     if (it.duration) setDur(durShort(it.duration))
   }, [q.data])
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  // Escape is owned by App's stack unwinder (one card per press, never while
+  // typing) — a listener here would pop a second card whenever this one sits
+  // under another (e.g. straight after creating a follow-on).
 
   const item = q.data?.item
   const isTemplate = q.data?.isTemplate
@@ -116,6 +129,11 @@ export function ItemDetail({
   // overwrite any tada-side change
   const canEdit = Boolean(item && !isTemplate && !item.completedAt && item.status !== 'cancelled' && item.source !== 'ticktick')
   const hasStart = Boolean(item?.start)
+  // follow-ons attach to items of any status — series templates are excluded
+  // (they never "happen"; the chain is between concrete events)
+  const canFollowon = Boolean(item && !isTemplate)
+  // only the show op enriches with chain data; other item results carry none
+  const followons = q.data?.followons ?? []
 
   const body = (
     <>
@@ -203,7 +221,72 @@ export function ItemDetail({
             {detailMeta(item).map(([label, value]) => (
               <Meta key={label} label={label}>{value}</Meta>
             ))}
+            {q.data?.predecessor !== undefined && (
+              <Meta label="follows">
+                {q.data.predecessor ? (
+                  <button
+                    className="meta-link"
+                    title="open the item this followed on from"
+                    onClick={() => openDetail(q.data!.predecessor!.uid)}
+                  >
+                    {q.data.predecessor.title}
+                  </button>
+                ) : (
+                  <span className="chain-missing">(missing item)</span>
+                )}
+              </Meta>
+            )}
           </div>
+
+          {(followons.length > 0 || canFollowon) && (
+            <div className="detail-section">
+              <h4>follow-ons</h4>
+              {followons.map((f) => (
+                <div key={f.uid} className="meta-row">
+                  <span className="meta-label">↳</span>
+                  <span className="meta-value">
+                    <button className="meta-link" title="open follow-on" onClick={() => openDetail(f.uid)}>
+                      {f.title}
+                    </button>
+                    {(f.completedAt || f.status === 'cancelled') && (
+                      <span className="chain-state">{f.completedAt ? ' done' : ' cancelled'}</span>
+                    )}
+                  </span>
+                </div>
+              ))}
+              {canFollowon &&
+                (addingFollowon ? (
+                  <form
+                    className="detail-followadd"
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const { title, tags } = parseTagTokens(newFollowon)
+                      if (!title) return
+                      addFollowon.mutate({ ref: item.uid, title, tags })
+                    }}
+                  >
+                    <Input
+                      size="sm"
+                      placeholder="add a follow-on…"
+                      aria-label="new follow-on title"
+                      value={newFollowon}
+                      onChange={(e) => setNewFollowon(e.target.value)}
+                      autoFocus
+                    />
+                    <Button variant="primary" size="sm" type="submit" disabled={!parseTagTokens(newFollowon).title.trim()}>
+                      add
+                    </Button>
+                    <Button size="sm" type="button" onClick={() => { setAddingFollowon(false); setNewFollowon('') }}>
+                      cancel
+                    </Button>
+                  </form>
+                ) : (
+                  <Button size="sm" aria-label="add follow-on" onClick={() => setAddingFollowon(true)}>
+                    + add follow-on
+                  </Button>
+                ))}
+            </div>
+          )}
 
           {item.recoveries.length > 0 && (
             <div className="detail-section">

@@ -17,6 +17,8 @@ export const useSearch = (query: string) =>
     enabled: query.trim().length >= 2,
     placeholderData: keepPreviousData,
   })
+/** uid → number of follow-ons (§10.32) — one shared cache entry for every glyph. */
+export const useChains = () => useQuery({ queryKey: ['chains'], queryFn: api.chains })
 
 /** Reactive matchMedia — drives the narrow-screen fallback to a single day. */
 export function useMediaQuery(query: string): boolean {
@@ -55,7 +57,7 @@ export function useToday(): string {
 }
 
 /** Any mutation invalidates everything — the store is small and local. */
-export function useTadaMutation<T>(fn: (input: T) => Promise<unknown>, successMsg?: string) {
+export function useTadaMutation<T, R = unknown>(fn: (input: T) => Promise<R>, successMsg?: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: fn,

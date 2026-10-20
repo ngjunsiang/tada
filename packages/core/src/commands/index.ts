@@ -3,10 +3,10 @@ import type { Ctx } from '../ctx.js'
 import type { Item, ListDayResult, ReviewReport, SearchHit, SnapshotEntry } from '../types.js'
 import { rolloverSweep } from '../rollover.js'
 import { handleAdd, handleCancel, handleDefer, handleDone, handleEdit, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
-import { handleList, handleReview, handleSearch, handleShow } from './queries.js'
+import { handleList, handleChains, handleReview, handleSearch, handleShow } from './queries.js'
 
 export type Command =
-  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean } }
+  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean; followsFrom?: string } }
   | { op: 'list'; args: { floating?: boolean; day?: string; all?: boolean; tags?: string[] } }
   | { op: 'show'; args: { ref: string } }
   | { op: 'done'; args: { ref: string } }
@@ -21,9 +21,10 @@ export type Command =
   | { op: 'link'; args: { refs: string[] } }
   | { op: 'review'; args: { date?: string } }
   | { op: 'search'; args: { query: string } }
+  | { op: 'chains'; args: Record<string, never> }
 
 export type CommandResult =
-  | { type: 'item'; item: Item; isTemplate?: boolean }
+  | { type: 'item'; item: Item; isTemplate?: boolean; /** Set when the item is itself a follow-on; null = dangling link. */ predecessor?: Item | null; followons?: Item[] }
   | { type: 'done'; item: Item; snapshotDate: string; alreadyDone: boolean; materialized: boolean }
   | { type: 'items'; items: Item[]; templates?: Item[] }
   | { type: 'floating'; date: string; items: Item[] }
@@ -31,6 +32,7 @@ export type CommandResult =
   | { type: 'today'; date: string; floating: Item[]; day: ListDayResult }
   | { type: 'review'; report: ReviewReport }
   | { type: 'search'; hits: SearchHit[] }
+  | { type: 'chains'; counts: Record<string, number> }
 
 /**
  * The one dispatcher (PRD §9.2): CLI, HTTP, and future agents all send
@@ -74,5 +76,7 @@ export async function dispatch(store: Store, cmd: Command, ctx: Ctx): Promise<Co
       return await handleReview(store, cmd, ctx)
     case 'search':
       return await handleSearch(store, cmd)
+    case 'chains':
+      return await handleChains(store)
   }
 }

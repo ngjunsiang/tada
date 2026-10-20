@@ -99,6 +99,7 @@ export async function runCli(argv: string[]): Promise<void> {
     .option('--rrule <rule>', 'recurrence (RRULE), e.g. "FREQ=WEEKLY;BYDAY=MO" — creates a series')
     .option('--notes <notes>', 'free-text notes')
     .option('--notify', 'fire a notification when the scheduled start is reached')
+    .option('--after <ref>', 'create as a follow-on of this item (uid prefix) — the chain-of-events link')
     .action(async (title: string, opts) => {
       await run({
         op: 'add',
@@ -112,6 +113,7 @@ export async function runCli(argv: string[]): Promise<void> {
           rrule: opts.rrule,
           notes: opts.notes,
           notify: opts.notify || undefined,
+          followsFrom: opts.after,
         },
       })
     })

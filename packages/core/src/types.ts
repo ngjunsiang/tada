@@ -56,6 +56,11 @@ export const ItemSchema = z.object({
   recurrenceRule: z.string().optional(),
   /** Set on materialized occurrences. */
   recurrenceOf: Uid.optional(),
+  /** Set on follow-on items: uid of the item this one is a result of (chain
+   *  of events, PRD §10.32). Carried by the new item only — the predecessor
+   *  is never written, so done/cancelled/imported freeze rules hold; the
+   *  reverse direction is computed by scanning. */
+  followedFrom: Uid.optional(),
   /** Provenance: 'ticktick' = imported/synced (title/notes are master-owned in
    *  TickTick, so the item is frozen here); absent = created in tada (editable). */
   source: z.enum(['ticktick']).optional(),

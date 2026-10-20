@@ -21,6 +21,7 @@ vi.mock('../src/lib/api.js', () => ({
     show: vi.fn(),
     review: vi.fn(),
     search: vi.fn(),
+    chains: vi.fn(),
   },
 }))
 
@@ -76,6 +77,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   localStorage.removeItem('tada.tl.pos')
   apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
+  apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
   mockDays()
 })
 
@@ -232,6 +234,34 @@ describe('vertical timeline', () => {
     await waitFor(() =>
       expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', tags: ['checkup'], start: `${tomorrow}T14:30` }),
     )
+  })
+})
+
+describe('follow-on chain glyphs (§10.32)', () => {
+  it('rows mark chain membership: ⤷n for follow-ons, ↳ for followed-on-from; plain rows stay clean', async () => {
+    apiMock.chains.mockResolvedValue({ type: 'chains', counts: { 'aaaa0001-counted-uid': 2 } })
+    apiMock.listFloating.mockResolvedValue({
+      type: 'floating',
+      date: TODAY,
+      items: [
+        makeItem({ uid: 'aaaa0001-counted-uid', title: 'Has followons' }),
+        makeItem({ uid: 'bbbb0002-followed-uid', title: 'Followed something', followedFrom: 'cccc0000-predecessor' }),
+        makeItem({ uid: 'dddd0003-plain-uid', title: 'Plain' }),
+      ],
+    })
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('Has followons')
+    expect(screen.getByLabelText('2 follow-ons')).toBeDefined()
+    expect(screen.getByLabelText('followed on from another item')).toBeDefined()
+    const plain = screen.getByText('Plain').closest('.tl-card')!
+    expect(plain.querySelectorAll('.chain-mark').length).toBe(0)
+  })
+
+  it('done rows show the follow-on count from the chains map (snapshot entries carry no link fields)', async () => {
+    apiMock.chains.mockResolvedValue({ type: 'chains', counts: { [doneEntry.uid]: 1 } })
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('yesterday thing')
+    await waitFor(() => expect(screen.getByLabelText('1 follow-on')).toBeDefined())
   })
 })
 
