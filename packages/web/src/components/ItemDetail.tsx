@@ -4,6 +4,7 @@ import { Button, Check, Chip, Input } from './ui/index.js'
 import { useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
+import { openPick } from '../lib/pick.js'
 import { addDays, hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
 import { parseTagTokens, suggestTags } from '../lib/tags.js'
 
@@ -95,6 +96,9 @@ export function ItemDetail({
       setNewFollowon('')
     }
   }, [addFollowon.isSuccess, addFollowon.data])
+  // detach is one reversible click (the × on the follows row) — re-attach
+  // needs only the pick flow, so no confirm step
+  const followonDetach = useTadaMutation((ref: string) => api.followon({ ref, detach: true }), 'link removed')
 
   // a cancelled item keeps only its history row — nothing left to do in the
   // card, so close it (the toast confirms what happened)
@@ -289,20 +293,52 @@ export function ItemDetail({
             {detailMeta(item).map(([label, value]) => (
               <Meta key={label} label={label}>{value}</Meta>
             ))}
-            {q.data?.predecessor !== undefined && (
+            {q.data?.predecessor !== undefined ? (
               <Meta label="follows">
                 {q.data.predecessor ? (
-                  <button
-                    className="meta-link"
-                    title="open the item this followed on from"
-                    onClick={() => openDetail(q.data!.predecessor!.uid)}
-                  >
-                    {q.data.predecessor.title}
-                  </button>
+                  <>
+                    <button
+                      className="meta-link"
+                      title="open the item this followed on from"
+                      onClick={() => openDetail(q.data!.predecessor!.uid)}
+                    >
+                      {q.data.predecessor.title}
+                    </button>
+                    <button
+                      className="follows-x"
+                      aria-label="detach follow-on link"
+                      title="detach — the item keeps its history, only the link goes"
+                      onClick={() => followonDetach.mutate(item.uid)}
+                    >
+                      ×
+                    </button>
+                  </>
                 ) : (
-                  <span className="chain-missing">(missing item)</span>
+                  <>
+                    <span className="chain-missing">(missing item)</span>
+                    <button
+                      className="follows-x"
+                      aria-label="detach follow-on link"
+                      title="detach — clean up the dangling link"
+                      onClick={() => followonDetach.mutate(item.uid)}
+                    >
+                      ×
+                    </button>
+                  </>
                 )}
               </Meta>
+            ) : (
+              canFollowon && (
+                <Meta label="follows">
+                  <button
+                    className="meta-link chain-linknone"
+                    title="pick an item on the timeline to link as this one's predecessor"
+                    onClick={() => openPick({ direction: 'predecessor', fixedUid: item.uid, fixedTitle: item.title })}
+                  >
+                    link a predecessor…
+                  </button>
+                </Meta>
+              )
             )}
           </div>
 
@@ -349,9 +385,19 @@ export function ItemDetail({
                     </Button>
                   </form>
                 ) : (
-                  <Button size="sm" aria-label="add follow-on" onClick={() => setAddingFollowon(true)}>
-                    + add follow-on
-                  </Button>
+                  <span className="detail-followbtns">
+                    <Button size="sm" aria-label="add follow-on" onClick={() => setAddingFollowon(true)}>
+                      + add follow-on
+                    </Button>
+                    <Button
+                      size="sm"
+                      aria-label="link existing item"
+                      title="pick an item on the timeline to link as a follow-on of this one"
+                      onClick={() => openPick({ direction: 'followon', fixedUid: item.uid, fixedTitle: item.title })}
+                    >
+                      link an existing item…
+                    </Button>
+                  </span>
                 ))}
             </div>
           )}

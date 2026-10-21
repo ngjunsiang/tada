@@ -20,6 +20,7 @@ vi.mock('../src/lib/api.js', () => ({
     add: vi.fn(),
     show: vi.fn(),
     listDay: vi.fn(),
+    followon: vi.fn(),
   },
 }))
 
@@ -28,8 +29,15 @@ vi.mock('../src/lib/detail.js', () => ({
   setDetailHandler: vi.fn(),
 }))
 
+vi.mock('../src/lib/pick.js', () => ({
+  openPick: vi.fn(),
+  setPickHandler: vi.fn(),
+}))
+
 import { openDetail } from '../src/lib/detail.js'
+import { openPick } from '../src/lib/pick.js'
 const openDetailMock = vi.mocked(openDetail)
+const openPickMock = vi.mocked(openPick)
 
 const apiMock = vi.mocked(api)
 
@@ -260,6 +268,48 @@ describe('follow-on items (§10.32)', () => {
     render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     expect(screen.getByText('(missing item)')).toBeDefined()
+  })
+
+  it('follows row: detach is the x beside the predecessor title', async () => {
+    const pred = makeItem({ uid: 'pred-uid-4242', title: 'Move in' })
+    apiMock.show.mockResolvedValue({
+      type: 'item',
+      item: makeItem({ followedFrom: pred.uid }),
+      isTemplate: false,
+      followons: [],
+      predecessor: pred,
+    })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    fireEvent.click(screen.getByLabelText('detach follow-on link'))
+    await waitFor(() => expect(apiMock.followon).toHaveBeenCalledWith({ ref: 'abcd1234-test-item-uid', detach: true }))
+  })
+
+  it('unset link: "link a predecessor…" enters pick mode for this item', async () => {
+    await renderDetail(makeItem())
+    fireEvent.click(screen.getByText('link a predecessor…'))
+    expect(openPickMock).toHaveBeenCalledWith({
+      direction: 'predecessor',
+      fixedUid: 'abcd1234-test-item-uid',
+      fixedTitle: 'Finish EOY P1 Q3 marking',
+    })
+  })
+
+  it('follow-ons section: "link an existing item…" enters pick mode in the followon direction', async () => {
+    await renderDetail(makeItem())
+    fireEvent.click(screen.getByRole('button', { name: 'link existing item' }))
+    expect(openPickMock).toHaveBeenCalledWith({
+      direction: 'followon',
+      fixedUid: 'abcd1234-test-item-uid',
+      fixedTitle: 'Finish EOY P1 Q3 marking',
+    })
+  })
+
+  it('series template: no link affordances at all', async () => {
+    await renderDetail(makeItem({ recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO' }), true)
+    expect(screen.queryByText('link a predecessor…')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'link existing item' })).toBeNull()
+    expect(screen.queryByLabelText('detach follow-on link')).toBeNull()
   })
 
   it('follow-ons list: each row opens its item', async () => {

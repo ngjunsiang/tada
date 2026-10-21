@@ -5,6 +5,7 @@ import { Button, Card, Check, Chip, Input } from './ui/index.js'
 import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
+import type { PickRequest } from '../lib/pick.js'
 import { reportInfo } from '../lib/toast.js'
 import { addDays, diffDays, hhmm, todayLocal } from '../lib/time.js'
 import { parseTagTokens } from '../lib/tags.js'
@@ -83,7 +84,15 @@ function ChainMarks({ uid, followedFrom }: { uid: string; followedFrom?: string 
   )
 }
 
-function FloatingCard({ item }: { item: Item }) {
+function FloatingCard({
+  item,
+  pick,
+  onPick,
+}: {
+  item: Item
+  pick?: PickRequest | null
+  onPick?: (uid: string, title: string) => void
+}) {
   const done = useDoneMutation()
   const focus = useFocusMutation()
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
@@ -101,7 +110,7 @@ function FloatingCard({ item }: { item: Item }) {
           {...listeners}
           {...attributes}
           title="click for detail · drag onto a day to schedule"
-          onClick={() => openDetail(item.uid)}
+          onClick={() => (pick && onPick ? onPick(item.uid, item.title) : openDetail(item.uid))}
         >
           {item.title}
         </span>
@@ -138,7 +147,15 @@ function FloatingCard({ item }: { item: Item }) {
   )
 }
 
-function ScheduledCard({ item }: { item: Item }) {
+function ScheduledCard({
+  item,
+  pick,
+  onPick,
+}: {
+  item: Item
+  pick?: PickRequest | null
+  onPick?: (uid: string, title: string) => void
+}) {
   const complete = useDoneMutation()
   const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
   const done = Boolean(item.completedAt)
@@ -176,7 +193,7 @@ function ScheduledCard({ item }: { item: Item }) {
         {...listeners}
         {...attributes}
         title={draggable ? 'click for detail · drag to another day to reschedule' : 'click for detail'}
-        onClick={() => openDetail(item.uid)}
+        onClick={() => (pick && onPick ? onPick(item.uid, item.title) : openDetail(item.uid))}
       >
         {item.title}
       </span>
@@ -224,7 +241,15 @@ function OccurrenceCard({ occ }: { occ: Occurrence }) {
 /** Deferred row (PRD §10.33): a floating item parked on its appearAfter day —
  *  undated and dimmed, distinct from scheduled cards; nothing is invisible.
  *  The card stays the single action surface (schedule/undefers live there). */
-function DeferredCard({ item }: { item: Item }) {
+function DeferredCard({
+  item,
+  pick,
+  onPick,
+}: {
+  item: Item
+  pick?: PickRequest | null
+  onPick?: (uid: string, title: string) => void
+}) {
   const complete = useDoneMutation()
   return (
     <Card kind={item.kind === 'event' ? 'event' : 'task'} muted className="tl-card">
@@ -239,7 +264,11 @@ function DeferredCard({ item }: { item: Item }) {
           }}
         />
       )}
-      <span className="ui-card-title clickable" title="click for detail" onClick={() => openDetail(item.uid)}>
+      <span
+        className="ui-card-title clickable"
+        title="click for detail"
+        onClick={() => (pick && onPick ? onPick(item.uid, item.title) : openDetail(item.uid))}
+      >
         {item.title}
       </span>
       {item.source === 'ticktick' && <TtMark />}
@@ -259,12 +288,25 @@ function DeferredCard({ item }: { item: Item }) {
   )
 }
 
-function DoneRow({ e }: { e: SnapshotEntry }) {
+function DoneRow({
+  e,
+  pick,
+  onPick,
+}: {
+  e: SnapshotEntry
+  pick?: PickRequest | null
+  onPick?: (uid: string, title: string) => void
+}) {
   // snapshot entries carry no link fields, so only the follow-on count shows
   const chains = useChains()
   const count = chains.data?.counts[e.uid] ?? 0
   return (
-    <Card kind="done" className="tl-card clickable" onClick={() => openDetail(e.uid)} title="click for detail">
+    <Card
+      kind="done"
+      className="tl-card clickable"
+      onClick={() => (pick && onPick ? onPick(e.uid, e.title) : openDetail(e.uid))}
+      title="click for detail"
+    >
       <Check on aria-hidden="true" tabIndex={-1} />
       <span className="ui-card-title">{e.title}</span>
       {count > 0 && (
@@ -327,7 +369,17 @@ interface DayRow {
   node: React.ReactNode
 }
 
-function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' }) {
+function DayGroup({
+  date,
+  variant,
+  pick,
+  onPick,
+}: {
+  date: string
+  variant: 'past' | 'future'
+  pick?: PickRequest | null
+  onPick?: (uid: string, title: string) => void
+}) {
   const day = useDay(date)
   const [open, setOpen] = useState(true)
   const [adding, setAdding] = useState(false)
@@ -352,7 +404,7 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
   const rows: DayRow[] = []
   if (data) {
     if (variant === 'past') {
-      for (const e of data.done) rows.push({ key: e.uid, time: hhmm(e.completedAt), node: <DoneRow e={e} /> })
+      for (const e of data.done) rows.push({ key: e.uid, time: hhmm(e.completedAt), node: <DoneRow e={e} pick={pick} onPick={onPick} /> })
     } else {
       // below the frame is undone-only: done items live in the snapshot group above,
       // cancelled ones are resolved and belong to neither half
@@ -361,7 +413,7 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
         rows.push({
           key: `i-${it.uid}`,
           time: it.start ? hhmm(it.start) : undefined,
-          node: <ScheduledCard item={it} />,
+          node: <ScheduledCard item={it} pick={pick} onPick={onPick} />,
         })
       }
       for (const occ of data.occurrences) {
@@ -376,7 +428,7 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
       // itself the frame above already holds them, so only future days render.
       if (variant === 'future' && date !== todayLocal()) {
         for (const it of data.deferred ?? []) {
-          rows.push({ key: `d-${it.uid}`, node: <DeferredCard item={it} /> })
+          rows.push({ key: `d-${it.uid}`, node: <DeferredCard item={it} pick={pick} onPick={onPick} /> })
         }
       }
       rows.sort((a, b) => (a.time ?? '99:99').localeCompare(b.time ?? '99:99'))
@@ -478,9 +530,15 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
 
 export function TimelineView({
   goDay,
+  pick,
+  onPick,
 }: {
   /** request to scroll to a specific day (search "view day") */
   goDay: { date: string; nonce: number } | null
+  /** follow-on pick mode (§10.35): non-null = title-clicks pick the link's
+   *  other end instead of opening the card */
+  pick?: PickRequest | null
+  onPick?: (uid: string, title: string) => void
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const nowRef = useRef<HTMLDivElement>(null)
@@ -647,9 +705,9 @@ export function TimelineView({
         )}
 
         {pastDates.map((d) => (
-          <DayGroup key={`past-${d}`} date={d} variant="past" />
+          <DayGroup key={`past-${d}`} date={d} variant="past" pick={pick} onPick={onPick} />
         ))}
-        <DayGroup key="past-today" date={today} variant="past" />
+        <DayGroup key="past-today" date={today} variant="past" pick={pick} onPick={onPick} />
 
         <div className="tl-now" aria-hidden="true" ref={nowRef}>
           <span className="tl-now-label">now</span>
@@ -693,14 +751,14 @@ export function TimelineView({
             {floating.isError && <div className="error-line">{String(floating.error)}</div>}
             {items.length === 0 && !floating.isLoading && <div className="empty">frame is clear ✓</div>}
             {items.map((it) => (
-              <FloatingCard key={it.uid} item={it} />
+              <FloatingCard key={it.uid} item={it} pick={pick} onPick={onPick} />
             ))}
           </div>
           <div className="tl-frame-hintbar">drag a title onto a day to schedule · drag a scheduled item back here to unschedule</div>
         </section>
 
         {futureDates.map((d) => (
-          <DayGroup key={`future-${d}`} date={d} variant="future" />
+          <DayGroup key={`future-${d}`} date={d} variant="future" pick={pick} onPick={onPick} />
         ))}
 
         {futureDays < FUTURE_MAX && (

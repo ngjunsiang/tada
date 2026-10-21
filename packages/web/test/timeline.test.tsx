@@ -5,6 +5,7 @@ import type { Item } from '@tada/core'
 import App from '../src/App.js'
 import { TimelineView, dayLabel, nowPillFor } from '../src/components/TimelineView.js'
 import { api } from '../src/lib/api.js'
+import { openPick } from '../src/lib/pick.js'
 import { addDays, todayLocal } from '../src/lib/time.js'
 
 vi.mock('../src/lib/api.js', () => ({
@@ -22,6 +23,7 @@ vi.mock('../src/lib/api.js', () => ({
     review: vi.fn(),
     search: vi.fn(),
     chains: vi.fn(),
+    followon: vi.fn(),
   },
 }))
 
@@ -323,6 +325,33 @@ describe('follow-on chain glyphs (§10.32)', () => {
     render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
     await waitFor(() => expect(screen.getByLabelText('1 follow-on')).toBeDefined())
+  })
+})
+
+describe('follow-on pick mode (§10.35)', () => {
+  it('banner text reflects the direction; clicking a timeline title lands followon and clears the mode', async () => {
+    apiMock.followon.mockResolvedValue({ type: 'item', item: makeItem() })
+    const picked = makeItem({ uid: 'eeee0004-picked-uid', title: 'Picked thing' })
+    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [picked] })
+    render(withClient(<App />))
+    await screen.findByText('Picked thing')
+
+    openPick({ direction: 'predecessor', fixedUid: 'bbbb0002-fixed-uid', fixedTitle: 'Fixed thing' })
+    await screen.findByText(/pick what "Fixed thing" follows on from/)
+
+    fireEvent.click(screen.getByText('Picked thing'))
+    await waitFor(() => expect(apiMock.followon).toHaveBeenCalledWith({ ref: 'bbbb0002-fixed-uid', after: 'eeee0004-picked-uid' }))
+    await waitFor(() => expect(screen.queryByText(/pick what "Fixed thing" follows on from/)).toBeNull())
+  })
+
+  it('cancel button leaves pick mode without calling the api', async () => {
+    render(withClient(<App />))
+    await screen.findByText('yesterday thing')
+    openPick({ direction: 'followon', fixedUid: 'bbbb0002-fixed-uid', fixedTitle: 'Fixed thing' })
+    await screen.findByText(/pick an item to follow on from/)
+    fireEvent.click(screen.getByRole('button', { name: 'cancel' }))
+    await waitFor(() => expect(screen.queryByText(/pick an item to follow on from/)).toBeNull())
+    expect(apiMock.followon).not.toHaveBeenCalled()
   })
 })
 

@@ -249,3 +249,59 @@ export async function handleLink(store: Store, cmd: Command & { op: 'link' }, ct
   }
   return updated
 }
+
+/** Attach/detach a follow-on link after creation (PRD §10.35). The link lives
+ *  on the successor only, so the predecessor — of any status/provenance — is
+ *  never written; `followedFrom` is tada-native metadata (TickTick has no such
+ *  field), which is why this op is deliberately looser than resolveEditable:
+ *  done/cancelled/imported successors are linkable, templates are not.
+ *  Creation cannot make a cycle, attach can — walk the predecessor chain from
+ *  the candidate and conflict if it reaches the successor. */
+export async function handleFollowon(store: Store, cmd: Command & { op: 'followon' }, ctx: Ctx): Promise<Item> {
+  const { after, detach } = cmd.args
+  if (after !== undefined && detach) throw new CommandError('pass --after or --detach, not both')
+  if (after === undefined && !detach) throw new CommandError('nothing to do — pass --after <predecessor> or --detach')
+
+  const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
+  if (isTemplate) {
+    throw conflict(`follow-ons attach to items — ${item.uid} is a series template`)
+  }
+
+  if (detach) {
+    if (item.followedFrom === undefined) return item // idempotent, like tag remove
+    const removed: Item = { ...item, updatedAt: ctx.now }
+    delete removed.followedFrom
+    await store.putItem(removed)
+    return removed
+  }
+
+  const { item: pred, isTemplate: predTemplate } = await resolveAny(store, after!)
+  if (predTemplate) {
+    throw conflict(`follow-ons attach to items — ${pred.uid} is a series template`)
+  }
+  if (pred.uid === item.uid) throw conflict('an item cannot follow on from itself')
+  if (item.followedFrom === pred.uid) return item // idempotent, like tag add
+  if (item.followedFrom !== undefined) {
+    throw conflict(`${item.uid} already follows ${item.followedFrom} — detach first`)
+  }
+
+  // cycle walk: the chain is a forest (one predecessor pointer per item), so
+  // a loop closes exactly when the candidate's ancestor chain reaches the
+  // successor. seen guards against a corrupted (already-cyclic) store.
+  let cursor = pred
+  const seen = new Set<string>()
+  while (cursor.followedFrom !== undefined && cursor.followedFrom !== item.uid) {
+    if (seen.has(cursor.followedFrom)) break
+    seen.add(cursor.followedFrom)
+    const next = await store.getItem(cursor.followedFrom)
+    if (!next) break // dangling link ends the walk
+    cursor = next
+  }
+  if (cursor.followedFrom === item.uid) {
+    throw conflict(`would create a circular chain — ${item.uid} is already in ${pred.uid}'s chain`)
+  }
+
+  const updated: Item = { ...item, followedFrom: pred.uid, updatedAt: ctx.now }
+  await store.putItem(updated)
+  return updated
+}

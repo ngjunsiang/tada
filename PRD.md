@@ -360,6 +360,19 @@ views below describe the shipped UI.
   on creation its card opens on top of the stack (Escape unwinds back). The
   link writes to the new item only, so done/cancelled/imported predecessors
   are never touched.
+- **Link editing** (§10.35): the "follows" row carries a one-click detach ×
+  (reversible by re-linking, so no confirm), an unset link offers "link a
+  predecessor…", and the follow-ons section offers "link an existing item…"
+  beside the add button. Both attach entries enter **timeline pick mode**:
+  the card closes, a persistent banner under the topbar names what to pick
+  (with cancel; Escape cancels first), and timeline title-clicks — floating,
+  scheduled, deferred, and done rows; occurrence rows excluded (templates) —
+  pick the other end. Core validates every attach: self-links, re-links
+  (detach first), and circular chains (an ancestor walk) all conflict, and
+  the link is tada-native metadata — attach/detach work on successors of any
+  status or provenance. Success lands a `linked — X follows Y` toast and
+  reopens the initiating card. An undo affordance (inverse-op, 10s window)
+  is deferred.
 - **Remove from frame** (bottom of the card, two-step confirm): this is the
   cancel affordance — it marks the item `cancelled`; nothing is deleted and
   the item stays in history & search (§6.3). Done and cancelled items are
@@ -402,6 +415,7 @@ tada focus <uid> [--on|--off]
 tada notify <uid> [--on|--off]  # toggle the start-time notification (scheduled items only)
 tada tag <uid> add|remove <tag>
 tada link <uid> <uid>…       # bidirectional plain refs
+tada followon <uid> --after <pred> | --detach   # attach/detach the chain-of-events link (§10.35)
 tada review [date] [--json]
 tada search <query> [--json]
 ```
@@ -517,6 +531,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 32 | Follow-on items (chain of events) | An item can be created **as the result of another item** — a semantic chain-of-events link, deliberately not parent-child and not a blocking dependency. Model: `ItemSchema.followedFrom: Uid` carried by the new item only (the `recurrenceOf` pattern, §5.2) — the predecessor is never written, so done/cancelled/imported freeze rules hold untouched, and the reverse direction ("its follow-ons") is computed by scanning, never stored. Creation: from any item's card (**+ add follow-on**, hidden on series templates — they never "happen"; any status accepted) or `tada add --after <uid>`; the new item starts afloat and **inherits the predecessor's tags** (typed `#tags` merge in, deduped); on creation its card opens on top of the stack (Escape unwinds back). Browsing: the card gains a "follows" meta row (click opens the predecessor; sync-removed links render a muted "(missing item)") + a follow-ons list, and timeline rows carry muted chain glyphs (↳ / ⤷n; done rows count-only) backed by the `chains` op — one scan returning uid→count, one shared query. Single predecessor per follow-on (fan-out allowed, no fan-in); links are set at creation only — no attach/detach (confirmed 2026-10-20) |
 | 33 | Deferred items render on the timeline | **All items must be accessible.** The future timeline is where items live when they should not clutter the floating frame — so `defer` parks an item on its `appearAfter` day in the timeline instead of making it invisible: the item renders in that day's group as a distinct undated row (no time in the gutter, muted card marked "deferred — surfaces today"), never inside the scheduled list; from the date onwards it floats as usual. Search and the item card reach any item regardless of defer state. Supersedes the earlier "hidden from frame *and* timeline" semantics, which left deferred items fully invisible until their date (reported 2026-10-21: an item deferred to 5 Nov was nowhere in the UI; spec corrected same day, build pending) |
 | 34 | Tag affordances: pill + picker | The item card's always-visible full-width "add tag…" input took more room than a tag ever needs and gave no hint where typed tags would land — replaced by a compact **+ tag** pill at the end of the tags row (1Password's tags pattern); opening it swaps in a short input plus a dropdown of tags already in use, backed by a new dispatcher `tags` op (one scan over live items + templates → tag→count, like `chains`; snapshots skipped). Suggestions exclude the item's own tags, rank exact > prefix > substring then most-used first, cap at 8; Enter picks the highlighted suggestion or adds free text (a "no tags match — enter adds it" hint covers the miss case), ↑/↓ moves, Escape/click-away collapses. The scan is fetched only while a picker is open; every mutation's refetch wave keeps it current (reported 2026-10-21, built same day) |
+| 35 | Link editing: attach/detach after creation | Follow-on links stopped being create-time-only. A dedicated `followon` op (core, CLI `tada followon <uid> --after <pred> | --detach`, `/cmd`) writes **the successor only** and is deliberately looser than `resolveEditable`: the chain link is tada-native metadata TickTick doesn't have, so done/cancelled/imported successors are linkable — templates are not, on either end. Validation: self-links and re-links (`already follows X — detach first`) conflict, same-link attach and linkless detach are idempotent no-ops, and **circular chains are impossible** — an ancestor walk from the candidate predecessor conflicts if it reaches the successor (the walk that creation made unnecessary). In the card: a one-click detach × on the "follows" row (also the dangling-link cleanup; no confirm — re-linking is cheap), "link a predecessor…" when unset, and "link an existing item…" in the follow-ons section. Both attach entries enter **timeline pick mode** (user-directed design): the card closes, a persistent banner under the topbar names what to pick (cancel button + Escape-first), and title-clicks on floating/scheduled/deferred/done rows pick the link's other end — occurrence rows excluded (templates); checkboxes and drag keep their normal meaning in v1 (accepted misclick risk; disabling them is future polish). Success: `linked — X follows Y` toast, the initiating card reopens. Undo (inverse-op attach/detach with a 10s actionable toast — no audit trail needed, the toast component is the real work) deliberately deferred (confirmed 2026-10-21) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
