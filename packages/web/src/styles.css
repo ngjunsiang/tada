@@ -46,6 +46,8 @@ body {
   max-width: min(92vw, 40rem);
 }
 .pick-banner-text { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* dead Access session (§10.36) — same float family, red border, above pick mode */
+.auth-banner { border-color: var(--bad); z-index: 55; }
 .rr { color: var(--accent); margin-right: 3px; }
 h3 { margin: var(--sp-7) 18px var(--sp-3); font-size: var(--fs-lg); }
 h4 {

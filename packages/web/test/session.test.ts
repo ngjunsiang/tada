@@ -1,0 +1,119 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  authSessionDead,
+  looksLikeAuthRedirect,
+  resetSessionWatch,
+  setSessionExpiredHandler,
+  watchForAuthDeath,
+} from '../src/lib/session.js'
+import { api } from '../src/lib/api.js'
+
+/** A dead-Access-session probe answer: status 0 + opaqueredirect type. The
+ *  real Response can't be constructed with status 0, so the stub fakes the
+ *  two fields the probe reads. */
+const opaqueProbe = { status: 0, type: 'opaqueredirect' } as unknown as Response
+const healthyProbe = {
+  status: 200,
+  type: 'default',
+  ok: true,
+  json: async () => ({ ok: true, result: { type: 'floating', date: '2026-10-21', items: [] } }),
+} as unknown as Response
+
+function stubFetch(health: unknown, cmdThrows = true) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url === '/cmd' && (init?.method ?? '') === 'POST') {
+      if (cmdThrows) throw new TypeError('Failed to fetch')
+      return healthyProbe as unknown as Response
+    }
+    if (url === '/health') return health as unknown as Response
+    throw new TypeError('unexpected fetch ' + url)
+  })
+}
+
+beforeEach(() => {
+  resetSessionWatch()
+  sessionStorage.clear()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  resetSessionWatch()
+})
+
+describe('looksLikeAuthRedirect', () => {
+  it('the opaque-redirect signature is the auth redirect; real answers are not', () => {
+    expect(looksLikeAuthRedirect(0, 'opaqueredirect')).toBe(true)
+    expect(looksLikeAuthRedirect(0, 'cors')).toBe(true)
+    expect(looksLikeAuthRedirect(200, 'default')).toBe(false)
+    expect(looksLikeAuthRedirect(401, 'default')).toBe(false)
+  })
+})
+
+describe('watchForAuthDeath (§10.36)', () => {
+  it('dead session: raises the banner handler and records the redirect attempt', async () => {
+    const fetchMock = stubFetch(opaqueProbe)
+    vi.stubGlobal('fetch', fetchMock)
+    const onExpired = vi.fn()
+    setSessionExpiredHandler(onExpired)
+
+    expect(authSessionDead()).toBeInstanceOf(Promise)
+    api.listFloating().catch(() => {}) // network death through the real post()
+    await vi.waitFor(() => expect(onExpired).toHaveBeenCalled())
+    const at = Number(sessionStorage.getItem('tada.reauth.at'))
+    expect(at).toBeGreaterThan(Date.now() - 60_000) // redirect was initiated
+  })
+
+  it('healthy probe (localhost / server fine): no banner, no redirect', async () => {
+    const fetchMock = stubFetch(healthyProbe)
+    vi.stubGlobal('fetch', fetchMock)
+    const onExpired = vi.fn()
+    setSessionExpiredHandler(onExpired)
+
+    api.listFloating().catch(() => {})
+    await new Promise((r) => setTimeout(r, 30))
+    expect(onExpired).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('tada.reauth.at')).toBeNull()
+  })
+
+  it('probe fails outright (server unreachable): not a session problem', async () => {
+    const fetchMock = vi.fn(async () => {
+      throw new TypeError('network down')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const onExpired = vi.fn()
+    setSessionExpiredHandler(onExpired)
+
+    api.listFloating().catch(() => {})
+    await new Promise((r) => setTimeout(r, 30))
+    expect(onExpired).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('tada.reauth.at')).toBeNull()
+  })
+
+  it('guard window: a recent attempt suppresses the redirect, banner still fires', async () => {
+    const preset = Date.now()
+    sessionStorage.setItem('tada.reauth.at', String(preset))
+    const fetchMock = stubFetch(opaqueProbe)
+    vi.stubGlobal('fetch', fetchMock)
+    const onExpired = vi.fn()
+    setSessionExpiredHandler(onExpired)
+
+    api.listFloating().catch(() => {})
+    await vi.waitFor(() => expect(onExpired).toHaveBeenCalled())
+    // the recorded attempt timestamp was NOT overwritten → no second redirect
+    expect(Number(sessionStorage.getItem('tada.reauth.at'))).toBe(preset)
+  })
+
+  it('app-layer errors (not fetch deaths) are ignored', async () => {
+    const fetchMock = stubFetch(opaqueProbe, false)
+    vi.stubGlobal('fetch', fetchMock)
+    const onExpired = vi.fn()
+    setSessionExpiredHandler(onExpired)
+
+    // the /cmd call succeeds → an ApiError surfaces later; no auth watch runs
+    const res = await api.listFloating()
+    expect(res.type).toBe('floating')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(onExpired).not.toHaveBeenCalled()
+  })
+})

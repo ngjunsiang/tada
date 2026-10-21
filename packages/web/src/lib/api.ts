@@ -1,4 +1,5 @@
 import type { CommandResult } from '@tada/core'
+import { watchForAuthDeath } from './session.js'
 
 export class ApiError extends Error {
   readonly status: number
@@ -12,11 +13,19 @@ export class ApiError extends Error {
 }
 
 async function post(op: string, args: Record<string, unknown>): Promise<CommandResult> {
-  const res = await fetch('/cmd', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ op, args }),
-  })
+  let res: Response
+  try {
+    res = await fetch('/cmd', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op, args }),
+    })
+  } catch (e) {
+    // network-level death: offline, tunnel down — or a dead Cloudflare
+    // Access session, which the probe detects and surfaces (§10.36)
+    watchForAuthDeath(e)
+    throw e
+  }
   const body = (await res.json().catch(() => null)) as { ok: boolean; result?: CommandResult; error?: string; code?: string } | null
   if (!res.ok || !body || body.ok !== true) {
     throw new ApiError(body?.error ?? res.statusText, res.status, body?.code ?? 'http')
