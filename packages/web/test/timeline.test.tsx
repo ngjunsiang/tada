@@ -344,6 +344,34 @@ describe('follow-on pick mode (§10.35)', () => {
     await waitFor(() => expect(screen.queryByText(/pick what "Fixed thing" follows on from/)).toBeNull())
   })
 
+  it('pick mode is read-only: check, star, and unschedule are disabled on cards', async () => {
+    const scheduled = makeItem({ uid: 'cccc0006-sched-uid', title: 'Scheduled thing', start: `${TODAY}T09:00` })
+    apiMock.listFloating.mockResolvedValue({
+      type: 'floating',
+      date: TODAY,
+      items: [makeItem({ uid: 'eeee0005-float-uid', title: 'Floating thing' })],
+    })
+    mockDays([scheduled])
+    render(
+      withClient(
+        <TimelineView
+          goDay={null}
+          pick={{ direction: 'followon', fixedUid: 'bbbb0002-fixed-uid', fixedTitle: 'Fixed thing' }}
+          onPick={vi.fn()}
+        />,
+      ),
+    )
+    await screen.findByText('Floating thing')
+    // every mutating control on pickable cards is inert — a stray tap cannot
+    // complete, re-focus, unschedule, or drag while picking (§10.35)
+    for (const check of screen.getAllByLabelText('mark done')) {
+      expect((check as HTMLButtonElement).disabled).toBe(true)
+    }
+    expect((screen.getByLabelText('toggle focus') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByLabelText('unschedule') as HTMLButtonElement).disabled).toBe(true)
+    expect(apiMock.done).not.toHaveBeenCalled()
+  })
+
   it('cancel button leaves pick mode without calling the api', async () => {
     render(withClient(<App />))
     await screen.findByText('yesterday thing')

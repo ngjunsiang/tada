@@ -95,15 +95,20 @@ function FloatingCard({
 }) {
   const done = useDoneMutation()
   const focus = useFocusMutation()
+  // pick mode is read-only: only title-clicks pick; every mutating affordance
+  // on the card (check, star, drag) goes inert so a stray tap can't complete,
+  // re-focus, or drag the item (§10.35)
+  const picking = Boolean(pick && onPick)
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `fl-${item.uid}`,
     data: { uid: item.uid, title: item.title, floating: true } satisfies TlDragData,
+    disabled: picking,
   })
 
   return (
     <Card className="tl-card" dragging={isDragging}>
       <div className="ui-card-line">
-        <Check aria-label="mark done" onClick={() => done.mutate(item.uid)} />
+        <Check aria-label="mark done" disabled={picking} onClick={() => done.mutate(item.uid)} />
         <span
           ref={setNodeRef}
           className={`ui-card-title grab ${item.focus ? 'focused' : ''}`}
@@ -126,6 +131,7 @@ function FloatingCard({
           size="xs"
           className={`star ${item.focus ? 'on' : ''}`}
           aria-label="toggle focus"
+          disabled={picking}
           onClick={(e) => {
             e.stopPropagation()
             focus.mutate({ ref: item.uid, next: !item.focus })
@@ -161,10 +167,12 @@ function ScheduledCard({
   const done = Boolean(item.completedAt)
   const cancelled = item.status === 'cancelled'
   const draggable = !done && !cancelled
+  // read-only pick mode (§10.35): the check and ↩ go inert, drag switches off
+  const picking = Boolean(pick && onPick)
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `sc-${item.uid}`,
     data: { uid: item.uid, title: item.title, floating: false, time: item.start ? hhmm(item.start) : undefined } satisfies TlDragData,
-    disabled: !draggable,
+    disabled: !draggable || picking,
   })
 
   return (
@@ -181,6 +189,7 @@ function ScheduledCard({
         <Check
           on={done}
           aria-label={done ? 'done' : 'mark done'}
+          disabled={picking}
           onClick={(e) => {
             e.stopPropagation()
             if (!done) complete.mutate(item.uid)
@@ -210,6 +219,7 @@ function ScheduledCard({
           size="xs"
           aria-label="unschedule"
           title="unschedule — back to the floating frame"
+          disabled={picking}
           onClick={(e) => {
             e.stopPropagation()
             unschedule.mutate(item.uid)
@@ -251,6 +261,8 @@ function DeferredCard({
   onPick?: (uid: string, title: string) => void
 }) {
   const complete = useDoneMutation()
+  // read-only pick mode (§10.35)
+  const picking = Boolean(pick && onPick)
   return (
     <Card kind={item.kind === 'event' ? 'event' : 'task'} muted className="tl-card">
       {item.kind === 'event' ? (
@@ -258,6 +270,7 @@ function DeferredCard({
       ) : (
         <Check
           aria-label="mark done"
+          disabled={picking}
           onClick={(e) => {
             e.stopPropagation()
             complete.mutate(item.uid)

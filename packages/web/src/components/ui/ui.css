@@ -54,6 +54,8 @@
   font: inherit; font-size: var(--fs-sm); line-height: 1; cursor: pointer;
 }
 .ui-check:hover { border-color: var(--good); }
+.ui-check:disabled { opacity: 0.4; cursor: default; }
+.ui-check:disabled:hover { border-color: var(--muted); }
 .ui-check.is-on { background: var(--good); border-color: var(--good); color: #fff; }
 
 /* --- Chip --- */
