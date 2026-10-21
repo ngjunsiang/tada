@@ -138,6 +138,21 @@ export async function handleChains(store: Store) {
   return { type: 'chains' as const, counts }
 }
 
+/** One scan over live items + templates: tag → number of items carrying it
+ *  (PRD §10.34). Powers the detail card's tag picker — suggestions come from
+ *  tags already in use, most-used first. Snapshots are skipped: done entries
+ *  are history, and the scan would walk thousands of daily rows. */
+export async function handleTags(store: Store) {
+  const counts: Record<string, number> = {}
+  for (const i of await store.listItems()) {
+    for (const t of i.tags) counts[t] = (counts[t] ?? 0) + 1
+  }
+  for (const t of await store.listTemplates()) {
+    for (const tag of t.tags) counts[tag] = (counts[tag] ?? 0) + 1
+  }
+  return { type: 'tags' as const, counts }
+}
+
 export async function handleReview(store: Store, cmd: Command & { op: 'review' }, ctx: Ctx): Promise<{ type: 'review'; report: ReviewReport }> {
   const date: LocalDate = cmd.args.date ?? ctx.now.slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new CommandError('date must be YYYY-MM-DD')

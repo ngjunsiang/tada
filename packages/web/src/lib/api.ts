@@ -31,6 +31,7 @@ export type SearchResult = Extract<CommandResult, { type: 'search' }>
 export type DoneResult = Extract<CommandResult, { type: 'done' }>
 export type ItemResult = Extract<CommandResult, { type: 'item' }>
 export type ChainsResult = Extract<CommandResult, { type: 'chains' }>
+export type TagsResult = Extract<CommandResult, { type: 'tags' }>
 
 /** POST /sync/ticktick payload (§9.3); counts is null if the script's summary line went missing. */
 export interface SyncTickTickResult {
@@ -66,6 +67,7 @@ export const api = {
   review: (date?: string) => post('review', date ? { date } : {}) as Promise<ReviewResult>,
   search: (query: string) => post('search', { query }) as Promise<SearchResult>,
   chains: () => post('chains', {}) as Promise<ChainsResult>,
+  tags: () => post('tags', {}) as Promise<TagsResult>,
   /** Manual TickTick sync — not a dispatcher op; its own serve bridge endpoint. */
   syncTickTick: async (): Promise<SyncTickTickResult> => {
     const res = await fetch('/sync/ticktick', { method: 'POST' })

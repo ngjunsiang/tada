@@ -19,6 +19,9 @@ export const useSearch = (query: string) =>
   })
 /** uid → number of follow-ons (§10.32) — one shared cache entry for every glyph. */
 export const useChains = () => useQuery({ queryKey: ['chains'], queryFn: api.chains })
+/** tag → number of items carrying it (§10.34) — backs the detail card's tag picker.
+ *  Fetched only while a picker is open; every mutation's refetch wave keeps it fresh. */
+export const useTags = (enabled = true) => useQuery({ queryKey: ['tags'], queryFn: api.tags, enabled })
 
 /** Reactive matchMedia — drives the narrow-screen fallback to a single day. */
 export function useMediaQuery(query: string): boolean {

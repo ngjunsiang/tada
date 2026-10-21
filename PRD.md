@@ -344,10 +344,13 @@ views below describe the shipped UI.
 - **Defer until** (floating tasks only): off the frame until a date
   (appear-after); the item shows on that day in the future timeline (§10.33).
 - **Tags row**: tag chips render under the title. On editable items — the
-  same freeze as title/notes (§10.26) — each chip carries a remove ×, and an
-  "add tag…" input sits at the end of the row; updates land through the
-  refetch wave and the chips update in place. Imported items show their tags
-  read-only with a "tags sync from ticktick" note (§10.29).
+  same freeze as title/notes (§10.26) — each chip carries a remove ×, and a
+  compact **+ tag** pill closes the row; opening it swaps in a short input
+  with a dropdown of tags already in use (§10.34). Enter picks the
+  highlighted suggestion or adds the typed text; ↑/↓ moves the highlight;
+  Escape or clicking away collapses back to the pill. Updates land through
+  the refetch wave and the chips update in place. Imported items show their
+  tags read-only with a "tags sync from ticktick" note (§10.29).
 - **Follow-ons section** (§10.32): a "follows" meta row names the item this
   one followed on from (click opens it; a sync-removed predecessor renders a
   muted "(missing item)"), and a follow-ons list rows every item created as a
@@ -513,6 +516,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 31 | Notes: interpret markdown escapes pull-side | TickTick note fields are Markdown **source** — its app renders `\(` as `(`, so a WhatsApp paste carrying LaTeX-style `\(…\)` delimiters displays clean in TickTick but showed the raw backslashes in tada's plain-text notes (exactly 2 of 10,237 store items, both synced 2026-10-17 — see the issue archive). The sync now unescapes markdown punctuation escapes in `desc`/`content`/checklist bullets on pull (`notesOf`), so the store holds what TickTick displays. **Going forward only** — existing rows stay as imported (user decision; both affected items are done history). tada never writes notes back, so no master-wins conflict |
 | 32 | Follow-on items (chain of events) | An item can be created **as the result of another item** — a semantic chain-of-events link, deliberately not parent-child and not a blocking dependency. Model: `ItemSchema.followedFrom: Uid` carried by the new item only (the `recurrenceOf` pattern, §5.2) — the predecessor is never written, so done/cancelled/imported freeze rules hold untouched, and the reverse direction ("its follow-ons") is computed by scanning, never stored. Creation: from any item's card (**+ add follow-on**, hidden on series templates — they never "happen"; any status accepted) or `tada add --after <uid>`; the new item starts afloat and **inherits the predecessor's tags** (typed `#tags` merge in, deduped); on creation its card opens on top of the stack (Escape unwinds back). Browsing: the card gains a "follows" meta row (click opens the predecessor; sync-removed links render a muted "(missing item)") + a follow-ons list, and timeline rows carry muted chain glyphs (↳ / ⤷n; done rows count-only) backed by the `chains` op — one scan returning uid→count, one shared query. Single predecessor per follow-on (fan-out allowed, no fan-in); links are set at creation only — no attach/detach (confirmed 2026-10-20) |
 | 33 | Deferred items render on the timeline | **All items must be accessible.** The future timeline is where items live when they should not clutter the floating frame — so `defer` parks an item on its `appearAfter` day in the timeline instead of making it invisible: the item renders in that day's group as a distinct undated row (no time in the gutter, muted card marked "deferred — surfaces today"), never inside the scheduled list; from the date onwards it floats as usual. Search and the item card reach any item regardless of defer state. Supersedes the earlier "hidden from frame *and* timeline" semantics, which left deferred items fully invisible until their date (reported 2026-10-21: an item deferred to 5 Nov was nowhere in the UI; spec corrected same day, build pending) |
+| 34 | Tag affordances: pill + picker | The item card's always-visible full-width "add tag…" input took more room than a tag ever needs and gave no hint where typed tags would land — replaced by a compact **+ tag** pill at the end of the tags row (1Password's tags pattern); opening it swaps in a short input plus a dropdown of tags already in use, backed by a new dispatcher `tags` op (one scan over live items + templates → tag→count, like `chains`; snapshots skipped). Suggestions exclude the item's own tags, rank exact > prefix > substring then most-used first, cap at 8; Enter picks the highlighted suggestion or adds free text (a "no tags match — enter adds it" hint covers the miss case), ↑/↓ moves, Escape/click-away collapses. The scan is fetched only while a picker is open; every mutation's refetch wave keeps it current (reported 2026-10-21, built same day) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
