@@ -7,10 +7,19 @@
  * network-first — deploys are picked up immediately — falling back to the
  * cached shell only when offline.
  *
+ * v2 adds the dead-session escape (§10.36): behind Cloudflare Access an
+ * expired session makes the edge 302 navigations to the cross-origin login
+ * page, which a service-worker fetch can neither follow nor display — that
+ * used to land users on the cached shell with every query failing. Now the
+ * navigation handler classifies failures with a redirect:'manual' probe (an
+ * opaqueredirect is the auth signature) and lets the request THROW, paired
+ * with passThroughOnException(): the browser then handles the navigation
+ * natively and follows the 302 to the login page like a SW-less load.
+ *
  * Bump VERSION when the shell strategy changes; activate clears old caches.
  * Built assets' hashed names make stale runtime entries harmless.
  */
-const VERSION = 'v1'
+const VERSION = 'v2'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -53,6 +62,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (PASS_THROUGH.has(url.pathname)) return // network only — never cached
   if (req.mode === 'navigate') {
+    // If the nav handler throws (dead Access session, §10.36), hand the
+    // navigation back to the browser — natively it follows the edge's 302 to
+    // the Access login page, which a SW fetch can neither follow nor show.
+    if (event.passThroughOnException) event.passThroughOnException()
     event.respondWith(networkFirstNavigation(req))
     return
   }
@@ -67,7 +80,15 @@ self.addEventListener('fetch', (event) => {
   // anything else (none today) falls through to the network
 })
 
-/** Deploy-fresh navigations; the cached shell answers only when offline. */
+/** The auth-redirect signature: with redirect:'manual' an edge 302 to the
+ *  cross-origin Access login surfaces as an opaque redirect (status 0). */
+function isAuthRedirect(res) {
+  return res.type === 'opaqueredirect' || res.status === 0
+}
+
+/** Deploy-fresh navigations; the cached shell answers only when offline —
+ *  never when the Access session is dead (that answer would hide the login
+ *  page forever, §10.36). */
 async function networkFirstNavigation(req) {
   try {
     const fresh = await fetch(req)
@@ -75,16 +96,31 @@ async function networkFirstNavigation(req) {
     if (fresh.ok) {
       const cache = await caches.open(SHELL_CACHE)
       await cache.put(SHELL_URL, fresh.clone())
+      return fresh
     }
-    return fresh
+    if (fresh.type !== 'opaque' && fresh.type !== 'opaqueredirect' && fresh.status !== 0) return fresh
+    // opaque navigation response — same dead-session signature; probe below
   } catch {
-    const cached = (await caches.open(SHELL_CACHE).then((c) => c.match(SHELL_URL))) ?? (await caches.match(SHELL_URL))
-    if (cached) return cached
-    return new Response('tada is offline and has no cached shell', {
-      status: 503,
-      headers: { 'content-type': 'text/plain; charset=utf-8' },
-    })
+    // network error — either offline or the auth redirect; probe below
   }
+  // Classify the failure: a manual-redirect probe that comes back opaque
+  // means the edge is bouncing us to the login → throw into
+  // passThroughOnException() so the browser navigates natively. A probe that
+  // fails outright means genuinely offline → cached shell as always.
+  try {
+    const probe = await fetch(req, { redirect: 'manual', cache: 'no-store' })
+    if (isAuthRedirect(probe)) {
+      throw new Error('auth-required')
+    }
+  } catch (e) {
+    if (e && e.message === 'auth-required') throw e
+  }
+  const cached = (await caches.open(SHELL_CACHE).then((c) => c.match(SHELL_URL))) ?? (await caches.match(SHELL_URL))
+  if (cached) return cached
+  return new Response('tada is offline and has no cached shell', {
+    status: 503,
+    headers: { 'content-type': 'text/plain; charset=utf-8' },
+  })
 }
 
 /** Cache-first with a background refresh so updates land on the next load. */

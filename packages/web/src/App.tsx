@@ -20,6 +20,7 @@ import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
 import { api } from './lib/api.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
+import { setSessionExpiredHandler } from './lib/session.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
 const queryClient = new QueryClient()
@@ -38,6 +39,8 @@ function Shell() {
   /** follow-on pick mode (§10.35): non-null = timeline title-clicks pick the
    *  link's other end; the panel stack is cleared so the timeline is the view */
   const [pick, setPick] = useState<PickRequest | null>(null)
+  /** Cloudflare Access session died (§10.36): raise the re-auth banner */
+  const [authDead, setAuthDead] = useState(false)
   const topbarRef = useRef<HTMLElement>(null)
   const qc = useQueryClient()
 
@@ -69,6 +72,7 @@ function Shell() {
       setStack([]) // pick happens on the timeline, not over a card
       setPick(req)
     })
+    setSessionExpiredHandler(() => setAuthDead(true))
   }, [])
 
   const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
@@ -219,6 +223,15 @@ function Shell() {
           </span>
           <Button size="sm" onClick={() => setPick(null)}>
             cancel
+          </Button>
+        </div>
+      )}
+
+      {authDead && (
+        <div className="pick-banner auth-banner" role="alert">
+          <span className="pick-banner-text">tada session expired — log in again to keep going</span>
+          <Button variant="primary" size="sm" onClick={() => window.location.assign('/')}>
+            log in
           </Button>
         </div>
       )}
