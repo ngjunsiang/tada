@@ -119,7 +119,7 @@ h4 {
 .detail-editline { margin: var(--sp-4) 0 var(--sp-2); }
 .detail-editline .ui-field { width: 100%; }
 .detail-notes-edit { width: 100%; resize: vertical; padding: var(--sp-2) var(--sp-4); }
-.detail-tags { display: flex; gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); }
+.detail-tags { display: flex; gap: var(--sp-4); flex-wrap: wrap; align-items: center; margin-bottom: var(--sp-4); }
 /* tag picker (§10.34): collapsed "+ tag" pill; open, a short input (tags are
    short) with the existing-tags dropdown anchored to it — no flex-grow, the
    full-width field read as a title box, not a tag affordance */

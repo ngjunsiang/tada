@@ -42,6 +42,19 @@ describe('ui primitives', () => {
     expect(screen.getByText('#week').className).toBe('ui-tag')
   })
 
+  it('Chip: as="button" + add is the interactive empty-slot variant (§10.34)', () => {
+    const onClick = vi.fn()
+    render(
+      <Chip tag add as="button" onClick={onClick}>
+        + tag
+      </Chip>,
+    )
+    const el = screen.getByRole('button', { name: '+ tag' })
+    expect(el.className).toBe('ui-tag ui-tag--add')
+    fireEvent.click(el)
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
   it('Card: kind and states map to classes', () => {
     const { container, rerender } = render(<Card kind="task">x</Card>)
     expect(container.firstElementChild!.className).toBe('ui-card ui-card--task')

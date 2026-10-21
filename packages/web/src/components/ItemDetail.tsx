@@ -275,9 +275,9 @@ export function ItemDetail({
                     )}
                   </form>
                 ) : (
-                  <Button size="sm" onClick={() => setAddingTag(true)}>
+                  <Chip tag add as="button" onClick={() => setAddingTag(true)}>
                     + tag
-                  </Button>
+                  </Chip>
                 ))}
               {item.source === 'ticktick' && item.tags.length > 0 && (
                 <span className="detail-tags-note">tags sync from ticktick</span>
