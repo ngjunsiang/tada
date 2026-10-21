@@ -37,7 +37,9 @@ Replaces the user's TickTick (migration source, see §10.15).
 - Timeline view: one vertical scroll where position is time — done days above,
   the now-line at center, future days below (§7.1).
 - Floating frame of undone items, anchored at the timeline's center.
-- Defer items until an appear-after date (hidden from frame *and* calendar before it).
+- Defer items until an appear-after date: off the floating frame before it, on
+  that day in the future timeline from it (§10.33) — no item is ever fully
+  invisible.
 - Focus flag: item pinned to the top of the floating frame.
 - Daily review: confirm happened / cancel / reschedule events; tasks complete via checkbox.
 - Immutable daily snapshots of finished items.
@@ -59,7 +61,7 @@ Replaces the user's TickTick (migration source, see §10.15).
 | **Item** | The atomic unit. A JSCalendar-style (RFC 8984) event record, extended. `kind: task` = event with a checkbox; `kind: event` = plain event. |
 | **Floating** | An item with no `start`. Lives in the floating frame until scheduled or done. |
 | **Scheduled** | An item with `start` + `duration`. Occupies a slot on the timeline. |
-| **Deferred** | Any item with an `appearAfter` date. Hidden from frame and timeline until that date. |
+| **Deferred** | Any item with an `appearAfter` date. Hidden from the frame until that date; from it onwards the item renders on that day in the future timeline, distinguished from scheduled items (§10.33), and floats as usual once the date arrives. |
 | **Focus** | Flag on floating items; sorts them to the top of the frame. |
 | **Series** | A template item carrying a `recurrenceRule`. Rendered as upcoming occurrences. |
 | **Review** | Per-day reconciliation pass: confirm, cancel, reschedule, float. |
@@ -166,7 +168,7 @@ floating ──schedule──▶ scheduled ──done──▶ done (enters snap
    │                      ├─rollover, not done──▶ floating (+ recovery marker)
    │                      ├─unschedule (manual, tasks)──▶ floating (slot cleared, no marker)
    │                      ├─review: reschedule──▶ scheduled (new slot + log)
-   └─defer (appearAfter)─ ▴ hidden until date
+   └─defer (appearAfter)─ ▴ off the frame until date, then on that day's rail
                            └─review: didn't happen (events)──▶ cancelled
 ```
 
@@ -240,8 +242,9 @@ views below describe the shipped UI.
 
 - The rail reads, top to bottom: past days (done entries only) → the **now
   divider** → the floating frame ("afloat", §7.2) → future days (scheduled
-  items + occurrences) → the window edge. Today renders on **both sides** of
-  the frame: its done entries above, its remaining undone schedule below.
+  items, occurrences, and deferred items on their date) → the window edge.
+  Today renders on **both sides** of the frame: its done entries above, its
+  remaining undone schedule below.
 - Opening position: the user's last scroll spot for the day (position memory,
   §10.22), else the now-line centered. The now-pill (below) is the only
   jump-to-now control.
@@ -263,7 +266,12 @@ views below describe the shipped UI.
   the item's previous time, else 09:00); a scheduled task drags back onto the
   frame to unschedule. Drop targets highlight.
 - Items with `appearAfter` render only from that date onwards, even if their
-  `start` is further out.
+  `start` is further out. A deferred floating item — no `start` — renders on
+  its `appearAfter` day as a distinct row, visually separated from scheduled
+  items: no time in the gutter, a muted card marked "deferred — surfaces
+  today" (checkbox and chain glyphs intact); clicking opens the item card.
+  The future timeline is where items live when they should not clutter the
+  frame — defer parks an item there without making it invisible (§10.33).
 - **Sticky day header:** the label and a per-day **+** pin while the day's
   cards scroll beneath them (scrim + blur keeps them legible). The + opens an
   inline add form **in the header slot itself** — time + title, controls on the
@@ -297,7 +305,8 @@ views below describe the shipped UI.
   notes glyph, ★ focus; tags render under the title. Clicking a row opens the
   item card (§7.5) — the frame holds **no** scheduling controls of its own
   (§10.18: the card is the single action surface).
-- Deferred items are hidden until their date.
+- Deferred items are hidden from the frame until their date; they render on
+  that day in the future timeline instead (§7.1, §10.33).
 
 ### 7.3 Review
 
@@ -332,7 +341,8 @@ views below describe the shipped UI.
   "schedule" for floating items and "reschedule" for scheduled ones.
 - **Unschedule ↩** (scheduled tasks only): back to the floating frame, slot
   silently cleared, duration kept (§10.16).
-- **Defer until** (floating tasks only): hide until a date (appear-after).
+- **Defer until** (floating tasks only): off the frame until a date
+  (appear-after); the item shows on that day in the future timeline (§10.33).
 - **Tags row**: tag chips render under the title. On editable items — the
   same freeze as title/notes (§10.26) — each chip carries a remove ×, and an
   "add tag…" input sits at the end of the row; updates land through the
@@ -502,6 +512,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 30 | Auto-retract notifications | Reminder pushes were fire-and-forget — an item completed after its reminder fired (usually via a TickTick sync) left the tray entry until manual dismissal. The §6.5 sweep now also retracts: a fired slot whose item has since finished (done/cancelled, or the file vanished) gets one silent `{type:'retract'}` push (TTL 24h) and the service worker closes matching tray entries by tag — no visible flash. Series slots resolve against their materialized occurrence; a deleted template retracts outright. Same state.json (`retractedAt` marks), same at-most-once posture; legacy plain-string marks normalize on read. Scope is done/cancelled/deleted only (a rescheduled item's old slot stays); in-app control comes with app settings (confirmed 2026-10-17) |
 | 31 | Notes: interpret markdown escapes pull-side | TickTick note fields are Markdown **source** — its app renders `\(` as `(`, so a WhatsApp paste carrying LaTeX-style `\(…\)` delimiters displays clean in TickTick but showed the raw backslashes in tada's plain-text notes (exactly 2 of 10,237 store items, both synced 2026-10-17 — see the issue archive). The sync now unescapes markdown punctuation escapes in `desc`/`content`/checklist bullets on pull (`notesOf`), so the store holds what TickTick displays. **Going forward only** — existing rows stay as imported (user decision; both affected items are done history). tada never writes notes back, so no master-wins conflict |
 | 32 | Follow-on items (chain of events) | An item can be created **as the result of another item** — a semantic chain-of-events link, deliberately not parent-child and not a blocking dependency. Model: `ItemSchema.followedFrom: Uid` carried by the new item only (the `recurrenceOf` pattern, §5.2) — the predecessor is never written, so done/cancelled/imported freeze rules hold untouched, and the reverse direction ("its follow-ons") is computed by scanning, never stored. Creation: from any item's card (**+ add follow-on**, hidden on series templates — they never "happen"; any status accepted) or `tada add --after <uid>`; the new item starts afloat and **inherits the predecessor's tags** (typed `#tags` merge in, deduped); on creation its card opens on top of the stack (Escape unwinds back). Browsing: the card gains a "follows" meta row (click opens the predecessor; sync-removed links render a muted "(missing item)") + a follow-ons list, and timeline rows carry muted chain glyphs (↳ / ⤷n; done rows count-only) backed by the `chains` op — one scan returning uid→count, one shared query. Single predecessor per follow-on (fan-out allowed, no fan-in); links are set at creation only — no attach/detach (confirmed 2026-10-20) |
+| 33 | Deferred items render on the timeline | **All items must be accessible.** The future timeline is where items live when they should not clutter the floating frame — so `defer` parks an item on its `appearAfter` day in the timeline instead of making it invisible: the item renders in that day's group as a distinct undated row (no time in the gutter, muted card marked "deferred — surfaces today"), never inside the scheduled list; from the date onwards it floats as usual. Search and the item card reach any item regardless of defer state. Supersedes the earlier "hidden from frame *and* timeline" semantics, which left deferred items fully invisible until their date (reported 2026-10-21: an item deferred to 5 Nov was nowhere in the UI; spec corrected same day, build pending) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 
