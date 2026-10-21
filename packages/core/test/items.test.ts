@@ -108,6 +108,42 @@ test('defer hides item from frame until the date', async () => {
   assert.equal(later.items.length, 1)
 })
 
+test('deferred items surface on their date in the day view, outside scheduled (§10.33)', async () => {
+  const store = new InMemoryStore()
+  const d = await addItem(store, 'Surfaces 11th', { defer: '2026-10-11' })
+  await addItem(store, 'Other deferred', { defer: '2026-10-12' })
+
+  // on the date: a deferred row; never in the scheduled list (no slot exists)
+  const on = await run(store, { op: 'list', args: { day: '2026-10-11' } })
+  if (on.type !== 'day') throw new Error('bad type')
+  assert.deepEqual(on.day.deferred.map((i) => i.uid), [d.uid])
+  assert.equal(on.day.scheduled.length, 0)
+
+  // before it, or on a day belonging to another deferral: absent
+  const before = await run(store, { op: 'list', args: { day: '2026-10-10' } })
+  if (before.type !== 'day') throw new Error('bad type')
+  assert.equal(before.day.deferred.length, 0)
+  const other = await run(store, { op: 'list', args: { day: '2026-10-12' } })
+  if (other.type !== 'day') throw new Error('bad type')
+  assert.equal(other.day.deferred.length, 1)
+
+  // once scheduled onto the surface date it occupies a slot instead
+  await run(store, { op: 'schedule', args: { ref: d.uid, when: '2026-10-11T10:00' } })
+  const after = await run(store, { op: 'list', args: { day: '2026-10-11' } })
+  if (after.type !== 'day') throw new Error('bad type')
+  assert.deepEqual(after.day.scheduled.map((i) => i.uid), [d.uid])
+  assert.equal(after.day.deferred.length, 0)
+
+  // done and cancelled items never render as deferred rows
+  const doneItem = await addItem(store, 'Done before surfacing', { defer: '2026-10-14' })
+  await run(store, { op: 'done', args: { ref: doneItem.uid } })
+  const cancelled = await addItem(store, 'Cancelled before surfacing', { defer: '2026-10-14' })
+  await run(store, { op: 'cancel', args: { ref: cancelled.uid } })
+  const day14 = await run(store, { op: 'list', args: { day: '2026-10-14' } })
+  if (day14.type !== 'day') throw new Error('bad type')
+  assert.equal(day14.day.deferred.length, 0)
+})
+
 test('done: writes snapshot entry, leaves frame, freezes item', async () => {
   const store = new InMemoryStore()
   const t = await addItem(store, 'Finish PRD', { tags: ['writing'] })

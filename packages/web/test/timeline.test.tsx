@@ -62,6 +62,7 @@ function mockDays(scheduledToday: Item[] = []) {
     day: {
       date: day,
       scheduled: day === TODAY ? scheduledToday : [],
+      deferred: [],
       occurrences: [],
       done: day === YDAY ? [doneEntry] : [],
     },
@@ -234,6 +235,66 @@ describe('vertical timeline', () => {
     await waitFor(() =>
       expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', tags: ['checkup'], start: `${tomorrow}T14:30` }),
     )
+  })
+})
+
+describe('deferred items on the future rail (§10.33)', () => {
+  const TARGET = addDays(TODAY, 3)
+
+  it('a deferred item renders as a distinct undated row on its day, outside the scheduled list', async () => {
+    apiMock.listDay.mockImplementation(async (day: string) => ({
+      type: 'day',
+      date: day,
+      day: {
+        date: day,
+        scheduled:
+          day === TODAY
+            ? [makeItem({ title: 'Timed today', start: `${TODAY}T09:00` })]
+            : day === TARGET
+              ? [makeItem({ title: 'Timed later', start: `${TARGET}T08:00` })]
+              : [],
+        deferred: day === TARGET ? [makeItem({ uid: 'dddd1111-deferred-uid', title: 'Selarang follow-up', appearAfter: TARGET })] : [],
+        occurrences: [],
+        done: day === YDAY ? [doneEntry] : [],
+      },
+    }))
+    const { container } = render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('Selarang follow-up')
+
+    const section = container.querySelector(`[data-day="${TARGET}"]`)!
+    const card = screen.getByText('Selarang follow-up').closest('.tl-card')!
+    expect(section.contains(card)).toBe(true)
+    // muted + marked, clearly distinct from the scheduled kind palette
+    expect(card.className).toContain('is-muted')
+    expect(screen.getByText('deferred — surfaces today')).toBeDefined()
+    // undated: gutter dot, and the row sorts after the timed ones
+    expect(card.closest('.tl-row')!.querySelector('.tl-time')!.textContent).toBe('·')
+    const rows = [...section.querySelectorAll('.tl-items .tl-row')]
+    expect(rows.at(-1)!.textContent).toContain('Selarang follow-up')
+    const timedAt = rows.findIndex((r) => r.textContent!.includes('Timed later'))
+    expect(timedAt).toBeGreaterThanOrEqual(0)
+    expect(timedAt).toBeLessThan(rows.length - 1)
+  })
+
+  it('on the surface date itself the frame holds the item — no deferred row on today', async () => {
+    apiMock.listDay.mockImplementation(async (day: string) => ({
+      type: 'day',
+      date: day,
+      day: {
+        date: day,
+        scheduled: [],
+        deferred: day === TODAY ? [makeItem({ appearAfter: TODAY })] : [],
+        occurrences: [],
+        done: day === YDAY ? [doneEntry] : [],
+      },
+    }))
+    const { container } = render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('yesterday thing')
+
+    for (const section of [...container.querySelectorAll('.tl-day')].filter((s) => s.getAttribute('data-day') === TODAY)) {
+      expect(section.textContent).not.toContain('Finish EOY P1 Q3 marking')
+    }
+    expect(screen.queryByText('deferred — surfaces today')).toBeNull()
   })
 })
 

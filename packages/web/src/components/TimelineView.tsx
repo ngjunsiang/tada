@@ -221,6 +221,44 @@ function OccurrenceCard({ occ }: { occ: Occurrence }) {
   )
 }
 
+/** Deferred row (PRD §10.33): a floating item parked on its appearAfter day —
+ *  undated and dimmed, distinct from scheduled cards; nothing is invisible.
+ *  The card stays the single action surface (schedule/undefers live there). */
+function DeferredCard({ item }: { item: Item }) {
+  const complete = useDoneMutation()
+  return (
+    <Card kind={item.kind === 'event' ? 'event' : 'task'} muted className="tl-card">
+      {item.kind === 'event' ? (
+        <span className="ui-dot" aria-label="event" />
+      ) : (
+        <Check
+          aria-label="mark done"
+          onClick={(e) => {
+            e.stopPropagation()
+            complete.mutate(item.uid)
+          }}
+        />
+      )}
+      <span className="ui-card-title clickable" title="click for detail" onClick={() => openDetail(item.uid)}>
+        {item.title}
+      </span>
+      {item.source === 'ticktick' && <TtMark />}
+      <ChainMarks uid={item.uid} followedFrom={item.followedFrom} />
+      {item.notes && (
+        <span className="notes-ico" title="has notes" aria-label="has notes">
+          ≡
+        </span>
+      )}
+      <Chip tone="neutral">deferred — surfaces today</Chip>
+      {item.tags.slice(0, 2).map((t) => (
+        <Chip key={t} tag>
+          #{t}
+        </Chip>
+      ))}
+    </Card>
+  )
+}
+
 function DoneRow({ e }: { e: SnapshotEntry }) {
   // snapshot entries carry no link fields, so only the follow-on count shows
   const chains = useChains()
@@ -332,6 +370,14 @@ function DayGroup({ date, variant }: { date: string; variant: 'past' | 'future' 
           time: hhmm(occ.start),
           node: <OccurrenceCard occ={occ} />,
         })
+      }
+      // Deferred items surface on their date (PRD §10.33) as distinct undated
+      // rows after the timed ones — never inside the scheduled list. On today
+      // itself the frame above already holds them, so only future days render.
+      if (variant === 'future' && date !== todayLocal()) {
+        for (const it of data.deferred ?? []) {
+          rows.push({ key: `d-${it.uid}`, node: <DeferredCard item={it} /> })
+        }
       }
       rows.sort((a, b) => (a.time ?? '99:99').localeCompare(b.time ?? '99:99'))
     }

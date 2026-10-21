@@ -84,7 +84,7 @@ describe('--topbar-h wiring (stand-in: browser e2e owns real layout)', () => {
   it('publishes the topbar height up front, watches the bar, tracks resizes, and stops on unmount', () => {
     ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver = CapturingResizeObserver
     apiMock.listFloating.mockResolvedValue({ type: 'floating', items: [] })
-    apiMock.listDay.mockResolvedValue({ type: 'day', day: { scheduled: [], occurrences: [], done: [] } })
+    apiMock.listDay.mockResolvedValue({ type: 'day', day: { scheduled: [], deferred: [], occurrences: [], done: [] } })
 
     const { unmount } = render(withClient(<App />))
 
@@ -188,7 +188,7 @@ describe('now pill invariants (stand-in: browser e2e owns real scroll geometry)'
 
   it('the topbar has no ⊙ now control — the pill owns jump-to-now', () => {
     apiMock.listFloating.mockResolvedValue({ type: 'floating', items: [] })
-    apiMock.listDay.mockResolvedValue({ type: 'day', day: { scheduled: [], occurrences: [], done: [] } })
+    apiMock.listDay.mockResolvedValue({ type: 'day', day: { scheduled: [], deferred: [], occurrences: [], done: [] } })
     render(withClient(<App />))
     expect(screen.queryByTitle('scroll back to now')).toBeNull()
     // and with now on screen (jsdom geometry is all zeros) the pill is hidden too

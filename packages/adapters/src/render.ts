@@ -60,7 +60,7 @@ function section(title: string, lines: string[]): string[] {
   return [bold(title), ...lines.map((l) => `  ${l}`), '']
 }
 
-function renderDayParts(day: { scheduled: Item[]; occurrences: Occurrence[]; done: { uid: string; title: string; completedAt: string; tags: string[] }[] }): string[] {
+function renderDayParts(day: { scheduled: Item[]; deferred?: Item[]; occurrences: Occurrence[]; done: { uid: string; title: string; completedAt: string; tags: string[] }[] }, opts: { skipDeferred?: boolean } = {}): string[] {
   const out: string[] = []
   out.push(...section(`scheduled (${day.scheduled.length})`, day.scheduled.map(itemLine)))
   if (day.occurrences.length > 0) {
@@ -71,6 +71,11 @@ function renderDayParts(day: { scheduled: Item[]; occurrences: Occurrence[]; don
       ),
     )
     out.push(dim('  (complete one with: tada done <uid>@<start>)'), '')
+  }
+  // deferred items surface on their date (PRD §10.33) — skipped in the `today`
+  // render, where the floating-frame section above already holds them
+  if (!opts.skipDeferred && day.deferred && day.deferred.length > 0) {
+    out.push(...section(`deferred — surfaces this day (${day.deferred.length})`, day.deferred.map(itemLine)))
   }
   out.push(...section(`done (${day.done.length})`, day.done.map(entryLine)))
   return out
@@ -158,7 +163,7 @@ export function renderResult(result: CommandResult): string {
         bold(`today ${result.date}`),
         '',
         ...section(`floating frame (${result.floating.length})`, result.floating.length ? result.floating.map(itemLine) : [dim('(empty)')]),
-        ...renderDayParts(result.day),
+        ...renderDayParts(result.day, { skipDeferred: true }),
       ].join('\n').trimEnd()
     case 'review':
       return renderReview(result.report).join('\n').trimEnd()
