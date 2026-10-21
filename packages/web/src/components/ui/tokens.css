@@ -41,6 +41,7 @@
   --done-dim: 0.55;
   --cancelled-dim: 0.45;
   --dragging-dim: 0.35;
+  --muted-dim: 0.7; /* parked but open — deferred rows (PRD §10.33) */
 
   /* --- toast (inverse surface) --- */
   --toast-bg: #2b2721;

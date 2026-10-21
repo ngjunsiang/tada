@@ -11,13 +11,16 @@ export interface CardProps extends HTMLAttributes<HTMLDivElement> {
   cancelled?: boolean
   /** mid-drag */
   dragging?: boolean
+  /** parked but open — deferred rows (PRD §10.33) */
+  muted?: boolean
 }
 
-export function Card({ kind = 'floating', done, cancelled, dragging, className, children, ...rest }: CardProps) {
+export function Card({ kind = 'floating', done, cancelled, dragging, muted, className, children, ...rest }: CardProps) {
   const cls = ['ui-card', kind !== 'floating' ? `ui-card--${kind}` : '']
   if (done) cls.push('is-done')
   if (cancelled) cls.push('is-cancelled')
   if (dragging) cls.push('is-dragging')
+  if (muted) cls.push('is-muted')
   if (className) cls.push(className)
   return (
     <div className={cls.filter(Boolean).join(' ')} {...rest}>

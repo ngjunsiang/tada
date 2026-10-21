@@ -46,13 +46,25 @@ export function floatingItems(items: Item[], today: LocalDate): Item[] {
 }
 
 export async function dayView(store: Store, day: LocalDate): Promise<ListDayResult> {
-  const scheduled = (await store.listItems())
+  const items = await store.listItems()
+  const scheduled = items
     .filter((i) => i.start && dayOf(i.start) === day && !isDeferred(i, day))
     .sort((a, b) => (a.start ?? '').localeCompare(b.start ?? '') || a.createdAt.localeCompare(b.createdAt))
+  // Deferred items surface on their appearAfter date (PRD §10.33): the future
+  // timeline hosts them so defer keeps the frame clear without hiding anything.
+  // Floating + open only — a scheduled item surfaces via its start slot instead.
+  const deferred = items
+    .filter((i) => !i.start && !i.completedAt && i.status !== 'cancelled' && i.appearAfter === day)
+    .sort(
+      (a, b) =>
+        Number(b.focus ?? false) - Number(a.focus ?? false) ||
+        b.createdAt.localeCompare(a.createdAt) ||
+        b.uid.localeCompare(a.uid),
+    )
   const occurrences = await occurrencesOnDay(store, day)
   const snap = await store.getSnapshot(day)
   const done = [...(snap?.entries ?? [])].sort((a, b) => a.completedAt.localeCompare(b.completedAt))
-  return { date: day, scheduled, occurrences, done }
+  return { date: day, scheduled, deferred, occurrences, done }
 }
 
 export async function handleList(store: Store, cmd: Command & { op: 'list' }, ctx: Ctx) {
@@ -73,6 +85,7 @@ export async function handleList(store: Store, cmd: Command & { op: 'list' }, ct
     const result = await dayView(store, day)
     if (a.tags) {
       result.scheduled = result.scheduled.filter((i) => hasAllTags(i.tags, a.tags))
+      result.deferred = result.deferred.filter((i) => hasAllTags(i.tags, a.tags))
       result.done = result.done.filter((e) => hasAllTags(e.tags, a.tags))
       // occurrences inherit template tags lazily; keep them unfiltered in v0.1
     }

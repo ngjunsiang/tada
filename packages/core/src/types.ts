@@ -104,6 +104,10 @@ export interface Occurrence {
 export type ListDayResult = {
   date: string
   scheduled: Item[]
+  /** Deferred floating items surfacing on this date (PRD §10.33): open, no
+   *  `start`, `appearAfter === date`. A distinct undated rail row — never
+   *  inside `scheduled`. */
+  deferred: Item[]
   occurrences: Occurrence[]
   done: SnapshotEntry[]
 }

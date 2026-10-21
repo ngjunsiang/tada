@@ -37,6 +37,7 @@ function seededClient(): QueryClient {
     day: {
       date: TODAY,
       scheduled: [makeItem({ uid: 'cccc5555-slotted-today', start: `${TODAY}T09:00`, title: 'slotted today' })],
+      deferred: [],
       occurrences: [],
       done: [{ uid: 'eeee2222-already-done', kind: 'task', title: 'earlier', completedAt: `${TODAY}T08:00`, tags: [] }],
     },
@@ -46,6 +47,7 @@ function seededClient(): QueryClient {
     day: {
       date: '2026-10-14',
       scheduled: [makeItem({ uid: 'dddd3333-tomorrow', title: 'elsewhere', start: '2026-10-14T10:00' })],
+      deferred: [],
       occurrences: [],
       done: [],
     },
@@ -85,7 +87,7 @@ describe('applyOptimisticDone', () => {
     const todayCopy = makeItem({ uid: slotUid, title: 'moved onto today', start: `${TODAY}T09:00`, duration: 'PT30M' })
     qc.setQueryData<DayResult>(['day', TODAY], {
       type: 'day',
-      day: { date: TODAY, scheduled: [todayCopy], occurrences: [], done: [] },
+      day: { date: TODAY, scheduled: [todayCopy], deferred: [], occurrences: [], done: [] },
     })
 
     const rollback = applyOptimisticDone(qc, slotUid, NOW)
@@ -111,6 +113,7 @@ describe('applyOptimisticDone', () => {
       day: {
         date: TODAY,
         scheduled: [],
+        deferred: [],
         occurrences: [],
         done: [{ uid: UID, kind: 'task', title: makeItem().title, completedAt: NOW, tags: [] }],
       },
