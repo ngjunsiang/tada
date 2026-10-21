@@ -120,8 +120,25 @@ h4 {
 .detail-editline .ui-field { width: 100%; }
 .detail-notes-edit { width: 100%; resize: vertical; padding: var(--sp-2) var(--sp-4); }
 .detail-tags { display: flex; gap: var(--sp-4); flex-wrap: wrap; margin-bottom: var(--sp-4); }
-.detail-tagadd { flex: 1 1 6.5rem; min-width: 6.5rem; }
-.detail-tagadd .ui-field { width: 100%; }
+/* tag picker (§10.34): collapsed "+ tag" pill; open, a short input (tags are
+   short) with the existing-tags dropdown anchored to it — no flex-grow, the
+   full-width field read as a title box, not a tag affordance */
+.detail-tagadd { position: relative; }
+.detail-tagadd .ui-field { width: 9ch; }
+.tagadd-menu {
+  position: absolute; top: calc(100% + 2px); left: 0; z-index: 5;
+  min-width: 11rem; max-height: 11.5rem; overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md);
+  box-shadow: var(--shadow-2); padding: var(--sp-2);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.tagadd-opt {
+  background: none; border: none; text-align: left; cursor: pointer;
+  font: inherit; font-size: var(--fs-md); color: var(--ink);
+  padding: var(--sp-3) var(--sp-4); border-radius: var(--r-sm);
+}
+.tagadd-opt:hover, .tagadd-opt.is-hi { background: var(--bg); }
+.tagadd-hint { font-size: var(--fs-sm); color: var(--muted); padding: var(--sp-3) var(--sp-4); }
 .detail-tags-note { font-size: var(--fs-sm); color: var(--muted); align-self: center; }
 .detail-meta { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
 .meta-row { display: flex; gap: var(--sp-5); padding: var(--sp-1) 0; font-size: var(--fs-md); }

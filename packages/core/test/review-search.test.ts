@@ -79,3 +79,16 @@ test('search spans live items, series templates, and snapshots', async () => {
   assert.deepEqual(done.hits.map((h) => h.source).sort(), ['item', 'snapshot'])
   assert.equal(done.hits.find((h) => h.source === 'snapshot')?.date, '2026-10-09')
 })
+
+test('tags scan counts tags across live items and templates (§10.34)', async () => {
+  const store = new InMemoryStore()
+  const ctx = makeCtx('2026-10-21T09:00')
+  await run(store, { op: 'add', args: { title: 'Milk', tags: ['errand', 'buy'] } }, ctx)
+  await run(store, { op: 'add', args: { title: 'Keys', tags: ['errand'] } }, ctx)
+  // a series template's tags count too — occurrences inherit them
+  await run(store, { op: 'add', args: { title: 'Bin day', tags: ['errand'], rrule: 'FREQ=WEEKLY;BYDAY=MO' } }, ctx)
+
+  const r = await run(store, { op: 'tags', args: {} }, ctx)
+  if (r.type !== 'tags') throw new Error('bad type')
+  assert.deepEqual(r.counts, { errand: 3, buy: 1 })
+})

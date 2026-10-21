@@ -85,6 +85,15 @@ test('POST /cmd add → list → done round-trips through the dispatcher', async
   assert.equal(chainsBody.result.type, 'chains')
   assert.equal(chainsBody.result.counts[uid], 1)
 
+  // tag scan (§10.34): tag → count across live items, picker fodder
+  const tagged = await post('add', { title: 'serve tagged', tags: ['errand'] })
+  assert.equal(tagged.status, 200)
+  const tags = await post('tags', {})
+  assert.equal(tags.status, 200)
+  const tagsBody = (await tags.json()) as { result: { type: string; counts: Record<string, number> } }
+  assert.equal(tagsBody.result.type, 'tags')
+  assert.ok((tagsBody.result.counts.errand ?? 0) >= 1)
+
 })
 
 test('command errors map to status codes: validation 400, not_found 404, conflict 409', async () => {

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { Item } from '@tada/core'
 import { Button, Check, Chip, Input } from './ui/index.js'
-import { useShow, useTadaMutation } from '../hooks.js'
+import { useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { addDays, hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
-import { parseTagTokens } from '../lib/tags.js'
+import { parseTagTokens, suggestTags } from '../lib/tags.js'
 
 /** Naive "2026-10-13T09:16" → "Tue 2026-10-13 · 09:16". */
 const stamp = (naive: string) => `${labelDate(naive.slice(0, 10))} · ${hhmm(naive)}`
@@ -59,6 +59,8 @@ export function ItemDetail({
   const [editTitle, setEditTitle] = useState('')
   const [editNotes, setEditNotes] = useState('')
   const [newTag, setNewTag] = useState('')
+  const [addingTag, setAddingTag] = useState(false)
+  const [hiTag, setHiTag] = useState(0)
   const [addingFollowon, setAddingFollowon] = useState(false)
   const [newFollowon, setNewFollowon] = useState('')
   const [when, setWhen] = useState('09:00')
@@ -134,6 +136,10 @@ export function ItemDetail({
   const canFollowon = Boolean(item && !isTemplate)
   // only the show op enriches with chain data; other item results carry none
   const followons = q.data?.followons ?? []
+  // tag picker (§10.34): suggestions come from the store's tag→count scan,
+  // fetched only while the picker is open
+  const tagsQ = useTags(addingTag)
+  const tagSuggestions = suggestTags(tagsQ.data?.counts ?? {}, item?.tags ?? [], newTag)
 
   const body = (
     <>
@@ -191,26 +197,88 @@ export function ItemDetail({
                   #{t}
                 </Chip>
               ))}
-              {canEdit && (
-                <form
-                  className="detail-tagadd"
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    const t = newTag.trim()
-                    if (!t) return
-                    tag.mutate({ ref: item.uid, action: 'add', tag: t })
-                    setNewTag('')
-                  }}
-                >
-                  <Input
-                    size="sm"
-                    placeholder="add tag…"
-                    aria-label="add tag"
-                    value={newTag}
-                    onChange={(e) => setNewTag(e.target.value)}
-                  />
-                </form>
-              )}
+              {canEdit &&
+                (addingTag ? (
+                  <form
+                    className="detail-tagadd"
+                    onBlur={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setAddingTag(false)
+                        setNewTag('')
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault()
+                        setHiTag((i) => Math.min(i + 1, tagSuggestions.length - 1))
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault()
+                        setHiTag((i) => Math.max(i - 1, 0))
+                      } else if (e.key === 'Escape') {
+                        setAddingTag(false)
+                        setNewTag('')
+                      }
+                    }}
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      // picker-standard enter: a highlighted suggestion wins,
+                      // typed free text is the fallback (the exact/prefix
+                      // ranking keeps that honest)
+                      const picked =
+                        tagSuggestions.length > 0
+                          ? tagSuggestions[Math.min(hiTag, tagSuggestions.length - 1)]
+                          : newTag.trim()
+                      if (!picked) return
+                      tag.mutate({ ref: item.uid, action: 'add', tag: picked })
+                      setNewTag('')
+                      setHiTag(0)
+                    }}
+                  >
+                    <Input
+                      size="sm"
+                      placeholder="add tag…"
+                      aria-label="add tag"
+                      value={newTag}
+                      onChange={(e) => {
+                        setNewTag(e.target.value)
+                        setHiTag(0)
+                      }}
+                      autoFocus
+                    />
+                    {tagSuggestions.length > 0 ? (
+                      <div className="tagadd-menu" role="listbox" aria-label="existing tags">
+                        {tagSuggestions.map((t, i) => (
+                          <button
+                            key={t}
+                            type="button"
+                            role="option"
+                            aria-selected={i === hiTag}
+                            aria-label={`add tag ${t}`}
+                            className={`tagadd-opt${i === Math.min(hiTag, tagSuggestions.length - 1) ? ' is-hi' : ''}`}
+                            // mousedown, not click: keeps focus in the input so
+                            // the blur-close never eats the pick
+                            onMouseDown={(e) => {
+                              e.preventDefault()
+                              tag.mutate({ ref: item.uid, action: 'add', tag: t })
+                              setNewTag('')
+                              setHiTag(0)
+                            }}
+                          >
+                            #{t}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      newTag.trim() !== '' && (
+                        <div className="tagadd-menu tagadd-hint">no tags match — enter adds it</div>
+                      )
+                    )}
+                  </form>
+                ) : (
+                  <Button size="sm" onClick={() => setAddingTag(true)}>
+                    + tag
+                  </Button>
+                ))}
               {item.source === 'ticktick' && item.tags.length > 0 && (
                 <span className="detail-tags-note">tags sync from ticktick</span>
               )}

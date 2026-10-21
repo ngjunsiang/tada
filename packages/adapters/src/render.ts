@@ -179,5 +179,10 @@ export function renderResult(result: CommandResult): string {
         ...entries.sort(([a], [b]) => a.localeCompare(b)).map(([uid, n]) => `  ${dim(uid8(uid))}  ↳×${n}`),
       ].join('\n')
     }
+    case 'tags': {
+      const entries = Object.entries(result.counts)
+      if (entries.length === 0) return dim('no tags in use')
+      return [bold(`tags (${entries.length})`), ...entries.sort(([a], [b]) => a.localeCompare(b)).map(([t, n]) => `  #${t}  ${dim(`×${n}`)}`)].join('\n')
+    }
   }
 }

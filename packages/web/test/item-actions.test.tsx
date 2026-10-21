@@ -16,6 +16,7 @@ vi.mock('../src/lib/api.js', () => ({
     cancel: vi.fn(),
     edit: vi.fn(),
     tag: vi.fn(),
+    tags: vi.fn(),
     add: vi.fn(),
     show: vi.fn(),
     listDay: vi.fn(),
@@ -159,13 +160,29 @@ describe('unified item detail card', () => {
     expect(screen.queryByRole('button', { name: 'edit title and notes' })).toBeNull()
   })
 
-  it('tada-created item: tags gain a remove × and an add-tag input', async () => {
+  it('tada-created item: tags gain a remove × and a + tag pill that opens the picker', async () => {
+    apiMock.tags.mockResolvedValue({ type: 'tags', counts: { home: 2 } })
     await renderDetail(makeItem({ tags: ['buy', 'errand'] }))
     fireEvent.click(screen.getByRole('button', { name: 'remove tag buy' }))
     await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'remove', 'buy'))
-    fireEvent.change(screen.getByLabelText('add tag'), { target: { value: 'home' } })
-    fireEvent.submit(screen.getByLabelText('add tag').closest('form')!)
+    // collapsed affordance is a pill; the input only exists once it's open
+    expect(screen.queryByLabelText('add tag')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '+ tag' }))
+    const input = screen.getByLabelText('add tag') as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'home' } })
+    fireEvent.submit(input.closest('form')!)
     await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'add', 'home'))
+  })
+
+  it('tag picker: existing tags drop down, tags on the item excluded, click adds', async () => {
+    apiMock.tags.mockResolvedValue({ type: 'tags', counts: { home: 2, ops: 5, errand: 1 } })
+    await renderDetail(makeItem({ tags: ['errand'] }))
+    fireEvent.click(screen.getByRole('button', { name: '+ tag' }))
+    expect(await screen.findByRole('option', { name: 'add tag home' })).toBeDefined()
+    expect(screen.getByRole('option', { name: 'add tag ops' })).toBeDefined()
+    expect(screen.queryByRole('option', { name: 'add tag errand' })).toBeNull()
+    fireEvent.mouseDown(screen.getByRole('option', { name: 'add tag ops' }))
+    await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'add', 'ops'))
   })
 
   it('ticktick-imported item: tags are read-only, with the sync note', async () => {
