@@ -68,6 +68,7 @@ export const api = {
   search: (query: string) => post('search', { query }) as Promise<SearchResult>,
   chains: () => post('chains', {}) as Promise<ChainsResult>,
   tags: () => post('tags', {}) as Promise<TagsResult>,
+  followon: (args: { ref: string; after?: string; detach?: boolean }) => post('followon', args) as Promise<ItemResult>,
   /** Manual TickTick sync — not a dispatcher op; its own serve bridge endpoint. */
   syncTickTick: async (): Promise<SyncTickTickResult> => {
     const res = await fetch('/sync/ticktick', { method: 'POST' })

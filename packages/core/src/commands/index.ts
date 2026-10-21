@@ -2,7 +2,7 @@ import type { Store } from '../store.js'
 import type { Ctx } from '../ctx.js'
 import type { Item, ListDayResult, ReviewReport, SearchHit, SnapshotEntry } from '../types.js'
 import { rolloverSweep } from '../rollover.js'
-import { handleAdd, handleCancel, handleDefer, handleDone, handleEdit, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
+import { handleAdd, handleCancel, handleDefer, handleDone, handleEdit, handleFollowon, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
 import { handleList, handleChains, handleTags, handleReview, handleSearch, handleShow } from './queries.js'
 
 export type Command =
@@ -22,6 +22,7 @@ export type Command =
   | { op: 'review'; args: { date?: string } }
   | { op: 'search'; args: { query: string } }
   | { op: 'chains'; args: Record<string, never> }
+  | { op: 'followon'; args: { ref: string; after?: string; detach?: boolean } }
   | { op: 'tags'; args: Record<string, never> }
 
 export type CommandResult =
@@ -80,6 +81,8 @@ export async function dispatch(store: Store, cmd: Command, ctx: Ctx): Promise<Co
       return await handleSearch(store, cmd)
     case 'chains':
       return await handleChains(store)
+    case 'followon':
+      return { type: 'item', item: await handleFollowon(store, cmd, ctx) }
     case 'tags':
       return await handleTags(store)
   }

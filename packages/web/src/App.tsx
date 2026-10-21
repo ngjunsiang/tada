@@ -8,7 +8,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Button, Tab } from './components/ui/index.js'
 import { ItemDetail } from './components/ItemDetail.js'
 import { PushButton } from './components/PushButton.js'
@@ -18,8 +18,9 @@ import { SyncButton } from './components/SyncButton.js'
 import { TimelineView } from './components/TimelineView.js'
 import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
 import { api } from './lib/api.js'
-import { setDetailHandler } from './lib/detail.js'
-import { setToastHandler } from './lib/toast.js'
+import { openDetail, setDetailHandler } from './lib/detail.js'
+import { setPickHandler, type PickRequest } from './lib/pick.js'
+import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
 const queryClient = new QueryClient()
 
@@ -34,7 +35,11 @@ function Shell() {
   const [toast, setToast] = useState<string | null>(null)
   const [dragging, setDragging] = useState<{ title: string } | null>(null)
   const [goDay, setGoDay] = useState<{ date: string; nonce: number } | null>(null)
+  /** follow-on pick mode (§10.35): non-null = timeline title-clicks pick the
+   *  link's other end; the panel stack is cleared so the timeline is the view */
+  const [pick, setPick] = useState<PickRequest | null>(null)
   const topbarRef = useRef<HTMLElement>(null)
+  const qc = useQueryClient()
 
   const wide = useMediaQuery(PANEL_QUERY)
   const today = useToday()
@@ -60,10 +65,38 @@ function Shell() {
   useEffect(() => {
     setToastHandler(showToast)
     setDetailHandler((uid) => setStack((s) => [...s, { type: 'detail', uid }]))
+    setPickHandler((req) => {
+      setStack([]) // pick happens on the timeline, not over a card
+      setPick(req)
+    })
   }, [])
 
   const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
   const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
+
+  // a pick lands the link (core rejects self/cycle/replace with a conflict —
+  // reported as a toast, pick mode stays off) and reopens the initiating card
+  // so the new link is visible where the action started
+  const onPick = async (uid: string, title: string) => {
+    if (!pick) return
+    if (uid === pick.fixedUid) {
+      reportInfo('that is this item — pick another, or cancel')
+      return
+    }
+    const [succ, succTitle, pred, predTitle] =
+      pick.direction === 'predecessor'
+        ? ([pick.fixedUid, pick.fixedTitle, uid, title] as const)
+        : ([uid, title, pick.fixedUid, pick.fixedTitle] as const)
+    setPick(null)
+    try {
+      await api.followon({ ref: succ, after: pred })
+      qc.invalidateQueries()
+      reportInfo(`linked — ${succTitle} follows ${predTitle}`)
+      openDetail(succ)
+    } catch (e) {
+      reportError(e)
+    }
+  }
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
 
@@ -86,17 +119,23 @@ function Shell() {
     }
   }
 
-  // Escape unwinds the panel stack one card at a time — but never while typing in a field
+  // Escape unwinds the panel stack one card at a time — but never while typing
+  // in a field, and pick mode is cancelled first (it sits above the stack,
+  // which is empty while picking anyway)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       const t = e.target as HTMLElement | null
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      if (pick) {
+        setPick(null)
+        return
+      }
       setStack((s) => s.slice(0, -1))
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [pick])
 
   const closePanel = () => setStack((s) => s.slice(0, -1))
   const toggleReview = () =>
@@ -142,7 +181,7 @@ function Shell() {
 
       <div className="tl-layout">
         <div className="tl-main">
-          <TimelineView goDay={goDay} />
+          <TimelineView goDay={goDay} pick={pick} onPick={onPick} />
         </div>
         {stack.length > 0 && wide && (
           <aside className="tl-side" aria-label="detail panel">
@@ -170,6 +209,19 @@ function Shell() {
       <DragOverlay dropAnimation={null}>
         {dragging && <span className="drag-ghost">{dragging.title}</span>}
       </DragOverlay>
+
+      {pick && (
+        <div className="pick-banner" role="status">
+          <span className="pick-banner-text">
+            {pick.direction === 'predecessor'
+              ? `pick what "${pick.fixedTitle}" follows on from`
+              : `pick an item to follow on from "${pick.fixedTitle}"`}
+          </span>
+          <Button size="sm" onClick={() => setPick(null)}>
+            cancel
+          </Button>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </DndContext>

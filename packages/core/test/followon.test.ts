@@ -95,3 +95,98 @@ test('chains counts follow-ons per predecessor uid', async () => {
   if (r.type !== 'chains') throw new Error('bad type')
   assert.deepEqual(r.counts, { [a.uid]: 2, [d.uid]: 1 })
 })
+
+test('followon attach stamps the link on the successor only', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'A')
+  const b = await addItem(store, 'B')
+  const r = await run(store, { op: 'followon', args: { ref: b.uid, after: a.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.followedFrom, a.uid)
+  const shown = await run(store, { op: 'show', args: { ref: a.uid } })
+  if (shown.type !== 'item') throw new Error('bad type')
+  assert.equal(shown.item.followedFrom, undefined) // predecessor untouched
+  assert.deepEqual(shown.followons?.map((f) => f.uid), [b.uid])
+})
+
+test('followon attach: templates rejected on both ends, self-link rejected', async () => {
+  const store = new InMemoryStore()
+  const item = await addItem(store, 'Item')
+  await run(store, { op: 'add', args: { title: 'S', rrule: 'FREQ=DAILY', start: '2026-10-12T09:00' } })
+  const [tpl] = await store.listTemplates()
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: tpl.uid, after: item.uid } }), 'series template')
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: item.uid, after: tpl.uid } }), 'series template')
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: item.uid, after: item.uid } }), 'cannot follow on from itself')
+})
+
+test('followon attach: same link idempotent, different predecessor conflicts', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'A')
+  const b = await addItem(store, 'B')
+  const c = await addItem(store, 'C')
+  await run(store, { op: 'followon', args: { ref: b.uid, after: a.uid } })
+  const again = await run(store, { op: 'followon', args: { ref: b.uid, after: a.uid } })
+  if (again.type !== 'item') throw new Error('bad type')
+  assert.equal(again.item.followedFrom, a.uid) // quiet no-op
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: b.uid, after: c.uid } }), 'already follows')
+})
+
+test('followon attach rejects cycles: direct and transitive', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'A')
+  const b = await addItem(store, 'B')
+  const c = await addItem(store, 'C')
+  await run(store, { op: 'followon', args: { ref: b.uid, after: a.uid } }) // A -> B
+  await run(store, { op: 'followon', args: { ref: c.uid, after: b.uid } }) // A -> B -> C
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: a.uid, after: b.uid } }), 'circular chain')
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: a.uid, after: c.uid } }), 'circular chain')
+  // unrelated attach still works after the rejected ones
+  const d = await addItem(store, 'D')
+  const r = await run(store, { op: 'followon', args: { ref: d.uid, after: c.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.followedFrom, c.uid)
+})
+
+test('followon attach works on done/cancelled successors (link is tada-native metadata, not content)', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'A')
+  const doneItem = await addItem(store, 'Done one')
+  await run(store, { op: 'done', args: { ref: doneItem.uid } })
+  const cancelled = await addItem(store, 'Cancelled one')
+  await run(store, { op: 'cancel', args: { ref: cancelled.uid } })
+  const r1 = await run(store, { op: 'followon', args: { ref: doneItem.uid, after: a.uid } })
+  if (r1.type !== 'item') throw new Error('bad type')
+  assert.equal(r1.item.followedFrom, a.uid)
+  const r2 = await run(store, { op: 'followon', args: { ref: cancelled.uid, after: a.uid } })
+  if (r2.type !== 'item') throw new Error('bad type')
+  assert.equal(r2.item.followedFrom, a.uid)
+})
+
+test('followon detach removes the link, idempotent, works on dangling links', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'A')
+  const b = await addItem(store, 'B')
+  await run(store, { op: 'followon', args: { ref: b.uid, after: a.uid } })
+  const off = await run(store, { op: 'followon', args: { ref: b.uid, detach: true } })
+  if (off.type !== 'item') throw new Error('bad type')
+  assert.equal(off.item.followedFrom, undefined)
+  const again = await run(store, { op: 'followon', args: { ref: b.uid, detach: true } })
+  if (again.type !== 'item') throw new Error('bad type') // idempotent no-op
+
+  // dangling: the predecessor vanished (sync removal) — detach still cleans up
+  await run(store, { op: 'followon', args: { ref: b.uid, after: a.uid } })
+  store.items.delete(a.uid)
+  const dangling = await run(store, { op: 'followon', args: { ref: b.uid, detach: true } })
+  if (dangling.type !== 'item') throw new Error('bad type')
+  assert.equal(dangling.item.followedFrom, undefined)
+})
+
+test('followon arg validation: neither or both of after/detach is rejected', async () => {
+  const store = new InMemoryStore()
+  const a = await addItem(store, 'A')
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: a.uid } }), 'nothing to do')
+  await expectThrows(
+    () => run(store, { op: 'followon', args: { ref: a.uid, after: a.uid, detach: true } }),
+    'not both',
+  )
+})

@@ -207,6 +207,22 @@ export async function runCli(argv: string[]): Promise<void> {
       await run({ op: 'link', args: { refs } })
     })
 
+  program
+    .command('followon')
+    .description('attach or detach a follow-on link (chain of events, §10.32/§10.35)')
+    .argument('<ref>', 'uid of the follow-on (successor) item')
+    .option('--after <ref>', 'attach: the predecessor item this is a result of')
+    .option('--detach', 'detach: remove the follow-on link')
+    .action(async (ref: string, opts: { after?: string; detach?: boolean }) => {
+      if (opts.after && opts.detach) {
+        throw new CommanderError(2, 'commander.invalidFollowon', 'pass --after or --detach, not both')
+      }
+      if (!opts.after && !opts.detach) {
+        throw new CommanderError(2, 'commander.invalidFollowon', 'pass --after <ref> or --detach')
+      }
+      await run({ op: 'followon', args: { ref, after: opts.after, detach: opts.detach || undefined } })
+    })
+
   program.command('review').description('reconciliation report for a day (default: today)').argument('[date]', 'YYYY-MM-DD').action(async (date?: string) => {
     await run({ op: 'review', args: { date } })
   })

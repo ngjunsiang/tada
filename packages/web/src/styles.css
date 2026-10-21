@@ -30,6 +30,22 @@ body {
 .tt-mark { color: var(--muted); font-size: var(--fs-sm); flex: none; line-height: 1; }
 /* follow-on chain glyphs on timeline rows (§10.32) */
 .chain-mark { color: var(--muted); font-size: var(--fs-sm); flex: none; line-height: 1; }
+/* follow-on link editing (§10.35) */
+.follows-x { margin-left: var(--sp-4); background: none; border: none; padding: 0 var(--sp-2); color: var(--muted); font-size: var(--fs-md); line-height: 1; cursor: pointer; border-radius: var(--r-sm); }
+.follows-x:hover { color: var(--bad); }
+.chain-linknone { text-decoration-style: dashed; }
+.detail-followbtns { display: inline-flex; gap: var(--sp-4); flex-wrap: wrap; }
+/* pick mode: a loud, persistent mode banner pinned below the topbar — the
+   timeline's title-clicks mean "pick" until this leaves (cancel/Escape) */
+.pick-banner {
+  position: fixed; top: calc(var(--topbar-h, 0px) + var(--sp-2)); left: 50%; transform: translateX(-50%);
+  z-index: 50; display: flex; align-items: center; gap: var(--sp-5);
+  background: var(--float-bg); backdrop-filter: blur(var(--float-blur));
+  border: 1px solid var(--accent); border-radius: var(--r-lg);
+  padding: var(--sp-3) var(--sp-5); box-shadow: var(--shadow-2);
+  max-width: min(92vw, 40rem);
+}
+.pick-banner-text { font-size: var(--fs-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rr { color: var(--accent); margin-right: 3px; }
 h3 { margin: var(--sp-7) 18px var(--sp-3); font-size: var(--fs-lg); }
 h4 {

@@ -94,6 +94,18 @@ test('POST /cmd add → list → done round-trips through the dispatcher', async
   assert.equal(tagsBody.result.type, 'tags')
   assert.ok((tagsBody.result.counts.errand ?? 0) >= 1)
 
+  // follow-on attach/detach after creation (§10.35): detach is reversible,
+  // re-attach lands the same link, closing the loop is a 409
+  const detach = await post('followon', { ref: folBody.result.item.uid, detach: true })
+  assert.equal(detach.status, 200)
+  const detachBody = (await detach.json()) as { result: { item: { followedFrom?: string } } }
+  assert.equal(detachBody.result.item.followedFrom, undefined)
+  const reattach = await post('followon', { ref: folBody.result.item.uid, after: uid })
+  assert.equal(reattach.status, 200)
+  const cycle = await post('followon', { ref: uid, after: folBody.result.item.uid })
+  assert.equal(cycle.status, 409)
+  assert.equal(((await cycle.json()) as { code: string }).code, 'conflict')
+
 })
 
 test('command errors map to status codes: validation 400, not_found 404, conflict 409', async () => {
