@@ -20,6 +20,13 @@ export function looksLikeAuthRedirect(status: number, type: string): boolean {
   return status === 0 || type === 'opaqueredirect'
 }
 
+/** Cloudflare Access login for this deployment: the edge's 302 target, minus
+ *  the short-lived meta param. Going here DIRECTLY never touches the service
+ *  worker, so it works even when the SW can't pass a dead navigation through.
+ *  Keep in sync with ACCESS_LOGIN in packages/web/public/sw.js. */
+export const ACCESS_LOGIN_URL =
+  'https://super-mud-1079.cloudflareaccess.com/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
+
 /** One shared probe — N failing queries must not fire N probes. */
 let probing: Promise<boolean> | null = null
 
@@ -46,10 +53,9 @@ const REAUTH_GUARD_MS = 60_000
 
 /** Called from the API layer when a fetch died at the network level. If the
  *  probe says the Access session is dead: raise the banner and auto-redirect
- *  to the app root once — the service worker passes that navigation through
- *  to the login page. If we already tried within the guard window (e.g. the
- *  SW can't pass through in this browser), only the banner shows, so the
- *  user is never stuck in a reload loop. */
+ *  straight to the Access login once — a cross-origin navigation the service
+ *  worker never sees (§10.36). If we already tried within the guard window,
+ *  only the banner shows, so the user is never stuck in a reload loop. */
 export function watchForAuthDeath(err: unknown): void {
   if (!(err instanceof TypeError)) return // fetch never left the app layer
   void authSessionDead().then((dead) => {
@@ -67,6 +73,6 @@ export function watchForAuthDeath(err: unknown): void {
     } catch {
       /* ignore */
     }
-    window.location.assign('/')
+    window.location.assign(ACCESS_LOGIN_URL)
   })
 }

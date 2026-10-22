@@ -7,19 +7,27 @@
  * network-first — deploys are picked up immediately — falling back to the
  * cached shell only when offline.
  *
- * v2 adds the dead-session escape (§10.36): behind Cloudflare Access an
+ * v2 added the dead-session escape (§10.36): behind Cloudflare Access an
  * expired session makes the edge 302 navigations to the cross-origin login
  * page, which a service-worker fetch can neither follow nor display — that
- * used to land users on the cached shell with every query failing. Now the
- * navigation handler classifies failures with a redirect:'manual' probe (an
- * opaqueredirect is the auth signature) and lets the request THROW, paired
- * with passThroughOnException(): the browser then handles the navigation
- * natively and follows the 302 to the login page like a SW-less load.
+ * used to land users on the cached shell with every query failing. v2 tried
+ * to detect that and let the navigation THROW paired with
+ * passThroughOnException() — but Chromium ignores the pass-through and shows
+ * a bare net::ERR_FAILED page instead of navigating (verified 2026-10-22
+ * against a mock Access edge; the probe/classification itself was correct).
+ *
+ * v3 keeps the probe but answers the auth signature with a SYNTHETIC
+ * redirect: respondWith(Response.redirect(ACCESS_LOGIN, 302)) is followed by
+ * the browser like any 302, landing the user on the Access login page. The
+ * login URL is baked below — the edge's Location header is unreadable on an
+ * opaque redirect, but the URL is stable per Access application (team +
+ * kid; verify with `curl -sI https://tada.ngjunsiang.me/health`). Keep it in
+ * sync with ACCESS_LOGIN_URL in packages/web/src/lib/session.ts.
  *
  * Bump VERSION when the shell strategy changes; activate clears old caches.
  * Built assets' hashed names make stale runtime entries harmless.
  */
-const VERSION = 'v2'
+const VERSION = 'v3'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -32,6 +40,12 @@ const SHELL = [
   '/icons/maskable-512.png',
 ]
 const PASS_THROUGH = new Set(['/cmd', '/health', '/reload'])
+
+/** Cloudflare Access login for this deployment (§10.36). The kid-only form is
+ *  verified to render the login page (Access fills in the short-lived meta
+ *  JWT itself). Keep in sync with session.ts ACCESS_LOGIN_URL. */
+const ACCESS_LOGIN =
+  'https://super-mud-1079.cloudflareaccess.com/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -62,9 +76,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (PASS_THROUGH.has(url.pathname)) return // network only — never cached
   if (req.mode === 'navigate') {
-    // If the nav handler throws (dead Access session, §10.36), hand the
-    // navigation back to the browser — natively it follows the edge's 302 to
-    // the Access login page, which a SW fetch can neither follow nor show.
+    // Safety net for unexpected handler rejections (cache errors, bugs). NOT
+    // the dead-session path anymore — Chromium ignores pass-through and shows
+    // net::ERR_FAILED; v3 answers the auth signature with a synthetic
+    // redirect instead (§10.36).
     if (event.passThroughOnException) event.passThroughOnException()
     event.respondWith(networkFirstNavigation(req))
     return
@@ -86,6 +101,15 @@ function isAuthRedirect(res) {
   return res.type === 'opaqueredirect' || res.status === 0
 }
 
+/** Send the browser to the Access login (§10.36 v3): unlike a rejected
+ *  respondWith, the browser follows a synthetic 302 out of the SW natively.
+ *  redirect_url sends the user back to the path they were opening. */
+function loginRedirect(req) {
+  const url = new URL(req.url)
+  const back = url.pathname + url.search === '/' ? '%2F' : encodeURIComponent(url.pathname + url.search)
+  return Response.redirect(ACCESS_LOGIN.replace('redirect_url=%2F', 'redirect_url=' + back), 302)
+}
+
 /** Deploy-fresh navigations; the cached shell answers only when offline —
  *  never when the Access session is dead (that answer would hide the login
  *  page forever, §10.36). */
@@ -104,16 +128,14 @@ async function networkFirstNavigation(req) {
     // network error — either offline or the auth redirect; probe below
   }
   // Classify the failure: a manual-redirect probe that comes back opaque
-  // means the edge is bouncing us to the login → throw into
-  // passThroughOnException() so the browser navigates natively. A probe that
-  // fails outright means genuinely offline → cached shell as always.
+  // means the edge is bouncing us to the login → answer with the synthetic
+  // login redirect (§10.36 v3). A probe that fails outright means genuinely
+  // offline → cached shell as always.
   try {
     const probe = await fetch(req, { redirect: 'manual', cache: 'no-store' })
-    if (isAuthRedirect(probe)) {
-      throw new Error('auth-required')
-    }
-  } catch (e) {
-    if (e && e.message === 'auth-required') throw e
+    if (isAuthRedirect(probe)) return loginRedirect(req)
+  } catch {
+    /* offline — cached shell below */
   }
   const cached = (await caches.open(SHELL_CACHE).then((c) => c.match(SHELL_URL))) ?? (await caches.match(SHELL_URL))
   if (cached) return cached

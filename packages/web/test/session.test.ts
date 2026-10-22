@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
+  ACCESS_LOGIN_URL,
   authSessionDead,
   looksLikeAuthRedirect,
   resetSessionWatch,
@@ -47,6 +51,32 @@ describe('looksLikeAuthRedirect', () => {
     expect(looksLikeAuthRedirect(0, 'cors')).toBe(true)
     expect(looksLikeAuthRedirect(200, 'default')).toBe(false)
     expect(looksLikeAuthRedirect(401, 'default')).toBe(false)
+  })
+})
+
+describe('ACCESS_LOGIN_URL (§10.36 v3)', () => {
+  // Source-level stand-in (same approach as topbar.test.tsx): the real
+  // dead-session navigation was e2e-verified 2026-10-22 against a mock Access
+  // edge; these guard the invariants that rig isn't running in CI.
+  const sw = readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'sw.js'),
+    'utf8',
+  )
+
+  it('is baked into the service worker byte-for-byte (keep in sync)', () => {
+    expect(sw).toContain(ACCESS_LOGIN_URL)
+  })
+
+  it('targets this deployment’s Access login host with kid + redirect back', () => {
+    expect(ACCESS_LOGIN_URL).toMatch(
+      /^https:\/\/super-mud-1079\.cloudflareaccess\.com\/cdn-cgi\/access\/login\/tada\.ngjunsiang\.me\?kid=[0-9a-f]{64}&redirect_url=%2F$/,
+    )
+  })
+
+  it('sw answers the auth signature with a synthetic redirect, not a throw', () => {
+    expect(sw).toMatch(/const VERSION = 'v3'/)
+    expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
+    expect(sw).not.toContain("throw new Error('auth-required')")
   })
 })
 

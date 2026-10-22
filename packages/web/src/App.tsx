@@ -20,7 +20,7 @@ import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
 import { api } from './lib/api.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
-import { setSessionExpiredHandler } from './lib/session.js'
+import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
 const queryClient = new QueryClient()
@@ -230,7 +230,7 @@ function Shell() {
       {authDead && (
         <div className="pick-banner auth-banner" role="alert">
           <span className="pick-banner-text">tada session expired — log in again to keep going</span>
-          <Button variant="primary" size="sm" onClick={() => window.location.assign('/')}>
+          <Button variant="primary" size="sm" onClick={() => window.location.assign(ACCESS_LOGIN_URL)}>
             log in
           </Button>
         </div>
