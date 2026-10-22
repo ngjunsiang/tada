@@ -34,6 +34,12 @@ export interface ReminderPayload {
   tag: string
   uid: string
   start: Naive
+  /** Ready-made ref for the service worker's Done action (PRD §6.5): the
+   *  payload's uid alone cannot address series slots — their uid is the
+   *  template's, and completing a virtual occurrence goes through done's
+   *  "<uid>@<start>" materialize form. The server computes it once here so
+   *  the SW never re-parses the tag format. */
+  ref: string
 }
 
 /** Silent pull-back for delivered reminders whose item finished after firing. */
@@ -141,6 +147,7 @@ export async function dueReminders(
         tag: `${item.uid}|${item.start}`,
         uid: item.uid,
         start: item.start,
+        ref: item.uid,
       },
     })
   }
@@ -164,6 +171,7 @@ export async function dueReminders(
           tag: `series|${template.uid}|${start}`,
           uid: template.uid,
           start,
+          ref: `${template.uid}@${start}`,
         },
       })
     }

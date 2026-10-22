@@ -172,7 +172,16 @@ async function cacheFirst(req) {
 }
 
 /* --- reminders (PRD §6.1): the server pushes when a notified item starts,
- *     and pushes a silent retract when that item finishes afterwards --- */
+ *     and pushes a silent retract when that item finishes afterwards.
+ *     Reminders carry one action button, Done (§6.5): tapping it completes
+ *     the item server-side from right here in the worker. Safari doesn't
+ *     render actions at all — the toast degrades to tap-to-open, which is
+ *     why the body tap always keeps working. --- */
+
+/** Done is an identifier, not code: the platform renders the label and hands
+ *  it back as event.action on notificationclick. Two is the platform cap; we
+ *  ship one (Defer was considered and deferred — decide on a live case). */
+const DONE_ACTION = [{ action: 'done', title: 'Done' }]
 
 self.addEventListener('push', (event) => {
   let data = {}
@@ -196,21 +205,54 @@ self.addEventListener('push', (event) => {
       tag: data.tag,
       icon: '/icons/icon-192.png',
       badge: '/icons/icon-192.png',
-      data: { url: '/' },
+      actions: data.ref ? DONE_ACTION : undefined,
+      data: { url: '/', ref: data.ref },
     }),
   )
 })
 
 self.addEventListener('notificationclick', (event) => {
+  if (event.action === 'done') {
+    event.waitUntil(doneFromNotification(event.notification))
+    return
+  }
   event.notification.close()
-  event.waitUntil(
-    (async () => {
-      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      for (const client of clients) {
-        if ('focus' in client) return client.focus()
-      }
-      return self.clients.openWindow('/')
-    })(),
-  )
+  event.waitUntil(openOrFocusApp())
 })
+
+/** Focus an already-open tada window, else open one. Shared by the body tap
+ *  and the Done fallback path. */
+async function openOrFocusApp() {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  for (const client of clients) {
+    if ('focus' in client) return client.focus()
+  }
+  return self.clients.openWindow('/')
+}
+
+/** Done from the toast: replay the app's own /cmd bridge — the same-origin
+ *  POST carries the session cookie, and a "<uid>@<start>" ref materializes a
+ *  series occurrence before completing it. Any definite HTTP answer closes
+ *  the toast: 200 means done, and 404/409 mean it was already finished or
+ *  gone — stale in exactly the way the server's retract sweep exists for.
+ *  Only a network-level failure (offline, or the dead-session 302 of §10.36,
+ *  which surfaces as a TypeError) keeps the toast and opens the app instead,
+ *  where the login-redirect recovery can take over. The notification is
+ *  closed after the fetch, not before, so a failed tap never silently
+ *  swallows a still-actionable reminder. */
+async function doneFromNotification(notification) {
+  const ref = notification.data?.ref
+  if (!ref) return openOrFocusApp()
+  try {
+    const res = await fetch('/cmd', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'done', args: { ref } }),
+    })
+    notification.close()
+    return res
+  } catch {
+    return openOrFocusApp()
+  }
+}
 

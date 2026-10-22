@@ -52,6 +52,8 @@ test('dueReminders: window, done/cancelled exclusion', async () => {
 
   const due = await dueReminders(store, NOW)
   assert.deepEqual(due.map((d) => d.payload.body), ['Due — 09:50'])
+  // the ref is what the SW's Done action replays against /cmd
+  assert.equal(due[0].payload.ref, due[0].payload.uid)
 })
 
 test('dueReminders: notify series fire virtually unless that start is materialized', async () => {
@@ -67,6 +69,9 @@ test('dueReminders: notify series fire virtually unless that start is materializ
   // today's 09:00 occurrence is due at 09:10 (inside the 15-minute grace window)
   let due = await dueReminders(store, '2026-10-14T09:10')
   assert.deepEqual(due.map((d) => d.key), [`series|${template.uid}|2026-10-14T09:00`])
+  // a series slot's ref must use done's "<uid>@<start>" form — the payload uid
+  // alone is the template, which done rejects
+  assert.equal(due[0].payload.ref, `${template.uid}@2026-10-14T09:00`)
 
   // a materialized occurrence suppresses the virtual one — the item sweep covers it
   const occ = fakeItem({
@@ -78,6 +83,7 @@ test('dueReminders: notify series fire virtually unless that start is materializ
   await store.putItem(occ)
   due = await dueReminders(store, '2026-10-14T09:10')
   assert.deepEqual(due.map((d) => d.key), [`${occ.uid}|2026-10-14T09:00`])
+  assert.equal(due[0].payload.ref, occ.uid)
 
   // done materialized occurrence → covered by neither sweep → silence
   await store.putItem({ ...occ, completedAt: '2026-10-14T08:58' })
@@ -264,7 +270,7 @@ test('sweepRetract: a rescheduled item pulls the old slot back and re-arms at th
   const r3 = await sweepReminders(store, { root, now: '2026-10-15T09:05', send: record })
   assert.equal(r3.fired, 1)
   assert.equal(r3.retracted, 0)
-  assert.deepEqual(sent.at(-1), { type: 'reminder', title: 'tada', body: 'Moved — 09:00', tag: `${item.uid}|2026-10-15T09:00`, uid: item.uid, start: '2026-10-15T09:00' })
+  assert.deepEqual(sent.at(-1), { type: 'reminder', title: 'tada', body: 'Moved — 09:00', tag: `${item.uid}|2026-10-15T09:00`, uid: item.uid, start: '2026-10-15T09:00', ref: item.uid })
 })
 
 test('sweepRetract: a reschedule inside the grace window swaps the toast — no double entry', async () => {
@@ -285,7 +291,7 @@ test('sweepRetract: a reschedule inside the grace window swaps the toast — no 
   assert.equal(r2.retracted, 1)
   // sent[0] is sweep 1's reminder for the original slot; sweep 2 swaps the toast
   assert.deepEqual(sent.slice(1), [
-    { type: 'reminder', title: 'tada', body: 'Slid — 10:10', tag: `${item.uid}|2026-10-14T10:10`, uid: item.uid, start: '2026-10-14T10:10' },
+    { type: 'reminder', title: 'tada', body: 'Slid — 10:10', tag: `${item.uid}|2026-10-14T10:10`, uid: item.uid, start: '2026-10-14T10:10', ref: item.uid },
     { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] },
   ])
 })
