@@ -81,10 +81,11 @@ describe('unified item detail card', () => {
     await renderDetail(makeItem())
     expect(screen.getByLabelText('time')).toBeDefined()
     expect(screen.getByLabelText('duration')).toBeDefined()
-    expect(screen.getByLabelText('day')).toBeDefined()
+    // one shared day input feeds both actions — no separate defer picker
+    expect(screen.getAllByLabelText('day')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'schedule' })).toBeDefined()
-    expect(screen.getByLabelText('hidden until')).toBeDefined()
     expect(screen.getByRole('button', { name: 'defer' })).toBeDefined()
+    expect(screen.queryByLabelText('hidden until')).toBeNull()
     expect(screen.getByRole('button', { name: 'remove from frame' })).toBeDefined()
     expect(screen.queryByRole('button', { name: /unschedule/ })).toBeNull()
   })
@@ -96,6 +97,19 @@ describe('unified item detail card', () => {
     fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
     fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
     await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-15T09:30', '45m'))
+  })
+
+  it('floating task: defer shares the day input — the picked date parks the item', async () => {
+    await renderDetail(makeItem())
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-20' } })
+    fireEvent.click(screen.getByRole('button', { name: 'defer' }))
+    await waitFor(() => expect(apiMock.defer).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-20'))
+  })
+
+  it('deferred floating task: the day input prefills from appearAfter', async () => {
+    await renderDetail(makeItem({ appearAfter: '2026-10-20' }))
+    await waitFor(() => expect((screen.getByLabelText('day') as HTMLInputElement).value).toBe('2026-10-20'))
+    expect(screen.getByRole('button', { name: 'defer' })).toBeDefined()
   })
 
   it('scheduled task: inputs prefill from the current slot, button reads reschedule, unschedule offered, no defer', async () => {

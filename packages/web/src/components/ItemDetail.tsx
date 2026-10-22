@@ -5,7 +5,7 @@ import { useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { openPick } from '../lib/pick.js'
-import { addDays, hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
+import { hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
 import { parseTagTokens, suggestTags } from '../lib/tags.js'
 
 /** Naive "2026-10-13T09:16" → "Tue 2026-10-13 · 09:16". */
@@ -66,8 +66,9 @@ export function ItemDetail({
   const [newFollowon, setNewFollowon] = useState('')
   const [when, setWhen] = useState('09:00')
   const [dur, setDur] = useState('1h')
+  // one day input feeds both actions — the button names its effect
+  // (schedule adds the time row, defer uses the bare date)
   const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
-  const [defDate, setDefDate] = useState(addDays(dates?.[0] ?? todayLocal(), 1))
 
   const cancel = useTadaMutation((ref: string) => api.cancel(ref), 'removed from frame — kept in history as cancelled')
   const schedule = useTadaMutation((input: { ref: string; when: string; duration?: string }) => api.schedule(input.ref, input.when, input.duration))
@@ -111,13 +112,16 @@ export function ItemDetail({
     if (edit.isSuccess) setEditing(false)
   }, [edit.isSuccess])
 
-  // prefill the scheduling inputs from the item's current slot
+  // prefill the scheduling inputs from the item's current slot (a deferred
+  // item's slot is its appearAfter date)
   useEffect(() => {
     const it = q.data?.item
     if (!it) return
     if (it.start) {
       setWhen(it.start.slice(11, 16))
       setSchedDate(it.start.slice(0, 10))
+    } else if (it.appearAfter) {
+      setSchedDate(it.appearAfter.slice(0, 10))
     }
     if (it.duration) setDur(durShort(it.duration))
   }, [q.data])
@@ -473,6 +477,8 @@ export function ItemDetail({
                 <span className="act-label">time</span>
                 <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
                 <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="duration" />
+              </div>
+              <div className="act-line">
                 <Input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
                 <Button
                   variant="primary"
@@ -481,7 +487,7 @@ export function ItemDetail({
                 >
                   {hasStart ? 'reschedule' : 'schedule'}
                 </Button>
-                {hasStart && (
+                {hasStart ? (
                   <Button
                     size="sm"
                     aria-label="unschedule"
@@ -490,17 +496,12 @@ export function ItemDetail({
                   >
                     unschedule ↩
                   </Button>
-                )}
-              </div>
-              {!hasStart && (
-                <div className="act-line">
-                  <span className="act-label">defer until</span>
-                  <Input type="date" value={defDate} onChange={(e) => setDefDate(e.target.value)} aria-label="hidden until" />
-                  <Button size="sm" onClick={() => defer.mutate({ ref: item.uid, date: defDate })}>
+                ) : (
+                  <Button size="sm" onClick={() => defer.mutate({ ref: item.uid, date: schedDate })}>
                     defer
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
