@@ -180,7 +180,8 @@ export interface SweepResult {
 
 /**
  * One reminder pass: fire due slots, then retract delivered ones whose item
- * has since finished. `send` is injectable for tests; production uses
+ * has since finished, moved off the fired time, or been deferred out of
+ * sight. `send` is injectable for tests; production uses
  * web-push over every stored subscription, dropping ones the push service
  * reports gone.
  */
@@ -221,13 +222,17 @@ export async function sweepReminders(
     dirty = true
   }
 
-  // Retract pass (PRD §6.5): a fired slot whose item finished after the fact —
-  // done, cancelled, or deleted (the TickTick sync removes vanished open
-  // tasks' files outright) — gets one silent retract push; the service worker
-  // closes the matching tray entries by tag. Series slots resolve against
-  // their materialized occurrence (a deleted template retracts outright,
-  // a still-virtual occurrence has nothing on screen to pull back). Marked
-  // unconditionally after the attempt — same at-most-once posture as firing.
+  // Retract pass (PRD §6.5): a fired slot gone stale after the fact gets one
+  // silent retract push; the service worker closes the matching tray entries
+  // by tag. Stale means the item finished (done, cancelled, or deleted — the
+  // TickTick sync removes vanished open tasks' files outright), moved off the
+  // fired time (rescheduled elsewhere, or pulled back afloat — the toast names
+  // a time the item no longer keeps), or was deferred out of sight (start
+  // unchanged but hidden until a future appearAfter). Series slots resolve
+  // against their materialized occurrence (a deleted template retracts
+  // outright, a still-virtual occurrence has nothing on screen to pull back;
+  // occurrences are frozen, so they never move). Marked unconditionally after
+  // the attempt — same at-most-once posture as firing.
   const items = await store.listItems()
   const byUid = new Map(items.map((i) => [i.uid, i]))
   const occBySlot = new Map<string, Item>()
@@ -242,7 +247,12 @@ export async function sweepReminders(
       return Boolean(occ && (occ.completedAt || occ.status === 'cancelled'))
     }
     const item = byUid.get(key.slice(0, key.indexOf('|')))
-    return !item || Boolean(item.completedAt) || item.status === 'cancelled'
+    if (!item || item.completedAt || item.status === 'cancelled') return true
+    const slotStart = key.slice(key.indexOf('|') + 1)
+    if (item.start !== slotStart) return true
+    // deferred out of sight: appearAfter is a date, now a datetime — a same-day
+    // defer surfaces the item today and keeps its toast
+    return Boolean(item.appearAfter && item.appearAfter > opts.now)
   }
 
   const retractedKeys = Object.entries(next)

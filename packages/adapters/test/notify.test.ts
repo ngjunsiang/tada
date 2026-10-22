@@ -242,6 +242,103 @@ test('sweepRetract: legacy plain-string state marks normalize — no re-fire, re
   assert.deepEqual(sent, [{ type: 'retract', tags: [key] }])
 })
 
+test('sweepRetract: a rescheduled item pulls the old slot back and re-arms at the new time', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  const item = fakeItem({ title: 'Moved', start: '2026-10-14T09:50', notify: true })
+  await store.putItem(item)
+  await subscribe(root, fakeSub())
+  const sent: PushPayload[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
+    sent.push(payload)
+  }
+
+  await sweepReminders(store, { root, now: NOW, send: record })
+  await store.putItem({ ...item, start: '2026-10-15T09:00', updatedAt: '2026-10-14T10:05' })
+  const r2 = await sweepReminders(store, { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r2.fired, 0) // the new slot is tomorrow — not due yet
+  assert.equal(r2.retracted, 1)
+  assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] })
+
+  // the reminder is not lost: it fires fresh at the new time (new slot key)
+  const r3 = await sweepReminders(store, { root, now: '2026-10-15T09:05', send: record })
+  assert.equal(r3.fired, 1)
+  assert.equal(r3.retracted, 0)
+  assert.deepEqual(sent.at(-1), { type: 'reminder', title: 'tada', body: 'Moved — 09:00', tag: `${item.uid}|2026-10-15T09:00`, uid: item.uid, start: '2026-10-15T09:00' })
+})
+
+test('sweepRetract: a reschedule inside the grace window swaps the toast — no double entry', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  const item = fakeItem({ title: 'Slid', start: '2026-10-14T09:50', notify: true })
+  await store.putItem(item)
+  await subscribe(root, fakeSub())
+  const sent: PushPayload[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
+    sent.push(payload)
+  }
+
+  await sweepReminders(store, { root, now: NOW, send: record })
+  await store.putItem({ ...item, start: '2026-10-14T10:10', updatedAt: '2026-10-14T10:05' })
+  const r2 = await sweepReminders(store, { root, now: '2026-10-14T10:15', send: record })
+  assert.equal(r2.fired, 1)
+  assert.equal(r2.retracted, 1)
+  // sent[0] is sweep 1's reminder for the original slot; sweep 2 swaps the toast
+  assert.deepEqual(sent.slice(1), [
+    { type: 'reminder', title: 'tada', body: 'Slid — 10:10', tag: `${item.uid}|2026-10-14T10:10`, uid: item.uid, start: '2026-10-14T10:10' },
+    { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] },
+  ])
+})
+
+test('sweepRetract: unscheduling pulls the fired slot back', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  const item = fakeItem({ title: 'Afloat', start: '2026-10-14T09:50', notify: true })
+  await store.putItem(item)
+  await subscribe(root, fakeSub())
+  const sent: PushPayload[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
+    sent.push(payload)
+  }
+
+  await sweepReminders(store, { root, now: NOW, send: record })
+  const { start: _dropped, ...afloat } = item
+  await store.putItem({ ...afloat, updatedAt: '2026-10-14T10:05' })
+  const r2 = await sweepReminders(store, { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r2.fired, 0)
+  assert.equal(r2.retracted, 1)
+  assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] })
+})
+
+test('sweepRetract: defer hides a fired slot; surfacing again (same-day defer) keeps it', async () => {
+  const root = await tmpRoot()
+  await subscribe(root, fakeSub())
+  const sent: PushPayload[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
+    sent.push(payload)
+  }
+
+  const hidden = fakeItem({ title: 'Hidden', start: '2026-10-14T09:50', notify: true })
+  const surfaced = fakeItem({ title: 'Surfaced', start: '2026-10-14T09:55', notify: true })
+  const store1 = new InMemoryStore()
+  await store1.putItem(hidden)
+  await store1.putItem(surfaced)
+  const r1 = await sweepReminders(store1, { root, now: NOW, send: record })
+  assert.equal(r1.fired, 2)
+
+  // hidden defers to tomorrow (out of sight → toast stale); surfaced defers
+  // to today (surfaces today → toast still true)
+  await store1.putItem({ ...hidden, appearAfter: '2026-10-15', updatedAt: '2026-10-14T10:05' })
+  await store1.putItem({ ...surfaced, appearAfter: '2026-10-14', updatedAt: '2026-10-14T10:05' })
+  const r2 = await sweepReminders(store1, { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r2.retracted, 1)
+  assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`${hidden.uid}|2026-10-14T09:50`] })
+
+  // a later pass stays quiet — the surfaced item keeps its toast until it finishes
+  const r3 = await sweepReminders(store1, { root, now: '2026-10-14T10:40', send: record })
+  assert.equal(r3.retracted, 0)
+})
+
 test('ensureVapid generates once and is stable', async () => {
   const root = await tmpRoot()
   const a = await ensureVapid(root)
