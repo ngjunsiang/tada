@@ -361,13 +361,18 @@ views below describe the shipped UI.
   (confirmed 2026-10-13).
 - Rendered as a modal dialog from anywhere; inside the wide-screen side panel
   it renders with a panel skin (same body, the panel owns the chrome).
-- **Schedule section** (editable, non-series tasks only): time · duration · day
-  inputs, prefilled from the item's current slot; the button reads
-  "schedule" for floating items and "reschedule" for scheduled ones.
+- **Schedule section** (editable, non-series tasks only): time · duration on
+  one row; one **shared day input** on the next with the action buttons side
+  by side. Prefilled from the item's current slot — a deferred item's day
+  input shows its `appearAfter`. The primary button reads "schedule" for
+  floating items and "reschedule" for scheduled ones.
 - **Unschedule ↩** (scheduled tasks only): back to the floating frame, slot
   silently cleared, duration kept (§10.16).
-- **Defer until** (floating tasks only): off the frame until a date
-  (appear-after); the item shows on that day in the future timeline (§10.33).
+- **Defer** (floating tasks only): shares the schedule day input — the defer
+  button sits beside schedule and parks the item off the frame until the
+  picked date (appear-after); the item shows on that day in the future
+  timeline (§10.33). One day input feeding both actions (the button names
+  its effect) replaced the separate "defer until" row (confirmed 2026-10-23).
 - **Tags row**: tag chips render under the title. On editable items — the
   same freeze as title/notes (§10.26) — each chip carries a remove ×, and a
   compact **+ tag** pill closes the row; opening it swaps in a short input
