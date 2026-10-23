@@ -82,6 +82,9 @@ describe('unified item detail card', () => {
     await renderDetail(makeItem())
     expect(screen.getByLabelText('time')).toBeDefined()
     expect(screen.getByLabelText('duration')).toBeDefined()
+    // the rows are unlabeled — the pickers' icons and the buttons carry the
+    // meaning (user decision 2026-10-23)
+    expect(screen.queryByText('time')).toBeNull()
     // one shared day input feeds both actions — no separate defer picker
     expect(screen.getAllByLabelText('day')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'schedule' })).toBeDefined()

@@ -361,11 +361,13 @@ views below describe the shipped UI.
   (confirmed 2026-10-13).
 - Rendered as a modal dialog from anywhere; inside the wide-screen side panel
   it renders with a panel skin (same body, the panel owns the chrome).
-- **Schedule section** (editable, non-series tasks only): time · duration on
-  one row; one **shared day input** on the next with the action buttons side
-  by side. Prefilled from the item's current slot — a deferred item's day
-  input shows its `appearAfter`. A small relative-day caption under the
-  input tracks the picked date ("today", "tomorrow", "3 days after"). The
+- **Schedule section** (editable, non-series tasks only): an unlabeled time ·
+  duration row over one **shared day input** with the action buttons side by
+  side — no row labels; the pickers' icons and the buttons carry the meaning,
+  and the time and date inputs share a width so the two rows read as one grid
+  (confirmed 2026-10-23). Prefilled from the item's current slot — a deferred
+  item's day input shows its `appearAfter`. A small relative-day caption under
+  the input tracks the picked date ("today", "tomorrow", "3 days after"). The
   primary button reads "schedule" for floating items and "reschedule" for
   scheduled ones.
 - **Unschedule ↩** (scheduled tasks only): back to the floating frame, slot

@@ -474,7 +474,6 @@ export function ItemDetail({
             <div className="detail-section">
               <h4>schedule</h4>
               <div className="act-line">
-                <span className="act-label">time</span>
                 <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
                 <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="duration" />
               </div>
