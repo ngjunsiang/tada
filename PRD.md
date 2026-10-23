@@ -364,8 +364,10 @@ views below describe the shipped UI.
 - **Schedule section** (editable, non-series tasks only): time · duration on
   one row; one **shared day input** on the next with the action buttons side
   by side. Prefilled from the item's current slot — a deferred item's day
-  input shows its `appearAfter`. The primary button reads "schedule" for
-  floating items and "reschedule" for scheduled ones.
+  input shows its `appearAfter`. A small relative-day caption under the
+  input tracks the picked date ("today", "tomorrow", "3 days after"). The
+  primary button reads "schedule" for floating items and "reschedule" for
+  scheduled ones.
 - **Unschedule ↩** (scheduled tasks only): back to the floating frame, slot
   silently cleared, duration kept (§10.16).
 - **Defer** (floating tasks only): shares the schedule day input — the defer

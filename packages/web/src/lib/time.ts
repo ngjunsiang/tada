@@ -70,3 +70,13 @@ export function nowMinutes(): number {
   const d = new Date()
   return d.getHours() * 60 + d.getMinutes()
 }
+
+/** Relative-day caption for a picked date vs today — the day input's hint
+ *  ("today", "tomorrow", "3 days after"), matching the day-head vocabulary. */
+export function relDay(date: string, today: string = todayLocal()): string {
+  const n = diffDays(today, date)
+  if (n === 0) return 'today'
+  if (n === 1) return 'tomorrow'
+  if (n === -1) return 'yesterday'
+  return n > 0 ? `${n} days after` : `${-n} days before`
+}

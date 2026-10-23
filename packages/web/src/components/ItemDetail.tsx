@@ -5,7 +5,7 @@ import { useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { openPick } from '../lib/pick.js'
-import { hhmm, labelDate, labelDateShort, todayLocal } from '../lib/time.js'
+import { hhmm, labelDate, labelDateShort, relDay, todayLocal } from '../lib/time.js'
 import { parseTagTokens, suggestTags } from '../lib/tags.js'
 
 /** Naive "2026-10-13T09:16" → "Tue 2026-10-13 · 09:16". */
@@ -478,8 +478,11 @@ export function ItemDetail({
                 <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
                 <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="duration" />
               </div>
-              <div className="act-line">
-                <Input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
+              <div className="act-line act-line--top">
+                <div className="day-col">
+                  <Input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
+                  <span className="day-hint">{relDay(schedDate)}</span>
+                </div>
                 <Button
                   variant="primary"
                   size="sm"

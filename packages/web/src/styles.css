@@ -185,9 +185,14 @@ h4 {
 /* --- shared action lines (the item detail card holds them) --- */
 .act-line { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-md); color: var(--muted); flex-wrap: wrap; }
 .act-line + .act-line { margin-top: var(--sp-4); }
+.act-line--top { align-items: flex-start; }
 .act-label { flex: none; width: 64px; }
 .act-line .dur { width: 44px; }
 .detail-section .act-label { width: 96px; }
+/* the day input's relative-day caption hangs in flow below the input, so the
+   buttons stay level with it and nothing downstream can be overlapped */
+.day-col { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
+.day-hint { color: var(--muted); font-size: var(--fs-sm); line-height: 1; }
 
 /* ============================================================
    vertical timeline — one scroller = time: done days above, the

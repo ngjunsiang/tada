@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
+import { addDays, todayLocal } from '../src/lib/time.js'
 import { ItemDetail } from '../src/components/ItemDetail.js'
 import { api } from '../src/lib/api.js'
 
@@ -110,6 +111,16 @@ describe('unified item detail card', () => {
     await renderDetail(makeItem({ appearAfter: '2026-10-20' }))
     await waitFor(() => expect((screen.getByLabelText('day') as HTMLInputElement).value).toBe('2026-10-20'))
     expect(screen.getByRole('button', { name: 'defer' })).toBeDefined()
+  })
+
+  it('day input: a relative-day caption tracks the picked date', async () => {
+    await renderDetail(makeItem())
+    // initial value is the card's day context, so only the wiring is asserted
+    expect(document.querySelector('.day-hint')?.textContent).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: addDays(todayLocal(), 3) } })
+    expect(screen.getByText('3 days after')).toBeDefined()
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: todayLocal() } })
+    expect(screen.getByText('today')).toBeDefined()
   })
 
   it('scheduled task: inputs prefill from the current slot, button reads reschedule, unschedule offered, no defer', async () => {
