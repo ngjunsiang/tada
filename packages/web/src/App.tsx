@@ -10,6 +10,7 @@ import {
 } from '@dnd-kit/core'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Button, Tab } from './components/ui/index.js'
+import { AddFloating } from './components/AddFloating.js'
 import { ItemDetail } from './components/ItemDetail.js'
 import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
@@ -19,6 +20,7 @@ import { TimelineView } from './components/TimelineView.js'
 import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
 import { api } from './lib/api.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
+import { setAddHandler, wireLaunches } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
@@ -26,7 +28,7 @@ import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 const queryClient = new QueryClient()
 
 /** The right side panel is a small stack: review can sit under a detail card. */
-type Panel = { type: 'review' } | { type: 'detail'; uid: string }
+type Panel = { type: 'review' } | { type: 'detail'; uid: string } | { type: 'add' }
 
 /** Below this width the side panel becomes a full-screen overlay instead. */
 const PANEL_QUERY = '(min-width: 901px)'
@@ -73,6 +75,12 @@ function Shell() {
       setPick(req)
     })
     setSessionExpiredHandler(() => setAuthDead(true))
+    // launcher deep link (§10.39): one add card at a time — already open ⇒ keep
+    // it (draft untouched) rather than stacking another
+    setAddHandler(() =>
+      setStack((s) => (s.some((p) => p.type === 'add') ? s : [...s, { type: 'add' }])),
+    )
+    wireLaunches()
   }, [])
 
   const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
@@ -164,6 +172,7 @@ function Shell() {
       {panel?.type === 'detail' && (
         <ItemDetail uid={panel.uid} variant="panel" dates={[today]} onClose={closePanel} />
       )}
+      {panel?.type === 'add' && <AddFloating variant="panel" onClose={closePanel} />}
     </>
   )
 
@@ -197,6 +206,8 @@ function Shell() {
       {stack.length > 0 && !wide && panel?.type === 'detail' && (
         <ItemDetail uid={panel.uid} dates={[today]} onClose={closePanel} />
       )}
+
+      {stack.length > 0 && !wide && panel?.type === 'add' && <AddFloating onClose={closePanel} />}
 
       {stack.length > 0 && !wide && panel?.type === 'review' && (
         <div className="tl-side narrow" role="dialog" aria-label="review">

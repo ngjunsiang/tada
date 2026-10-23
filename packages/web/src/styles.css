@@ -302,6 +302,11 @@ h4 {
 .add-form { display: flex; gap: var(--sp-3); }
 .add-form .ui-field { flex: 1; }
 .tl-frame .add-form { padding: var(--sp-3) 0 var(--sp-1); }
+/* launcher add view (§10.39): the frame's add form in the detail-card skin */
+.detail-card--add { width: 420px; padding-top: var(--sp-6); }
+.add-form--view { margin-top: var(--sp-5); }
+.add-view-hint { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); color: var(--muted); }
+.add-view { min-width: 0; }
 .tl-frame-hintbar {
   padding: 7px var(--sp-1) var(--sp-1); border-top: 1px solid var(--line);
   margin-top: var(--sp-4); color: var(--muted); font-size: var(--fs-sm);

@@ -1,0 +1,123 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act } from 'react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { Item } from '@tada/core'
+import App from '../src/App.js'
+import { api } from '../src/lib/api.js'
+import { launchAction, openAddFloating } from '../src/lib/launch.js'
+import { todayLocal } from '../src/lib/time.js'
+
+vi.mock('../src/lib/api.js', () => ({
+  api: {
+    listFloating: vi.fn(),
+    listDay: vi.fn(),
+    add: vi.fn(),
+    done: vi.fn(),
+    focus: vi.fn(),
+    unschedule: vi.fn(),
+    schedule: vi.fn(),
+    cancel: vi.fn(),
+    defer: vi.fn(),
+    show: vi.fn(),
+    review: vi.fn(),
+    search: vi.fn(),
+    chains: vi.fn(),
+    followon: vi.fn(),
+  },
+}))
+
+const apiMock = vi.mocked(api)
+
+function makeItem(over: Partial<Item> = {}): Item {
+  return {
+    uid: 'abcd1234-test-item-uid',
+    kind: 'task',
+    title: 'Finish EOY P1 Q3 marking',
+    timeZone: 'Asia/Singapore',
+    status: 'confirmed',
+    tags: [],
+    refs: [],
+    recoveries: [],
+    reschedules: [],
+    createdAt: '2026-10-13T08:00',
+    updatedAt: '2026-10-13T08:00',
+    ...over,
+  }
+}
+
+const TODAY = todayLocal()
+
+function withClient(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+}
+
+const dialog = () => screen.queryByRole('dialog', { name: 'add floating item' })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  history.replaceState(null, '', '/')
+  apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
+  apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
+  apiMock.listDay.mockImplementation(async (date: string) => ({
+    type: 'day',
+    date,
+    day: { date, scheduled: [], deferred: [], occurrences: [], done: [] },
+  }))
+  apiMock.add.mockResolvedValue({ type: 'item', item: makeItem() })
+})
+
+describe('launchAction', () => {
+  it('recognises the manifest shortcut URL in all the shapes it arrives', () => {
+    expect(launchAction('https://tada.ngjunsiang.me/?add=floating')).toBe('add-floating')
+    expect(launchAction(`https://tada.ngjunsiang.me/?add=floating&x=1`)).toBe('add-floating')
+    expect(launchAction('/?add=floating')).toBe('add-floating')
+  })
+
+  it('ignores everything that is not the shortcut', () => {
+    expect(launchAction('https://tada.ngjunsiang.me/')).toBeNull()
+    expect(launchAction('/?other=1')).toBeNull()
+    expect(launchAction('/?add=deferred')).toBeNull()
+    expect(launchAction('not a url')).toBeNull()
+  })
+})
+
+describe('the add-floating view (§10.39)', () => {
+  it('opens on the shortcut query and strips it so reload/back never re-triggers', async () => {
+    history.replaceState(null, '', '/?add=floating')
+    render(withClient(<App />))
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    expect(window.location.pathname + window.location.search).toBe('/')
+  })
+
+  it('a second launcher tap neither stacks another card nor clears the draft', async () => {
+    render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'milk #bu' } })
+    act(() => openAddFloating())
+    expect(screen.getAllByRole('dialog', { name: 'add floating item' })).toHaveLength(1)
+    const input = screen.getByLabelText('new floating item') as HTMLInputElement
+    expect(input.value).toBe('milk #bu')
+  })
+
+  it('submit lifts #tag tokens, posts the add, and pops back to the timeline', async () => {
+    render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'milk #buy' } })
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'add floating item' })).getByRole('button', { name: 'add' }))
+    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'milk', tags: ['buy'] }))
+    await waitFor(() => expect(dialog()).toBeNull())
+  })
+
+  it('cancel pops back without posting', async () => {
+    render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    fireEvent.click(screen.getByRole('button', { name: 'close add view' }))
+    await waitFor(() => expect(dialog()).toBeNull())
+    expect(apiMock.add).not.toHaveBeenCalled()
+  })
+})
