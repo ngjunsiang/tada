@@ -189,6 +189,9 @@ h4 {
 .act-label { flex: none; width: 64px; }
 .act-line .dur { width: 44px; }
 .detail-section .act-label { width: 96px; }
+/* the schedule section reads as one grid: the unlabeled rows share a picker
+   width, putting the duration and the action buttons in aligned columns */
+.act-line input[type='time'], .act-line input[type='date'] { width: 8.5rem; }
 /* the day input's relative-day caption hangs in flow below the input, so the
    buttons stay level with it and nothing downstream can be overlapped */
 .day-col { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
