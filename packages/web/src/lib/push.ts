@@ -48,3 +48,27 @@ export async function enablePush(): Promise<void> {
   })
   if (!ack.ok) throw new Error(`server rejected the subscription (${ack.status})`)
 }
+
+/**
+ * Disable flow for this device (§6.1): drop the browser-side push subscription
+ * and retire the server-side copy. The browser unsubscribe is the source of
+ * truth — if the server ack fails (offline, dead session) the endpoint is dead
+ * anyway and the sweep prunes the orphan on its next send, so the ack error is
+ * swallowed. Permission stays granted, so re-enabling never re-prompts.
+ */
+export async function disablePush(): Promise<void> {
+  const reg = await navigator.serviceWorker.getRegistration()
+  const sub = reg ? await reg.pushManager.getSubscription() : null
+  if (!sub) return
+  const { endpoint } = sub
+  await sub.unsubscribe()
+  try {
+    await fetch('/push/unsubscribe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint }),
+    })
+  } catch {
+    // self-healing: see doc comment
+  }
+}
