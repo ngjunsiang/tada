@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Button } from './ui/index.js'
-import { enablePush, pushState, type PushState } from '../lib/push.js'
+import { disablePush, enablePush, pushState, type PushState } from '../lib/push.js'
 
 /**
- * Topbar affordance for reminders (PRD §6.1). Shows only while this device is
- * subscribable but not yet subscribed — unsupported browsers, denied
- * permission, and already-enabled devices see nothing.
+ * Topbar affordance for reminders (PRD §6.1). While this device is
+ * subscribable but not subscribed it offers the enable button; once subscribed
+ * it becomes a quiet 🔕 that unsubscribes this device (permission stays
+ * granted, so turning it back on never re-prompts). Unsupported browsers and
+ * denied permission see nothing.
  */
 export function PushButton({ onToast }: { onToast: (msg: string) => void }) {
   const [state, setState] = useState<PushState | null>(null)
@@ -17,7 +19,32 @@ export function PushButton({ onToast }: { onToast: (msg: string) => void }) {
       .catch(() => setState('unsupported'))
   }, [])
 
-  if (state === null || state !== 'off') return null
+  if (state === null || state === 'unsupported' || state === 'denied') return null
+
+  if (state === 'on') {
+    return (
+      <Button
+        size="sm"
+        disabled={busy}
+        aria-label="turn off reminders on this device"
+        title="reminders are on here — click to turn them off on this device"
+        onClick={async () => {
+          setBusy(true)
+          try {
+            await disablePush()
+            setState('off')
+            onToast('reminders off on this device')
+          } catch (e) {
+            onToast((e as Error).message)
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        🔕
+      </Button>
+    )
+  }
 
   return (
     <Button
