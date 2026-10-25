@@ -18,7 +18,7 @@
     {
       "name": "add floating task",
       "short_name": "add",
-      "url": "/?add=floating",
+      "url": "/add",
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
