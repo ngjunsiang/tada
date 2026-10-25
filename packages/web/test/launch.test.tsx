@@ -75,10 +75,18 @@ describe('launchAction', () => {
     expect(launchAction('/?add=floating')).toBe('add-floating')
   })
 
+  it('recognises the de-queried /add path form (A/B variant 2)', () => {
+    expect(launchAction('https://tada.ngjunsiang.me/add')).toBe('add-floating')
+    expect(launchAction('/add')).toBe('add-floating')
+    expect(launchAction('/add?x=1')).toBe('add-floating')
+  })
+
   it('ignores everything that is not the shortcut', () => {
     expect(launchAction('https://tada.ngjunsiang.me/')).toBeNull()
     expect(launchAction('/?other=1')).toBeNull()
     expect(launchAction('/?add=deferred')).toBeNull()
+    expect(launchAction('/adding')).toBeNull()
+    expect(launchAction('/ADD')).toBeNull()
     expect(launchAction('not a url')).toBeNull()
   })
 })
@@ -86,6 +94,13 @@ describe('launchAction', () => {
 describe('the add-floating view (§10.39)', () => {
   it('opens on the shortcut query and strips it so reload/back never re-triggers', async () => {
     history.replaceState(null, '', '/?add=floating')
+    render(withClient(<App />))
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    expect(window.location.pathname + window.location.search).toBe('/')
+  })
+
+  it('opens on the /add path and lands back on / so reload never re-triggers', async () => {
+    history.replaceState(null, '', '/add')
     render(withClient(<App />))
     await screen.findByRole('dialog', { name: 'add floating item' })
     expect(window.location.pathname + window.location.search).toBe('/')
