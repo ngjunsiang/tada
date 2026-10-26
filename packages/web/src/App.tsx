@@ -23,6 +23,7 @@ import { openDetail, setDetailHandler } from './lib/detail.js'
 import { setAddHandler, wireLaunches } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
+import { reloadIntoUpdate, setUpdateHandler, watchForAppUpdates } from './lib/update.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
 const queryClient = new QueryClient()
@@ -43,6 +44,8 @@ function Shell() {
   const [pick, setPick] = useState<PickRequest | null>(null)
   /** Cloudflare Access session died (§10.36): raise the re-auth banner */
   const [authDead, setAuthDead] = useState(false)
+  /** a newer build is deployed than this page runs (§10.44): quiet banner */
+  const [updateReady, setUpdateReady] = useState(false)
   const topbarRef = useRef<HTMLElement>(null)
   const qc = useQueryClient()
 
@@ -86,7 +89,9 @@ function Shell() {
         return [...s, { type: 'add', seed: text }]
       }),
     )
+    setUpdateHandler(() => setUpdateReady(true))
     wireLaunches()
+    return watchForAppUpdates()
   }, [])
 
   const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
@@ -251,6 +256,18 @@ function Shell() {
           <span className="pick-banner-text">tada session expired — log in again to keep going</span>
           <Button variant="primary" size="sm" onClick={() => window.location.assign(ACCESS_LOGIN_URL)}>
             log in
+          </Button>
+        </div>
+      )}
+
+      {updateReady && (
+        <div className="pick-banner update-banner" role="status">
+          <span className="pick-banner-text">new version deployed</span>
+          <Button variant="primary" size="sm" onClick={reloadIntoUpdate}>
+            reload
+          </Button>
+          <Button size="sm" square aria-label="dismiss update notice" onClick={() => setUpdateReady(false)}>
+            ×
           </Button>
         </div>
       )}
