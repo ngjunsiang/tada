@@ -34,8 +34,13 @@
  * changed after first visit (tada's, when the shortcut was added) was
  * served its stale manifest to the page indefinitely. v4 matches the
  * RUNTIME cache first and refreshes into it; the VERSION bump clears the
- * poisoned precache. */
-const VERSION = 'v4'
+ * poisoned precache.
+ *
+ * v5 rides the share target (§10.43): the manifest gained `share_target`,
+ * and per Rule 2 any manifest change ships with a VERSION bump so installed
+ * profiles clear the old precache on activate and the WebAPK pipeline's
+ * next check consumes the fresh manifest. */
+const VERSION = 'v5'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'

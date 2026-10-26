@@ -74,9 +74,26 @@ describe('ACCESS_LOGIN_URL (§10.36 v3)', () => {
   })
 
   it('sw answers the auth signature with a synthetic redirect, not a throw', () => {
-    expect(sw).toMatch(/const VERSION = 'v4'/)
+    expect(sw).toMatch(/const VERSION = 'v5'/)
     expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
     expect(sw).not.toContain("throw new Error('auth-required')")
+  })
+})
+
+describe('manifest share_target (§10.43)', () => {
+  // Source-level guard: the WebAPK pipeline consumes exactly this file (SW-
+  // intercepted), and a member it drops is a feature the phone never gets —
+  // the §10.39 shortcut saga's least visible failure mode.
+  const manifest = JSON.parse(
+    readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'manifest.webmanifest'), 'utf8'),
+  )
+
+  it('targets the launcher add view with the shared text as the only param', () => {
+    expect(manifest.share_target).toEqual({ action: '/add', method: 'GET', params: { text: 'text' } })
+  })
+
+  it('keeps the launcher shortcut pointed at /add alongside it', () => {
+    expect(manifest.shortcuts[0].url).toBe('/add')
   })
 })
 

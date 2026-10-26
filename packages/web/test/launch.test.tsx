@@ -90,6 +90,23 @@ describe('launchAction', () => {
     expect(launchAction('/ADD')).toBeNull()
     expect(launchAction('not a url')).toBeNull()
   })
+
+  it('the share target arrives as text on the /add action URL (§10.43)', () => {
+    expect(launchAction('/add?text=buy%20milk')).toEqual({ view: 'add-floating', text: 'buy milk' })
+    expect(launchAction('https://tada.ngjunsiang.me/add?text=hello+there')).toEqual({
+      view: 'add-floating',
+      text: 'hello there',
+    })
+    expect(launchAction('/?add=floating&text=note%20to%20self')).toEqual({
+      view: 'add-floating',
+      text: 'note to self',
+    })
+  })
+
+  it('title and url params are ignored — text is the payload (user decision)', () => {
+    expect(launchAction('/add?title=Page&url=https%3A%2F%2Fexample.com')).toEqual({ view: 'add-floating' })
+    expect(launchAction('/add?x=1')).toEqual({ view: 'add-floating' })
+  })
 })
 
 describe('item deep links (§10.41)', () => {
@@ -168,6 +185,28 @@ describe('the add-floating view (§10.39)', () => {
     expect(screen.getAllByRole('dialog', { name: 'add floating item' })).toHaveLength(1)
     const input = screen.getByLabelText('new floating item') as HTMLInputElement
     expect(input.value).toBe('milk #bu')
+  })
+
+  it('a cold share navigation opens the card prefilled and lands back on / (§10.43)', async () => {
+    history.replaceState(null, '', '/add?text=call%20the%20plumber')
+    render(withClient(<App />))
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    const input = screen.getByLabelText('new floating item') as HTMLInputElement
+    expect(input.value).toBe('call the plumber')
+    expect(window.location.pathname + window.location.search).toBe('/')
+  })
+
+  it('a share landing while the card is open swaps the draft; a bare re-tap keeps it (§10.43)', async () => {
+    render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'draft in progress' } })
+    act(() => openAddFloating('shared note'))
+    expect(screen.getAllByRole('dialog', { name: 'add floating item' })).toHaveLength(1)
+    const input = screen.getByLabelText('new floating item') as HTMLInputElement
+    expect(input.value).toBe('shared note')
+    act(() => openAddFloating())
+    expect((screen.getByLabelText('new floating item') as HTMLInputElement).value).toBe('shared note')
   })
 
   it('submit lifts #tag tokens, posts the add, and pops back to the timeline', async () => {
