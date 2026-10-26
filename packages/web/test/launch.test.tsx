@@ -5,7 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
 import App from '../src/App.js'
 import { api } from '../src/lib/api.js'
-import { launchAction, openAddFloating } from '../src/lib/launch.js'
+import { setDetailHandler } from '../src/lib/detail.js'
+import { itemHref, itemPath, launchAction, openAddFloating, wireLaunches } from '../src/lib/launch.js'
 import { todayLocal } from '../src/lib/time.js'
 
 vi.mock('../src/lib/api.js', () => ({
@@ -70,15 +71,15 @@ beforeEach(() => {
 
 describe('launchAction', () => {
   it('recognises the manifest shortcut URL in all the shapes it arrives', () => {
-    expect(launchAction('https://tada.ngjunsiang.me/?add=floating')).toBe('add-floating')
-    expect(launchAction(`https://tada.ngjunsiang.me/?add=floating&x=1`)).toBe('add-floating')
-    expect(launchAction('/?add=floating')).toBe('add-floating')
+    expect(launchAction('https://tada.ngjunsiang.me/?add=floating')).toEqual({ view: 'add-floating' })
+    expect(launchAction(`https://tada.ngjunsiang.me/?add=floating&x=1`)).toEqual({ view: 'add-floating' })
+    expect(launchAction('/?add=floating')).toEqual({ view: 'add-floating' })
   })
 
   it('recognises the de-queried /add path form (A/B variant 2)', () => {
-    expect(launchAction('https://tada.ngjunsiang.me/add')).toBe('add-floating')
-    expect(launchAction('/add')).toBe('add-floating')
-    expect(launchAction('/add?x=1')).toBe('add-floating')
+    expect(launchAction('https://tada.ngjunsiang.me/add')).toEqual({ view: 'add-floating' })
+    expect(launchAction('/add')).toEqual({ view: 'add-floating' })
+    expect(launchAction('/add?x=1')).toEqual({ view: 'add-floating' })
   })
 
   it('ignores everything that is not the shortcut', () => {
@@ -88,6 +89,58 @@ describe('launchAction', () => {
     expect(launchAction('/adding')).toBeNull()
     expect(launchAction('/ADD')).toBeNull()
     expect(launchAction('not a url')).toBeNull()
+  })
+})
+
+describe('item deep links (§10.41)', () => {
+  const UID = '019a1234-7f6a-7def-8abc-1234567890ab'
+
+  it('parses the /i/ path in relative and absolute forms', () => {
+    expect(launchAction(`/i/${UID}`)).toEqual({ view: 'item', ref: UID })
+    expect(launchAction(`https://tada.ngjunsiang.me/i/${UID}`)).toEqual({ view: 'item', ref: UID })
+    expect(launchAction(`/i/${UID}?x=1`)).toEqual({ view: 'item', ref: UID })
+  })
+
+  it('passes occurrence refs through untouched — resolution belongs to show', () => {
+    expect(launchAction(`/i/${UID}@2026-10-26T09:00`)).toEqual({
+      view: 'item',
+      ref: `${UID}@2026-10-26T09:00`,
+    })
+  })
+
+  it('ignores bare /i/, /i and near-miss paths', () => {
+    expect(launchAction('/i/')).toBeNull()
+    expect(launchAction('/i')).toBeNull()
+    expect(launchAction('/icon')).toBeNull()
+    expect(launchAction('/item/x')).toBeNull()
+  })
+
+  it('builds the relative path and the absolute share URL', () => {
+    expect(itemPath(UID)).toBe(`/i/${UID}`)
+    expect(itemHref(UID)).toBe(`${window.location.origin}/i/${UID}`)
+  })
+
+  it('a cold navigation opens the item card and lands back on /', async () => {
+    apiMock.show.mockResolvedValue({
+      type: 'item',
+      item: makeItem({ uid: UID, title: 'linked item' }),
+      isTemplate: false,
+      followons: [],
+    })
+    history.replaceState(null, '', `/i/${UID}`)
+    render(withClient(<App />))
+    await screen.findByText('linked item')
+    expect(apiMock.show).toHaveBeenCalledWith(UID)
+    expect(window.location.pathname).toBe('/')
+  })
+
+  it('an unresolvable ref still opens the card with the ref — the card owns the error', () => {
+    const opened: string[] = []
+    setDetailHandler((uid) => opened.push(uid))
+    history.replaceState(null, '', '/i/xyz')
+    wireLaunches()
+    expect(opened).toEqual(['xyz'])
+    expect(window.location.pathname).toBe('/')
   })
 })
 

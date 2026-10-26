@@ -37,6 +37,7 @@ vi.mock('../src/lib/pick.js', () => ({
 
 import { openDetail } from '../src/lib/detail.js'
 import { openPick } from '../src/lib/pick.js'
+import { setToastHandler } from '../src/lib/toast.js'
 const openDetailMock = vi.mocked(openDetail)
 const openPickMock = vi.mocked(openPick)
 
@@ -348,5 +349,32 @@ describe('follow-on items (§10.32)', () => {
     expect(screen.getByText('Book mover')).toBeDefined()
     fireEvent.click(screen.getByText('Book mover'))
     expect(openDetailMock).toHaveBeenCalledWith('fol-uid-11111')
+  })
+})
+
+describe('copy item link (§10.41)', () => {
+  function stubClipboard(value: unknown) {
+    Object.defineProperty(window.navigator, 'clipboard', { value, configurable: true })
+  }
+
+  it('copies the absolute /i/ URL and confirms with a toast', async () => {
+    const toasts: string[] = []
+    setToastHandler((m) => toasts.push(m))
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    stubClipboard({ writeText })
+    const item = makeItem()
+    await renderDetail(item)
+    fireEvent.click(screen.getByRole('button', { name: 'copy link to this item' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/i/${item.uid}`))
+    expect(toasts).toContain('link copied')
+  })
+
+  it('a missing/denied clipboard says so on the toast instead of failing silently', async () => {
+    const toasts: string[] = []
+    setToastHandler((m) => toasts.push(m))
+    stubClipboard(undefined)
+    await renderDetail(makeItem())
+    fireEvent.click(screen.getByRole('button', { name: 'copy link to this item' }))
+    await waitFor(() => expect(toasts).toContain('could not copy — clipboard unavailable'))
   })
 })

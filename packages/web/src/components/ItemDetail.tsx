@@ -4,7 +4,9 @@ import { Button, Check, Chip, Input } from './ui/index.js'
 import { useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
+import { itemHref } from '../lib/launch.js'
 import { openPick } from '../lib/pick.js'
+import { reportError, reportInfo } from '../lib/toast.js'
 import { hhmm, labelDate, labelDateShort, relDay, todayLocal } from '../lib/time.js'
 import { parseTagTokens, suggestTags } from '../lib/tags.js'
 
@@ -100,6 +102,18 @@ export function ItemDetail({
   // detach is one reversible click (the × on the follows row) — re-attach
   // needs only the pick flow, so no confirm step
   const followonDetach = useTadaMutation((ref: string) => api.followon({ ref, detach: true }), 'link removed')
+
+  // the item's canonical URL (§10.41) onto the clipboard; clipboard access
+  // can be missing or denied (non-secure context, permission) — the toast
+  // says so instead of failing silently
+  const copyLink = async (ref: string) => {
+    try {
+      await navigator.clipboard.writeText(itemHref(ref))
+      reportInfo('link copied')
+    } catch {
+      reportError(new Error('could not copy — clipboard unavailable'))
+    }
+  }
 
   // a cancelled item keeps only its history row — nothing left to do in the
   // card, so close it (the toast confirms what happened)
@@ -523,6 +537,9 @@ export function ItemDetail({
 
           <div className="detail-uid">
             <code>{item.uid}</code>
+            <Button size="sm" aria-label="copy link to this item" title="copy the /i/ link to this item" onClick={() => void copyLink(item.uid)}>
+              copy link
+            </Button>
             {!isTemplate && !item.completedAt && item.status !== 'cancelled' && (
               <span className="detail-actions">
                 {confirmRemove ? (
