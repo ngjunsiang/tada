@@ -1,9 +1,12 @@
-/** Deep links (§10.39 launcher add view, §10.41 item URLs): a URL can ask the
- *  app to open a view. The manifest shortcut lands on `/add` (a plain path —
- *  the original `/?add=floating` query form still works) and every item is
- *  addressable at `/i/<uid>` (relative path; absolute = origin + path), each
- *  delivered either as a real navigation (cold start, or a browser without
- *  launchQueue) or through the launchQueue when the app is already running. */
+/** Deep links (§10.39 launcher add view, §10.41 item URLs, §10.43 share
+ *  target): a URL can ask the app to open a view. The manifest shortcut lands
+ *  on `/add` (a plain path — the original `/?add=floating` query form still
+ *  works), the Android share target GETs the same `/add` with the shared
+ *  payload in `?text=` (text only by decision — title/url are unreliable on
+ *  Android), and every item is addressable at `/i/<uid>` (relative path;
+ *  absolute = origin + path), each delivered either as a real navigation
+ *  (cold start, or a browser without launchQueue) or through the launchQueue
+ *  when the app is already running. */
 import { openDetail } from './detail.js'
 
 declare global {
@@ -12,7 +15,7 @@ declare global {
   }
 }
 
-type AddHandler = () => void
+type AddHandler = (text?: string) => void
 
 let handler: AddHandler | null = null
 
@@ -21,9 +24,11 @@ export function setAddHandler(h: AddHandler | null): void {
 }
 
 /** Open the add-floating view — idempotent: already open ⇒ no-op, so a second
- *  launcher tap neither clears the draft nor stacks another card. */
-export function openAddFloating(): void {
-  handler?.()
+ *  launcher tap neither clears the draft nor stacks another card. A share
+ *  landing while it's open (text given) swaps the draft to the shared text;
+ *  the bare form (launcher tap) never touches it. */
+export function openAddFloating(text?: string): void {
+  handler?.(text)
 }
 
 /** What does this URL ask the app to do? Unknown URLs (start_url, plain
@@ -31,13 +36,14 @@ export function openAddFloating(): void {
  *  the current origin; garbage resolves to null via the catch. The item ref
  *  is whatever `show` resolves — full uuid, unambiguous prefix, or a
  *  `<uid>@<start>` occurrence form — resolution errors surface in the card. */
-export type LaunchAction = { view: 'add-floating' } | { view: 'item'; ref: string }
+export type LaunchAction = { view: 'add-floating'; text?: string } | { view: 'item'; ref: string }
 
 export function launchAction(href: string): LaunchAction | null {
   try {
     const url = new URL(href, window.location.origin)
-    if (url.searchParams.get('add') === 'floating') return { view: 'add-floating' }
-    if (url.pathname === '/add') return { view: 'add-floating' }
+    const text = url.searchParams.get('text') ?? undefined
+    if (url.searchParams.get('add') === 'floating') return { view: 'add-floating', text }
+    if (url.pathname === '/add') return { view: 'add-floating', text }
     if (url.pathname.startsWith('/i/')) {
       const ref = decodeURIComponent(url.pathname.slice(3))
       if (ref !== '') return { view: 'item', ref }
@@ -67,11 +73,12 @@ export function itemHref(ref: string): string {
  *  the view. */
 export function wireLaunches(): void {
   window.launchQueue?.setConsumer((params) => {
-    if (launchAction(params.targetURL ?? '')?.view === 'add-floating') openAddFloating()
+    const action = launchAction(params.targetURL ?? '')
+    if (action?.view === 'add-floating') openAddFloating(action.text)
   })
   const action = launchAction(window.location.href)
   if (!action) return
-  if (action.view === 'add-floating') openAddFloating()
+  if (action.view === 'add-floating') openAddFloating(action.text)
   else openDetail(action.ref)
   window.history.replaceState(null, '', '/')
 }

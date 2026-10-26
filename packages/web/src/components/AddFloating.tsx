@@ -1,15 +1,28 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Chip, Input } from './ui/index.js'
 import { useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { parseTagTokens } from '../lib/tags.js'
 
-/** The launcher's "add floating task" view (§10.39): the frame's add form as a
- *  stackable card — same mutation, same #tag parsing — so the shortcut opens
- *  straight into typing, and add or cancel pops back to whatever was
- *  underneath. */
-export function AddFloating({ variant = 'modal', onClose }: { variant?: 'modal' | 'panel'; onClose: () => void }) {
-  const [title, setTitle] = useState('')
+/** The launcher's "add floating task" view (§10.39) and the Android share
+ *  target's landing card (§10.43): the frame's add form as a stackable card —
+ *  same mutation, same #tag parsing — so the shortcut opens straight into
+ *  typing, a shared text arrives prefilled, and add or cancel pops back to
+ *  whatever was underneath. A defined seed (a share) sets or swaps the draft;
+ *  an undefined one (launcher tap) never touches it. */
+export function AddFloating({
+  variant = 'modal',
+  seed,
+  onClose,
+}: {
+  variant?: 'modal' | 'panel'
+  seed?: string
+  onClose: () => void
+}) {
+  const [title, setTitle] = useState(seed ?? '')
+  useEffect(() => {
+    if (seed !== undefined) setTitle(seed)
+  }, [seed])
   const parsed = parseTagTokens(title)
   const add = useTadaMutation(
     (input: { title: string; tags: string[] }) => api.add({ title: input.title, tags: input.tags }),

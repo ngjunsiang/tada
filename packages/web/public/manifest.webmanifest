@@ -23,5 +23,10 @@
       "url": "/add",
       "icons": [{ "src": "/icons/shortcut-96.png", "sizes": "96x96" }]
     }
-  ]
+  ],
+  "share_target": {
+    "action": "/add",
+    "method": "GET",
+    "params": { "text": "text" }
+  }
 }

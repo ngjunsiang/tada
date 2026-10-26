@@ -28,7 +28,7 @@ import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 const queryClient = new QueryClient()
 
 /** The right side panel is a small stack: review can sit under a detail card. */
-type Panel = { type: 'review' } | { type: 'detail'; uid: string } | { type: 'add' }
+type Panel = { type: 'review' } | { type: 'detail'; uid: string } | { type: 'add'; seed?: string }
 
 /** Below this width the side panel becomes a full-screen overlay instead. */
 const PANEL_QUERY = '(min-width: 901px)'
@@ -75,10 +75,16 @@ function Shell() {
       setPick(req)
     })
     setSessionExpiredHandler(() => setAuthDead(true))
-    // launcher deep link (§10.39): one add card at a time — already open ⇒ keep
-    // it (draft untouched) rather than stacking another
-    setAddHandler(() =>
-      setStack((s) => (s.some((p) => p.type === 'add') ? s : [...s, { type: 'add' }])),
+    // launcher deep link (§10.39) + share target (§10.43): one add card at a
+    // time — already open ⇒ keep it rather than stacking another. A bare
+    // re-tap leaves the draft untouched; a share (text given) swaps it in.
+    setAddHandler((text) =>
+      setStack((s) => {
+        if (s.some((p) => p.type === 'add')) {
+          return text === undefined ? s : s.map((p) => (p.type === 'add' ? { ...p, seed: text } : p))
+        }
+        return [...s, { type: 'add', seed: text }]
+      }),
     )
     wireLaunches()
   }, [])
@@ -172,7 +178,7 @@ function Shell() {
       {panel?.type === 'detail' && (
         <ItemDetail uid={panel.uid} variant="panel" dates={[today]} onClose={closePanel} />
       )}
-      {panel?.type === 'add' && <AddFloating variant="panel" onClose={closePanel} />}
+      {panel?.type === 'add' && <AddFloating variant="panel" seed={panel.seed} onClose={closePanel} />}
     </>
   )
 
@@ -207,7 +213,9 @@ function Shell() {
         <ItemDetail uid={panel.uid} dates={[today]} onClose={closePanel} />
       )}
 
-      {stack.length > 0 && !wide && panel?.type === 'add' && <AddFloating onClose={closePanel} />}
+      {stack.length > 0 && !wide && panel?.type === 'add' && (
+        <AddFloating seed={panel.seed} onClose={closePanel} />
+      )}
 
       {stack.length > 0 && !wide && panel?.type === 'review' && (
         <div className="tl-side narrow" role="dialog" aria-label="review">
