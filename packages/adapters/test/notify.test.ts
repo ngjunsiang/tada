@@ -7,6 +7,7 @@ import { InMemoryStore, newUid, type Item } from '@tada/core'
 import {
   dueReminders,
   ensureVapid,
+  heartbeat,
   listSubscriptions,
   subscribe,
   sweepReminders,
@@ -351,4 +352,85 @@ test('ensureVapid generates once and is stable', async () => {
   const b = await ensureVapid(root)
   assert.equal(a.publicKey, b.publicKey)
   assert.equal(a.privateKey, b.privateKey)
+})
+
+test('subscribe stamps lastLive; heartbeat refreshes it; unknown endpoint answers known:false', async () => {
+  const root = await tmpRoot()
+  await subscribe(root, fakeSub(), '2026-10-14T10:00')
+  assert.equal((await listSubscriptions(root))[0].lastLive, '2026-10-14T10:00')
+
+  assert.deepEqual(await heartbeat(root, 'https://push.example/abc', '2026-10-14T10:00'), { known: true })
+  assert.deepEqual(await heartbeat(root, 'https://push.example/abc', '2026-10-14T10:30'), { known: true })
+  assert.equal((await listSubscriptions(root))[0].lastLive, '2026-10-14T10:30')
+
+  // an endpoint the server does not know: the client re-subscribes on this answer
+  assert.deepEqual(await heartbeat(root, 'https://push.example/never', '2026-10-14T10:30'), { known: false })
+  await assert.rejects(() => heartbeat(root, '', '2026-10-14T10:30'))
+})
+
+test('sweep liveness: pre-liveness rows are stamped, stale rows evicted before firing', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  await store.putItem(fakeItem({ title: 'Due', start: '2026-10-14T09:50', notify: true }))
+  await fs.mkdir(path.join(root, 'notify'), { recursive: true })
+  // hand-written file: a legacy row (no lastLive), one past the 7-day TTL, one inside it
+  await fs.writeFile(
+    path.join(root, 'notify', 'subscriptions.json'),
+    JSON.stringify(
+      [
+        { endpoint: 'https://push.example/legacy', keys: { p256dh: 'k', auth: 'a' } },
+        { endpoint: 'https://push.example/stale', keys: { p256dh: 'k', auth: 'a' }, lastLive: '2026-10-07T09:59' },
+        { endpoint: 'https://push.example/fresh', keys: { p256dh: 'k', auth: 'a' }, lastLive: '2026-10-07T10:01' },
+      ],
+      null,
+      2,
+    ),
+  )
+
+  const sent: string[] = []
+  // cutoff = NOW − 7d = 2026-10-07T10:00; stale (09:59) evicts, fresh (10:01) survives
+  const r = await sweepReminders(store, {
+    root,
+    now: NOW,
+    send: async (sub) => {
+      sent.push(sub.endpoint)
+    },
+  })
+  assert.equal(r.expired, 1)
+  assert.deepEqual(sent, ['https://push.example/legacy', 'https://push.example/fresh'])
+  const subs = await listSubscriptions(root)
+  assert.deepEqual(subs.map((s) => s.endpoint), ['https://push.example/legacy', 'https://push.example/fresh'])
+  assert.equal(subs.find((s) => s.endpoint === 'https://push.example/legacy')?.lastLive, NOW)
+  assert.equal(subs.find((s) => s.endpoint === 'https://push.example/fresh')?.lastLive, '2026-10-07T10:01')
+})
+
+test('sweep liveness: a successful send does not refresh lastLive — only check-ins do', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  await subscribe(root, fakeSub(), '2026-10-07T00:00')
+
+  // fires on day 0 and day 6 — deliveries never bump the stamp
+  await store.putItem(fakeItem({ title: 'Due d0', start: '2026-10-07T09:50', notify: true }))
+  const r1 = await sweepReminders(store, { root, now: '2026-10-07T10:00', send: async () => {} })
+  assert.equal(r1.fired, 1)
+  assert.equal(r1.expired, 0)
+  await store.putItem(fakeItem({ title: 'Due d6', start: '2026-10-13T09:50', notify: true }))
+  const r2 = await sweepReminders(store, { root, now: '2026-10-13T10:00', send: async () => {} })
+  assert.equal(r2.fired, 1)
+  assert.equal(r2.expired, 0)
+  assert.equal((await listSubscriptions(root))[0].lastLive, '2026-10-07T00:00')
+
+  // day 7 with zero check-ins: evicted, and the day-7 slot fires to nobody
+  await store.putItem(fakeItem({ title: 'Due d7', start: '2026-10-14T09:50', notify: true }))
+  const sent: string[] = []
+  const r3 = await sweepReminders(store, {
+    root,
+    now: NOW,
+    send: async (sub) => {
+      sent.push(sub.endpoint)
+    },
+  })
+  assert.equal(r3.expired, 1)
+  assert.deepEqual(sent, [])
+  assert.deepEqual(await listSubscriptions(root), [])
 })

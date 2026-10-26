@@ -7,6 +7,7 @@ export { startServe, DEFAULT_PORT, type ServeHandle, type ServeOptions } from '.
 export {
   ensureVapid,
   dueReminders,
+  heartbeat,
   listSubscriptions,
   subscribe,
   unsubscribe,

@@ -1,20 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { PushButton } from '../src/components/PushButton.js'
-import { disablePush, enablePush, pushState, type PushState } from '../src/lib/push.js'
+import { disablePush, enablePush, heartbeatPush, pushState, type PushState } from '../src/lib/push.js'
 
 vi.mock('../src/lib/push.js', () => ({
   pushState: vi.fn(),
   enablePush: vi.fn(),
   disablePush: vi.fn(),
+  heartbeatPush: vi.fn(),
 }))
-const pushMock = vi.mocked({ pushState, enablePush, disablePush })
+const pushMock = vi.mocked({ pushState, enablePush, disablePush, heartbeatPush })
 
 describe('PushButton', () => {
   const onToast = vi.fn()
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // the effect beats on mount; the default mock must honor the Promise<void> contract
+    pushMock.heartbeatPush.mockResolvedValue()
   })
 
   it('subscribed device sees the 🔕 off affordance; clicking unsubscribes and flips to the enable button', async () => {
@@ -71,5 +74,13 @@ describe('PushButton', () => {
     pushMock.pushState.mockResolvedValue(state as PushState)
     const { container } = render(<PushButton onToast={onToast} />)
     await waitFor(() => expect(container.querySelectorAll('button')).toHaveLength(0))
+  })
+
+  it('a subscribable device checks in on mount (liveness), whatever its state', async () => {
+    pushMock.pushState.mockResolvedValue('on' as PushState)
+    pushMock.heartbeatPush.mockResolvedValue()
+    render(<PushButton onToast={onToast} />)
+    await screen.findByRole('button', { name: 'turn off reminders on this device' })
+    await waitFor(() => expect(pushMock.heartbeatPush).toHaveBeenCalledTimes(1))
   })
 })
