@@ -5,20 +5,25 @@ or event — is a calendar-event record; finished work lands in immutable daily
 snapshots; not-yet-done work floats along with you day by day. See
 [PRD.md](PRD.md) for the full product spec.
 
-**Status: v0.2 — core domain + CLI + web UI.** Import from TickTick done
-(2026-10-11); the horizontal multi-day axis and virtualized scrolling are the
-remaining v1 polish.
+**Status: v0.2 — core domain + CLI + serve + web/PWA.** Daily-driven since
+2026-10-11 (TickTick import complete, zero drift; the user runs it as an
+installed PWA on phone and desktop with web-push reminders). Change history
+lives in annotated CalVer tags (`git tag -n`) and the per-tag changelog in
+`.notes/CHANGELOG.md` (local-only); PRD §10 is the decision ledger.
 
 ## Layout
 
 ```
 packages/
   core/       @tada/core — pure domain logic: zod schemas, command dispatcher,
-              rollover, recurrence (RRULE), search, review. No I/O.
+              rollover, recurrence (RRULE), search, review, chains. No I/O.
   adapters/   @tada/adapters — FileStore (JSON on disk), the tada CLI, and
               `tada serve` (HTTP bridge + web host).
-  web/        @tada/web — Vite + React UI: day timeline, floating frame,
-              review, search (PRD §7).
+  web/        @tada/web — Vite + React UI: the vertical timeline, review,
+              item detail card, search; design tokens + ui/ primitives
+              (PRD §7).
+scripts/      sync-ticktick.mjs (manual TickTick sync), backfill-notify.mjs,
+              mock-access-edge.mjs (service-worker regression rig).
 reference/    TickTick export (private, gitignored) for the migration.
 ```
 
@@ -30,8 +35,8 @@ both render the same `CommandResult`.
 
 ```sh
 npm install
-npm run build          # tsc for both packages
-npm test               # node:test via tsx
+npm run build          # all three workspaces
+npm test               # node:test via tsx (core, adapters) + vitest (web)
 ```
 
 The CLI reads/writes `~/.local/share/tada/` by default; set `TADA_HOME` to
@@ -56,6 +61,7 @@ EOF
 tada add "Buy milk" --tag errand              # floating: lands in the frame
 tada add "Standup" --kind event --start "tomorrow 09:30"
 tada add "Water plants" --rrule "FREQ=DAILY;INTERVAL=2" --start "2026-10-09 09:00"
+tada add "Book mover" --after <uid>           # follow-on of another item
 
 tada list                                     # frame + today
 tada list --floating | --day YYYY-MM-DD | --all [--tag …] [--json]
@@ -64,13 +70,22 @@ tada done <uid>                               # task → snapshot entry
 tada done <series-uid>@2026-10-11T09:00       # materializes the occurrence
 tada defer <uid> 2026-11-01                   # hidden until that date
 tada focus <uid>                              # pin to top of the frame
+tada notify <uid> --on                        # web-push reminder at start
+tada tag <uid> add|remove <tag>
+tada followon <uid> --after <pred> | --detach # chain-of-events link
 tada review [date] [--json]                   # what happened / didn't / floated
 
 tada search "garden north"                    # title+notes+tags, live & history
 ```
 
 Item refs accept unique uid prefixes (≥4 chars). Series occurrences are
-addressed as `<uid>@<YYYY-MM-DDTHH:MM>`.
+addressed as `<uid>@<YYYY-MM-DDTHH:MM>`. Same-millisecond batches (imports)
+can share long prefixes — when a ref is ambiguous, use the full uid.
+
+Every item also has a stable web URL: `/i/<uid>` on the serve origin opens
+the web app with that item's detail card (PRD §7.8). The full uuid is the
+stable form for shared links; the detail card's **copy link** button
+produces it.
 
 ## The web UI
 
@@ -87,35 +102,44 @@ writes directly. Reads are cached in the server process and invalidated on
 each write. For live-reload development: `tada serve` + `npm run web:dev`
 (Vite proxies `/cmd` to 7427).
 
-Views: **day** timeline (scheduled blocks, dashed ↻ series occurrences,
-done-this-day), the **floating frame** alongside every day (complete, focus ★,
-drag onto the timeline to schedule, ⋯ for schedule/defer/remove), **review**
-(didn't-happen / move / floated list), and inline **search** in the top bar
-with jump-to-day. Click any item title for a read-only detail dialog (notes
-included).
+The product view is the **vertical timeline** (PRD §7.1): one scroller where
+position is time — done days receding above the now divider, the **afloat
+frame** pinned at center, future days below with a per-day + add form in each
+sticky header. The window pills (↑ older / ↓ later, ±35 days) are the
+deliberate bound on history; there is no infinite scroll. Click any item
+title for the **unified detail card** (side panel on desktop, sheet on
+phone) — the single action surface: schedule/defer, tags, notes, notify,
+follow-on links, copy link, remove. The topbar carries the 🔔 reminders
+toggle, ⟳ manual TickTick sync, the review tab, inline search with
+jump-to-day, and the now-pill jump-to-now.
 
-Every item is also addressable by URL: `/i/<uid>` on the serve origin opens
-the app with that item's detail card (PRD §7.8). The full uuid is the stable
-form for shared links — the detail card's **copy link** button produces it —
-since unique uid prefixes can turn ambiguous as new items land.
+It is an installable PWA (service worker; app-shell caching, network-first
+navigation) and reminders arrive as web-push notifications with a **Done**
+button; toasts for items that got done, cancelled, or moved retract
+themselves on every device within ~20s. Every item is deep-linkable at
+`/i/<uid>`, and the launcher shortcut **add floating task** (`/add`) opens
+the frame's add form from anywhere (PRD §7.7, §7.8).
 
 ## TickTick sync (transitional, until tada is on mobile)
 
 ```sh
-node scripts/sync-ticktick.mjs        # also runs daily at 21:30 via a ZCode automation
+node scripts/sync-ticktick.mjs        # or the topbar ⟳ ticktick button
 TADA_SYNC_DRY_RUN=1 node scripts/...  # print the plan, write nothing
 TADA_SYNC_NO_PUSH=1 node scripts/...  # pull-only
 ```
 
-TickTick is master. Pull: new tasks become items/series (same mapping as the
-import), edits to open tasks mirror in, remote completions mark the tada item
-done with a snapshot entry, and tasks deleted in TickTick are deleted here.
-Push: checkoffs made in tada are completed in TickTick first, so the two agree
-before pulling. Completed history is append-only and never deleted (the CLI
-cannot enumerate old completions anyway); open-task deletion is the one
-removal path. Idempotent — state in `~/.local/share/tada/import/ticktick-map.json`
-(section `sync`), run log in `import/sync-log.jsonl`. A running `tada serve`
-gets its read cache refreshed via `POST /reload` after each run.
+There is no schedule — the sync runs when triggered: the topbar **⟳
+ticktick** button (→ `POST /sync/ticktick`, which spawns the same script and
+toasts the counts), or the script directly. TickTick is master. Pull: new
+tasks become items/series (same mapping as the import), edits to open tasks
+mirror in, remote completions mark the tada item done with a snapshot entry,
+and tasks deleted in TickTick are deleted here. Push: checkoffs made in tada
+are completed in TickTick first, so the two agree before pulling. Completed
+history is append-only and never deleted (the CLI cannot enumerate old
+completions anyway); open-task deletion is the one removal path. Idempotent —
+state in `~/.local/share/tada/import/ticktick-map.json` (section `sync`), run
+log in `import/sync-log.jsonl`. A running `tada serve` gets its read cache
+refreshed via `POST /reload` after each run.
 
 ### Behaviour worth knowing
 
@@ -124,6 +148,10 @@ gets its read cache refreshed via `POST /reload` after each run.
   events stay on their past day until a review says otherwise (PRD §6.2).
 - **Snapshots are append-only.** `done` embeds a copy of the item into the
   day's snapshot; done/cancelled items are frozen.
+- **Imported items (`source: 'ticktick'`) are master-owned** for
+  title/notes/tags: the CLI `tag` op conflicts on them, there is no `edit`
+  command, and the card shows them with a "from ticktick" chip (PRD §10.26).
+  `done`, `schedule`, `defer`, `focus`, `notify` still work.
 - **`when` parsing**: `2026-10-12` (→ 09:00 default), `2026-10-12 14:30`,
   `today` / `tomorrow` / `yesterday`, bare `HH:MM`. Durations: ISO-8601
   (`PT1H`) or shorthand (`90`, `45m`, `1h30m`, `2d`).
@@ -131,10 +159,13 @@ gets its read cache refreshed via `POST /reload` after each run.
 
 ## Known limitations
 
-- 8-char uid prefixes are ambiguous for items created within the same
-  millisecond (batch imports) — use longer prefixes or full uids there.
-- Day view shows one day at a time; the horizontal multi-day axis and
-  virtualized day scrolling (TanStack Virtual) are not built yet.
+- uid prefixes can be ambiguous for items created within the same
+  millisecond (batch imports share 8–13 char prefixes) — use longer prefixes
+  or full uids there, and full uids in durable web links.
+- No recurring-task editing: the series template is view-only (the card
+  renders templates read-only, PRD §7.5); recurrence changes are not a CLI
+  op.
 - Direct file edits (or store surgery like the TickTick import) are invisible
-  to a running `tada serve` until it restarts — the server caches reads.
+  to a running `tada serve` until `POST /reload` (or a restart) — the server
+  caches reads.
 - Default scheduled duration is a fixed 60 min; no config file yet.

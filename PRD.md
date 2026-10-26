@@ -696,3 +696,14 @@ uncovered) — track that separately in the sysadmin repo.
   Counts + warnings return as JSON and surface as a toast; concurrent runs
   answer 409; 120s ceiling. The script's end-of-run `/reload` cache refresh
   is pinned to the server's bound port via `TADA_SERVER_URL`.
+- **2026-10-15 → 2026-10-26:** this milestone log is superseded for these
+  days by the §10 ledger (rows 26–41), the annotated CalVer tags
+  (`git tag -n`), and the per-tag changelog (`.notes/CHANGELOG.md`,
+  local-only) — the record of what shipped per change-day. Highlights:
+  provenance/editability (`source: 'ticktick'`, §10.26), tag editing
+  (§10.29), optimistic focus, notification auto-retract + Done action
+  (§6.5), follow-on chains (§10.32), deferred rows (§10.33), timeline pick
+  mode (§10.35), dead-Access-session detection (§10.36), the §7.5 card
+  polish run, the launcher shortcut (§7.7), and item deep links (§7.8).
+  Later entries will not be added here; §10 + tags + changelog are the
+  ongoing record.
