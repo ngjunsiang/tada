@@ -94,6 +94,11 @@ drag onto the timeline to schedule, ⋯ for schedule/defer/remove), **review**
 with jump-to-day. Click any item title for a read-only detail dialog (notes
 included).
 
+Every item is also addressable by URL: `/i/<uid>` on the serve origin opens
+the app with that item's detail card (PRD §7.8). The full uuid is the stable
+form for shared links — the detail card's **copy link** button produces it —
+since unique uid prefixes can turn ambiguous as new items land.
+
 ## TickTick sync (transitional, until tada is on mobile)
 
 ```sh
