@@ -1,9 +1,11 @@
-/** Launcher deep links (§10.39): the manifest shortcut lands on `/add` (a
- *  plain path — the original `/?add=floating` query form still works; the
- *  de-queried URL was an A/B response to Chrome not surfacing the shortcut on
- *  the WebAPK), delivered either as a real navigation (cold start, or a
- *  browser without launchQueue) or through the launchQueue when the app is
- *  already running. */
+/** Deep links (§10.39 launcher add view, §10.41 item URLs): a URL can ask the
+ *  app to open a view. The manifest shortcut lands on `/add` (a plain path —
+ *  the original `/?add=floating` query form still works) and every item is
+ *  addressable at `/i/<uid>` (relative path; absolute = origin + path), each
+ *  delivered either as a real navigation (cold start, or a browser without
+ *  launchQueue) or through the launchQueue when the app is already running. */
+import { openDetail } from './detail.js'
+
 declare global {
   interface Window {
     launchQueue?: { setConsumer(consumer: (params: { targetURL?: string }) => void): void }
@@ -24,30 +26,52 @@ export function openAddFloating(): void {
   handler?.()
 }
 
-/** What does this launch URL ask the app to do? Unknown URLs (start_url, plain
+/** What does this URL ask the app to do? Unknown URLs (start_url, plain
  *  reloads, foreign deep links) return null. Relative hrefs resolve against
- *  the current origin; garbage resolves to null via the catch. */
-export function launchAction(href: string): 'add-floating' | null {
+ *  the current origin; garbage resolves to null via the catch. The item ref
+ *  is whatever `show` resolves — full uuid, unambiguous prefix, or a
+ *  `<uid>@<start>` occurrence form — resolution errors surface in the card. */
+export type LaunchAction = { view: 'add-floating' } | { view: 'item'; ref: string }
+
+export function launchAction(href: string): LaunchAction | null {
   try {
     const url = new URL(href, window.location.origin)
-    if (url.searchParams.get('add') === 'floating') return 'add-floating'
-    if (url.pathname === '/add') return 'add-floating'
+    if (url.searchParams.get('add') === 'floating') return { view: 'add-floating' }
+    if (url.pathname === '/add') return { view: 'add-floating' }
+    if (url.pathname.startsWith('/i/')) {
+      const ref = decodeURIComponent(url.pathname.slice(3))
+      if (ref !== '') return { view: 'item', ref }
+    }
   } catch {
     /* not a URL — nothing to do */
   }
   return null
 }
 
+/** The item's canonical URL path (§10.41). Uids need no escaping; the ref
+ *  slot stays raw so the `<uid>@<start>` form survives round-trips. */
+export function itemPath(ref: string): string {
+  return `/i/${ref}`
+}
+
+/** Absolute form for sharing outside the app: origin + path. */
+export function itemHref(ref: string): string {
+  return `${window.location.origin}${itemPath(ref)}`
+}
+
 /** Wire every launch source. launchQueue queues params until a consumer is
  *  set, so cold-start launches are not missed by late registration; the
- *  location check covers plain navigations the queue never sees. The URL is
- *  sent back to `/` afterwards so back and reload never re-trigger the view. */
+ *  location check covers plain navigations the queue never sees (item links
+ *  always arrive this way — only manifest shortcuts use the queue). The URL
+ *  is sent back to `/` after handling so back and reload never re-trigger
+ *  the view. */
 export function wireLaunches(): void {
   window.launchQueue?.setConsumer((params) => {
-    if (launchAction(params.targetURL ?? '') === 'add-floating') openAddFloating()
+    if (launchAction(params.targetURL ?? '')?.view === 'add-floating') openAddFloating()
   })
-  if (launchAction(window.location.href) === 'add-floating') {
-    openAddFloating()
-    window.history.replaceState(null, '', '/')
-  }
+  const action = launchAction(window.location.href)
+  if (!action) return
+  if (action.view === 'add-floating') openAddFloating()
+  else openDetail(action.ref)
+  window.history.replaceState(null, '', '/')
 }
