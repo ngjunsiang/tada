@@ -256,7 +256,7 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
       if (req.method === 'POST' && url.pathname === '/push/heartbeat') {
         try {
           const body = JSON.parse(await readBody(req))
-          const known = await heartbeat(fileStore.root, String(body?.endpoint ?? ''))
+          const { known } = await heartbeat(fileStore.root, String(body?.endpoint ?? ''))
           return json(res, 200, { ok: true, known })
         } catch (e) {
           return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })

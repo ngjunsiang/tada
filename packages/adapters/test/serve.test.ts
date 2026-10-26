@@ -238,4 +238,29 @@ test('missing sync script yields a 503, not a spawn error', async () => {
   assert.match(body.error, /sync script not found/)
 })
 
+
+test('POST /push/heartbeat answers a flat {ok, known} — true for a registered endpoint, false for a stranger', async () => {
+  const sub = { endpoint: 'https://push.example/http-e2e', keys: { p256dh: 'k', auth: 'a' } }
+  await fetch(`${base}/push/subscribe`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(sub),
+  })
+
+  const knownRes = await fetch(`${base}/push/heartbeat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ endpoint: sub.endpoint }),
+  })
+  assert.equal(knownRes.status, 200)
+  assert.deepEqual(await knownRes.json(), { ok: true, known: true })
+
+  const stranger = await fetch(`${base}/push/heartbeat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ endpoint: 'https://push.example/stranger' }),
+  })
+  assert.deepEqual(await stranger.json(), { ok: true, known: false })
+})
+
 after(() => Promise.all([syncSrv.close(), failSrv.close(), missSrv.close()]))
