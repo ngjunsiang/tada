@@ -26,8 +26,16 @@
  *
  * Bump VERSION when the shell strategy changes; activate clears old caches.
  * Built assets' hashed names make stale runtime entries harmless.
- */
-const VERSION = 'v3'
+ *
+ * v4 fixes a cache-ordering bug with real consequences (§10.39 launcher
+ * saga): cacheFirst matched via caches.match(), which searches caches in
+ * creation order — so the install-day SHELL precache entry kept winning
+ * over the background-refreshed RUNTIME copy, and a site whose manifest
+ * changed after first visit (tada's, when the shortcut was added) was
+ * served its stale manifest to the page indefinitely. v4 matches the
+ * RUNTIME cache first and refreshes into it; the VERSION bump clears the
+ * poisoned precache. */
+const VERSION = 'v4'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -145,15 +153,18 @@ async function networkFirstNavigation(req) {
   })
 }
 
-/** Cache-first with a background refresh so updates land on the next load. */
+/** Cache-first with a background refresh so updates land on the next load.
+ *  The RUNTIME cache is matched first: the refresh writes there, so fresh
+ *  content wins over an aging precache entry (v3 kept answering with the
+ *  install-day shell copy forever — see the v4 note in the header). */
 async function cacheFirst(req) {
-  const cached = await caches.match(req)
+  const runtime = await caches.open(RUNTIME_CACHE)
+  const cached = (await runtime.match(req)) ?? (await caches.match(req))
   if (cached) {
     fetch(req)
       .then(async (res) => {
         if (res && res.ok) {
-          const cache = await caches.open(RUNTIME_CACHE)
-          await cache.put(req, res)
+          await runtime.put(req, res)
         }
       })
       .catch(() => {})
@@ -162,8 +173,7 @@ async function cacheFirst(req) {
   try {
     const res = await fetch(req)
     if (res.ok) {
-      const cache = await caches.open(RUNTIME_CACHE)
-      await cache.put(req, res.clone())
+      await runtime.put(req, res.clone())
     }
     return res
   } catch {
