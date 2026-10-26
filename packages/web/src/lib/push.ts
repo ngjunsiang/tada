@@ -72,3 +72,40 @@ export async function disablePush(): Promise<void> {
     // self-healing: see doc comment
   }
 }
+
+/**
+ * Liveness check-in (§6.5): tell the server this context still exists, so the
+ * sweep's one-week TTL keeps the subscription. Best-effort — a failed check-in
+ * just means this pass doesn't count as life. If the server no longer knows
+ * the endpoint (evicted as stale, or pruned as dead), re-registers the full
+ * subscription: the context is demonstrably alive, it's right here.
+ */
+export async function heartbeatPush(): Promise<void> {
+  const reg = await navigator.serviceWorker.getRegistration()
+  const sub = reg ? await reg.pushManager.getSubscription() : null
+  if (!sub) return
+  let res: Response
+  try {
+    res = await fetch('/push/heartbeat', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint: sub.endpoint }),
+    })
+  } catch {
+    return
+  }
+  if (!res.ok) return
+  let known = true
+  try {
+    known = Boolean(((await res.json()) as { known?: boolean }).known)
+  } catch {
+    return
+  }
+  if (!known) {
+    await fetch('/push/subscribe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(sub.toJSON()),
+    })
+  }
+}

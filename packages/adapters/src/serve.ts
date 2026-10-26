@@ -15,6 +15,7 @@ import { FileStore } from './file-store.js'
 import { CachedStore } from './cached-store.js'
 import {
   ensureVapid,
+  heartbeat,
   listSubscriptions,
   subscribe,
   sweepReminders,
@@ -252,6 +253,16 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
         }
       }
 
+      if (req.method === 'POST' && url.pathname === '/push/heartbeat') {
+        try {
+          const body = JSON.parse(await readBody(req))
+          const known = await heartbeat(fileStore.root, String(body?.endpoint ?? ''))
+          return json(res, 200, { ok: true, known })
+        } catch (e) {
+          return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })
+        }
+      }
+
       if (req.method === 'POST' && url.pathname === '/cmd') {
         let cmd: TadaCommand
         try {
@@ -313,9 +324,9 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
     sweeping = true
     sweepReminders(store, { root: fileStore.root, now: nowNaive(defaultZone()) })
       .then((r) => {
-        if (r.fired || r.retracted || r.droppedSubscriptions || r.errors.length) {
+        if (r.fired || r.retracted || r.droppedSubscriptions || r.expired || r.errors.length) {
           console.error(
-            `notify: fired=${r.fired} retracted=${r.retracted} dropped=${r.droppedSubscriptions}`,
+            `notify: fired=${r.fired} retracted=${r.retracted} dropped=${r.droppedSubscriptions} expired=${r.expired}`,
             r.errors,
           )
         }

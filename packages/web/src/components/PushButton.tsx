@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from './ui/index.js'
-import { disablePush, enablePush, pushState, type PushState } from '../lib/push.js'
+import { disablePush, enablePush, heartbeatPush, pushState, type PushState } from '../lib/push.js'
 
 /**
  * Topbar affordance for reminders (PRD §6.1). While this device is
@@ -17,6 +17,12 @@ export function PushButton({ onToast }: { onToast: (msg: string) => void }) {
     pushState()
       .then(setState)
       .catch(() => setState('unsupported'))
+    // Liveness (PRD §6.5): check in on load, then daily while this page lives,
+    // so the sweep's one-week TTL keeps the subscription.
+    const beat = () => heartbeatPush().catch(() => {})
+    beat()
+    const day = setInterval(beat, 24 * 3600_000)
+    return () => clearInterval(day)
   }, [])
 
   if (state === null || state === 'unsupported' || state === 'denied') return null

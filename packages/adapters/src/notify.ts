@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import * as path from 'node:path'
 import webpush from 'web-push'
-import { expandOccurrences, type Item, type Naive, type Store } from '@tada/core'
+import { defaultZone, expandOccurrences, nowNaive, type Item, type Naive, type Store } from '@tada/core'
 
 /**
  * Scheduled-item notifications (PRD §6.1): a sweep in `tada serve` fires a Web
@@ -20,11 +20,22 @@ import { expandOccurrences, type Item, type Naive, type Store } from '@tada/core
 
 const GRACE_MS = 15 * 60_000
 const STATE_PRUNE_MS = 7 * 24 * 3600_000
+/** A subscription is kept only while its context keeps checking in (PRD §6.5):
+ *  zero liveness for this long and the sweep unsubscribes it. Delivery success
+ *  deliberately does not count as life — a context that receives pushes but is
+ *  never opened (a second browser on one phone, an orphaned profile) is
+ *  exactly the dead weight this evicts. */
+const LIVE_TTL_MS = 7 * 24 * 3600_000
+
+const localNaiveNow = (): Naive => nowNaive(defaultZone())
 
 export interface PushSubscriptionLike {
   endpoint: string
   keys: { p256dh: string; auth: string }
   expirationTime?: number | null
+  /** Last client check-in (naive wall clock). Absent on pre-liveness rows —
+   *  the sweep stamps those on first sight, starting their clock at deploy. */
+  lastLive?: string
 }
 
 export interface ReminderPayload {
@@ -107,22 +118,52 @@ export async function listSubscriptions(root: string): Promise<PushSubscriptionL
   return readJson<PushSubscriptionLike[]>(subscriptionsFile(root), [])
 }
 
-export async function subscribe(root: string, sub: PushSubscriptionLike): Promise<void> {
+async function saveSubscriptions(root: string, subs: PushSubscriptionLike[]): Promise<void> {
+  await fs.mkdir(path.dirname(subscriptionsFile(root)), { recursive: true })
+  await atomicWrite(subscriptionsFile(root), `${JSON.stringify(subs, null, 2)}\n`)
+}
+
+export async function subscribe(
+  root: string,
+  sub: PushSubscriptionLike,
+  now: Naive = localNaiveNow(),
+): Promise<void> {
   if (typeof sub?.endpoint !== 'string' || !sub?.keys?.p256dh || !sub?.keys?.auth) {
     throw new Error('subscription must have endpoint and keys.p256dh/keys.auth')
   }
   const all = (await listSubscriptions(root)).filter((s) => s.endpoint !== sub.endpoint)
-  all.push(sub)
-  await fs.mkdir(path.dirname(subscriptionsFile(root)), { recursive: true })
-  await atomicWrite(subscriptionsFile(root), `${JSON.stringify(all, null, 2)}\n`)
+  // registering is itself liveness — re-subscribing starts a fresh clock
+  all.push({ ...sub, lastLive: now })
+  await saveSubscriptions(root, all)
 }
 
 export async function unsubscribe(root: string, endpoint: string): Promise<boolean> {
   const all = await listSubscriptions(root)
   const kept = all.filter((s) => s.endpoint !== endpoint)
   if (kept.length === all.length) return false
-  await atomicWrite(subscriptionsFile(root), `${JSON.stringify(kept, null, 2)}\n`)
+  await saveSubscriptions(root, kept)
   return true
+}
+
+/** Liveness check-in (PRD §6.5): stamp the caller's endpoint as seen-now so
+ *  the sweep's TTL keeps it. Minute-precision stamp makes repeat check-ins
+ *  within the same minute a no-op (no file churn). Unknown endpoint answers
+ *  `{ known: false }` — the client holds the full subscription and
+ *  re-subscribes in that case. */
+export async function heartbeat(
+  root: string,
+  endpoint: string,
+  now: Naive = localNaiveNow(),
+): Promise<{ known: boolean }> {
+  if (typeof endpoint !== 'string' || !endpoint) throw new Error('heartbeat needs an endpoint')
+  const all = await listSubscriptions(root)
+  const sub = all.find((s) => s.endpoint === endpoint)
+  if (!sub) return { known: false }
+  if (sub.lastLive !== now) {
+    sub.lastLive = now
+    await saveSubscriptions(root, all)
+  }
+  return { known: true }
 }
 
 /** Everything due in [now - GRACE, now]: materialized items + virtual series occurrences. */
@@ -183,6 +224,8 @@ export interface SweepResult {
   fired: number
   retracted: number
   droppedSubscriptions: number
+  /** Subscriptions evicted for zero liveness over LIVE_TTL_MS. */
+  expired: number
   errors: string[]
 }
 
@@ -191,13 +234,14 @@ export interface SweepResult {
  * has since finished, moved off the fired time, or been deferred out of
  * sight. `send` is injectable for tests; production uses
  * web-push over every stored subscription, dropping ones the push service
- * reports gone.
+ * reports gone. A liveness pass first evicts subscriptions whose context
+ * has not checked in for LIVE_TTL_MS.
  */
 export async function sweepReminders(
   store: Store,
   opts: { root: string; now: Naive; send?: PushSender },
 ): Promise<SweepResult> {
-  const result: SweepResult = { fired: 0, retracted: 0, droppedSubscriptions: 0, errors: [] }
+  const result: SweepResult = { fired: 0, retracted: 0, droppedSubscriptions: 0, expired: 0, errors: [] }
   const stateFile = path.join(opts.root, 'notify', 'state.json')
   const state = await readState(stateFile)
 
@@ -208,6 +252,24 @@ export async function sweepReminders(
   let dirty = Object.keys(next).length !== Object.keys(state).length
 
   const subs = await listSubscriptions(opts.root)
+
+  // Liveness pass (PRD §6.5): runs before firing so a just-evicted endpoint
+  // does not receive today's push. Rows without lastLive (pre-liveness) are
+  // stamped, not evicted — the deploy starts every existing clock fresh.
+  const liveCutoff = shiftNaive(opts.now, -LIVE_TTL_MS)
+  let subsDirty = false
+  for (let i = subs.length - 1; i >= 0; i--) {
+    const sub = subs[i]
+    if (!sub.lastLive) {
+      sub.lastLive = opts.now
+      subsDirty = true
+    } else if (sub.lastLive <= liveCutoff) {
+      subs.splice(i, 1)
+      result.expired++
+    }
+  }
+  if (subsDirty || result.expired) await saveSubscriptions(opts.root, subs)
+
   const send = opts.send ?? defaultSender
   for (const { key, payload } of await dueReminders(store, opts.now)) {
     if (state[key]) continue
