@@ -5,8 +5,9 @@
 
    Language: warm paper surfaces, ink text, one amber accent that
    means "action / scheduling", green = done, red = cancel/now,
-   gold = focus. Items are color-coded by kind (task/event/
-   occurrence); history recedes via opacity, never new hues.
+   gold = focus, iris = weekend day headers. Items are color-coded
+   by kind (task/event/occurrence); history recedes via opacity,
+   never new hues.
 
    Two palettes, one key: `:root` holds the day paper; the night
    bank (below) hangs off `html[data-theme='night']`, set before
@@ -37,6 +38,7 @@
   --bad-soft: #fdf0ef;
   --gold: #f0a30a;          /* focus star */
   --floated: #a16207;       /* review "floated after midnight" outcome */
+  --weekend: #6d55b0;       /* weekend day headers — the one decorative hue */
 
   /* --- item kinds (semantic card palettes) --- */
   --task-bg: #e3ebfa;
@@ -144,6 +146,7 @@
   --bad-soft: #2e1a17;
   --gold: #f5b324;
   --floated: #cfa03c;
+  --weekend: #b7a6ec;
 
   /* --- item kinds: same hues, banked down --- */
   --task-bg: #1d2740;

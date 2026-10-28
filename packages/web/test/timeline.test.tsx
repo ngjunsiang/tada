@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
 import App from '../src/App.js'
-import { TimelineView, dayLabel, nowPillFor } from '../src/components/TimelineView.js'
+import { TimelineView, dayLabel, isWeekend, nowPillFor } from '../src/components/TimelineView.js'
 import { api } from '../src/lib/api.js'
 import { openPick } from '../src/lib/pick.js'
 import { addDays, todayLocal } from '../src/lib/time.js'
@@ -90,6 +90,30 @@ describe('dayLabel', () => {
     expect(dayLabel(addDays(TODAY, 1))).toMatch(/^\w{3} \d{1,2} \(Tomorrow\)$/)
     expect(dayLabel(addDays(TODAY, -1))).toMatch(/^\w{3} \d{1,2} \(Yesterday\)$/)
     expect(dayLabel(addDays(TODAY, 5))).toMatch(/^\w{3} \d{1,2}$/)
+  })
+})
+
+describe('weekend day headers (§10.46)', () => {
+  it('isWeekend flags Sat/Sun only', () => {
+    expect(isWeekend('2026-10-31')).toBe(true) // Saturday
+    expect(isWeekend('2026-11-01')).toBe(true) // Sunday
+    expect(isWeekend('2026-10-30')).toBe(false) // Friday
+    expect(isWeekend('2026-11-02')).toBe(false) // Monday
+  })
+
+  it('every rendered weekend section carries is-weekend; weekday sections do not', async () => {
+    const { container } = render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('yesterday thing')
+    const sections = [...container.querySelectorAll('.tl-day')]
+    expect(sections.length).toBeGreaterThan(15)
+    let weekends = 0
+    for (const s of sections) {
+      const [y, m, d] = s.getAttribute('data-day')!.split('-').map(Number)
+      const weekend = new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 0 || new Date(Date.UTC(y, m - 1, d)).getUTCDay() === 6
+      expect(s.classList.contains('is-weekend')).toBe(weekend)
+      if (weekend) weekends++
+    }
+    expect(weekends).toBeGreaterThan(0)
   })
 })
 
