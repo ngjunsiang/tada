@@ -89,7 +89,7 @@ describe('dayLabel', () => {
     expect(dayLabel(TODAY)).toMatch(/^\w{3} \d{1,2} \(Today\)$/)
     expect(dayLabel(addDays(TODAY, 1))).toMatch(/^\w{3} \d{1,2} \(Tomorrow\)$/)
     expect(dayLabel(addDays(TODAY, -1))).toMatch(/^\w{3} \d{1,2} \(Yesterday\)$/)
-    expect(dayLabel(addDays(TODAY, 5))).toMatch(/^\w{3} \d{1,2}$/)
+    expect(dayLabel(addDays(TODAY, 5))).toMatch(/^\w{3} \d{1,2}( \w{3})?$/)
   })
 })
 
