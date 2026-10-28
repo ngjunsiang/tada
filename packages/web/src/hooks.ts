@@ -2,6 +2,13 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from './lib/api.js'
 import { applyOptimisticDone, applyOptimisticFocus, restoreRollback, type Rollback } from './lib/optimistic.js'
+import {
+  getThemeState,
+  setThemeChoice,
+  subscribeTheme,
+  type ThemeChoice,
+  type ThemeState,
+} from './lib/theme.js'
 import { nowLocal, todayLocal } from './lib/time.js'
 import { reportError, reportInfo } from './lib/toast.js'
 
@@ -35,6 +42,15 @@ export function useMediaQuery(query: string): boolean {
     () => window.matchMedia(query).matches,
     () => false,
   )
+}
+
+/** The theme store (§7.6): re-renders on a user pick and on a system palette
+ *  flip while the choice is auto. `set` persists and applies app-wide. */
+const IDLE_THEME: ThemeState = { choice: 'auto', resolved: 'day' }
+
+export function useTheme(): ThemeState & { set: (choice: ThemeChoice) => void } {
+  const state = useSyncExternalStore(subscribeTheme, getThemeState, () => IDLE_THEME)
+  return { ...state, set: setThemeChoice }
 }
 
 /** Today's local date, re-rendering when the clock rolls over midnight —
