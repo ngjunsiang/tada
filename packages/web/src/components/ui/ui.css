@@ -25,7 +25,7 @@
 .ui-btn--quiet.is-active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 
 /* primary: the one accent-filled action per surface */
-.ui-btn--primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+.ui-btn--primary { border-color: var(--accent); background: var(--accent); color: var(--on-fill); }
 .ui-btn--primary:not(:disabled):hover { filter: brightness(1.08); }
 
 /* danger: destructive intent, outline only until pressed */
@@ -56,7 +56,7 @@
 .ui-check:hover { border-color: var(--good); }
 .ui-check:disabled { opacity: 0.4; cursor: default; }
 .ui-check:disabled:hover { border-color: var(--muted); }
-.ui-check.is-on { background: var(--good); border-color: var(--good); color: #fff; }
+.ui-check.is-on { background: var(--good); border-color: var(--good); color: var(--on-fill); }
 
 /* --- Chip --- */
 .ui-chip {

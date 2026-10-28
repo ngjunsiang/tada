@@ -39,8 +39,14 @@
  * v5 rides the share target (§10.43): the manifest gained `share_target`,
  * and per Rule 2 any manifest change ships with a VERSION bump so installed
  * profiles clear the old precache on activate and the WebAPK pipeline's
- * next check consumes the fresh manifest. */
-const VERSION = 'v5'
+ * next check consumes the fresh manifest.
+ *
+ * v6 rides night mode (§7.6): the shell HTML gained the no-flash theme
+ * bootstrap (inline script setting data-theme pre-paint). Navigations are
+ * network-first so `/` refreshes anyway, but the precache IS shell content
+ * — per Rule 2, shell changes ship with a VERSION bump so installed
+ * profiles start from a clean precache on activate. */
+const VERSION = 'v6'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'

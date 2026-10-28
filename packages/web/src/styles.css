@@ -117,7 +117,7 @@ h4 {
 /* --- item detail card (modal + panel skins over one body) --- */
 .overlay {
   position: fixed; inset: 0; z-index: 40;
-  background: rgb(20 16 10 / 35%);
+  background: var(--overlay);
   display: flex; align-items: flex-start; justify-content: center;
   padding: 6vh var(--sp-8) var(--sp-8);
 }
@@ -345,7 +345,7 @@ h4 {
 
 /* --- floating overlay family: drag ghost & toast --- */
 .drag-ghost {
-  background: var(--accent); color: #fff; border-radius: var(--r-lg);
+  background: var(--accent); color: var(--on-fill); border-radius: var(--r-lg);
   padding: var(--sp-2) var(--sp-6); font-size: var(--fs-base);
   box-shadow: var(--shadow-2);
   max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

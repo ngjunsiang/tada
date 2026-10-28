@@ -16,6 +16,7 @@ import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
 import { SyncButton } from './components/SyncButton.js'
+import { ThemeToggle } from './components/ThemeToggle.js'
 import { TimelineView } from './components/TimelineView.js'
 import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
 import { api } from './lib/api.js'
@@ -23,6 +24,7 @@ import { openDetail, setDetailHandler } from './lib/detail.js'
 import { setAddHandler, wireLaunches } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
+import { initTheme } from './lib/theme.js'
 import { reloadIntoUpdate, setUpdateHandler, watchForAppUpdates } from './lib/update.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
@@ -51,6 +53,9 @@ function Shell() {
 
   const wide = useMediaQuery(PANEL_QUERY)
   const today = useToday()
+
+  // theme (§7.6): apply the persisted choice + follow system flips while auto
+  useEffect(initTheme, [])
 
   // The phone topbar is pinned, so sticky day heads and scroll targets must
   // clear its height — published as --topbar-h wherever the bar resizes
@@ -194,6 +199,7 @@ function Shell() {
           <span className="brand">tada</span>
           <PushButton onToast={showToast} />
           <SyncButton onToast={showToast} />
+          <ThemeToggle />
         </div>
         <SearchBar onGoDay={(d) => setGoDay({ date: d, nonce: Date.now() })} />
         <nav className="tabs">

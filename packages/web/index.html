@@ -5,6 +5,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#b45309" />
     <title>tada</title>
+    <script>
+      // theme bootstrap (§7.6): resolve day/night/auto BEFORE first paint so
+      // the shell never flashes the wrong palette. lib/theme.ts keeps the
+      // attribute, the theme-color meta, and React current afterwards — keep
+      // its THEME_COLOR values in sync with the two literals below.
+      ;(() => {
+        let c = 'auto'
+        try {
+          c = localStorage.getItem('tada-theme') || 'auto'
+        } catch {}
+        const dark = c === 'night' || (c === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches)
+        document.documentElement.dataset.theme = dark ? 'night' : 'day'
+        document
+          .querySelector('meta[name="theme-color"]')
+          ?.setAttribute('content', dark ? '#201c17' : '#b45309')
+      })()
+    </script>
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link

@@ -7,8 +7,16 @@
    means "action / scheduling", green = done, red = cancel/now,
    gold = focus. Items are color-coded by kind (task/event/
    occurrence); history recedes via opacity, never new hues.
+
+   Two palettes, one key: `:root` holds the day paper; the night
+   bank (below) hangs off `html[data-theme='night']`, set before
+   first paint by the index.html bootstrap and kept current by
+   lib/theme.ts (§7.6). Geometry (type, spacing, radii, heights)
+   is theme-independent and never re-declared.
    ============================================================ */
 :root {
+  color-scheme: light;
+
   /* --- surfaces & ink --- */
   --bg: #f6f4f0;            /* page ground */
   --panel: #fffdf9;         /* raised surfaces: cards, controls, panels */
@@ -20,6 +28,7 @@
   /* --- accent: action & scheduling --- */
   --accent: #b45309;
   --accent-soft: #f7ede0;   /* hover wash, active tabs, count chips */
+  --on-fill: #fff;          /* text/icon on saturated fills (accent, good) */
 
   /* --- status --- */
   --good: #15803d;          /* done */
@@ -46,6 +55,9 @@
   /* --- toast (inverse surface) --- */
   --toast-bg: #2b2721;
   --toast-fg: #fdf6ec;
+
+  /* --- modal scrim behind the detail card --- */
+  --overlay: rgb(20 16 10 / 35%);
 
   /* --- type scale --- */
   --fs-xs: 10px;            /* micro: uid, bordered chips, uppercase labels */
@@ -95,4 +107,61 @@
 
   /* --- timeline geometry --- */
   --tl-gutter: 76px;        /* day/time label column (58px on phone) */
+}
+
+/* ============================================================
+   night bank (§7.6) — html[data-theme='night'] re-points the
+   color tokens only. The language survives translation: surfaces
+   go warm charcoal (the paper darkens, it doesn't cool), ink
+   flips to warm off-white, and every hue keeps its meaning — the
+   amber accent lifts to stay vivid on charcoal, fills take dark
+   ink (--on-fill), kind palettes bank down a step, the toast
+   stays the inverse surface (paper-light now), and history still
+   recedes via the same opacity dims, inherited untouched.
+   Derivations that mix tokens (--float-bg, --scrim, --ring)
+   re-resolve automatically; nothing else re-declares.
+   ============================================================ */
+[data-theme='night'] {
+  color-scheme: dark;
+
+  /* --- surfaces & ink --- */
+  --bg: #16130f;
+  --panel: #201c17;
+  --ink: #e8e1d5;
+  --muted: #95897a;
+  --faint: #464035;
+  --line: #37312a;
+
+  /* --- accent: the amber lifts; saturated fills take dark ink --- */
+  --accent: #e0862c;
+  --accent-soft: #312414;
+  --on-fill: #221505;
+
+  /* --- status --- */
+  --good: #45b374;
+  --good-soft: #17271d;
+  --bad: #e56055;
+  --bad-soft: #2e1a17;
+  --gold: #f5b324;
+  --floated: #cfa03c;
+
+  /* --- item kinds: same hues, banked down --- */
+  --task-bg: #1d2740;
+  --task-border: #3b507c;
+  --event-bg: #152a21;
+  --event-border: #2f5e49;
+  --occ-bg: #2a2213;
+  --occ-border: #68542b;
+
+  /* --- toast: still the inverse surface --- */
+  --toast-bg: #f1ede4;
+  --toast-fg: #2b2721;
+
+  /* --- modal scrim deepens on dark --- */
+  --overlay: rgb(0 0 0 / 60%);
+
+  /* --- elevation: shadows read stronger on charcoal --- */
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 45%);
+  --shadow-2: 0 2px 12px rgb(0 0 0 / 55%);
+  --shadow-3: 0 12px 40px rgb(0 0 0 / 65%);
 }
