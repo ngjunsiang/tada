@@ -29,9 +29,19 @@ export interface TlDragData {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const WDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-function weekday(date: string): string {
+function dow(date: string): number {
   const [y, m, d] = date.split('-').map(Number)
-  return WDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay()
+}
+
+function weekday(date: string): string {
+  return WDAYS[dow(date)]
+}
+
+/** Sat/Sun — weekend day headers carry their own hue (§10.46). */
+export function isWeekend(date: string): boolean {
+  const d = dow(date)
+  return d === 0 || d === 6
 }
 
 /** Gutter label — date first; Today/Tomorrow/Yesterday bracketed on the near days. */
@@ -450,7 +460,7 @@ function DayGroup({
 
   return (
     <section
-      className={`tl-day ${variant} ${date === todayLocal() ? 'is-today' : ''} ${drop.isOver ? 'drop-target' : ''}`}
+      className={`tl-day ${variant} ${date === todayLocal() ? 'is-today' : ''} ${isWeekend(date) ? 'is-weekend' : ''} ${drop.isOver ? 'drop-target' : ''}`}
       data-day={date}
       ref={variant === 'future' ? drop.setNodeRef : undefined}
     >

@@ -239,6 +239,9 @@ h4 {
 .tl-daylabel:hover { color: var(--accent); }
 .tl-daycaret { font-size: 9px; }
 .tl-dayname { font-weight: 600; }
+/* weekend headers carry their own hue (§10.46, --weekend); today stays
+   last in the cascade so a weekend today still anchors in accent */
+.tl-day.is-weekend .tl-dayname { color: var(--weekend); }
 .tl-day.is-today .tl-dayname { color: var(--accent); }
 .tl-items { display: contents; }
 /* the per-day + pins to the content column's right edge (look = Button quiet square) */
