@@ -73,8 +73,10 @@ h4 {
 /* no min-width: 0 here — the left group must keep its intrinsic width or its
    buttons slide under the search column (the 2026-10-16 overlap regression) */
 .topbar-left { display: flex; align-items: center; gap: var(--sp-5); }
-.topbar .searchbar { margin: 0; max-width: 480px; min-width: 0; width: 100%; justify-self: center; }
-.topbar .searchbar .ui-field { width: 100%; }
+/* direct-child scope: the ☰ menu sheet (§10.47) is also a DOM descendant of
+   .topbar, and its field must not inherit the bar skin's track sizing */
+.topbar > .searchbar { margin: 0; max-width: 480px; min-width: 0; width: 100%; justify-self: center; }
+.topbar > .searchbar .ui-field { width: 100%; }
 .topbar .tabs { justify-self: end; }
 .brand { font-weight: 700; font-size: var(--fs-title); color: var(--accent); letter-spacing: 0.5px; }
 
@@ -94,7 +96,9 @@ h4 {
 .src { font-size: var(--fs-sm); color: var(--muted); flex: none; width: 84px; }
 .src-series { color: var(--accent); }
 .src-snapshot { color: var(--good); }
-.hit-title { flex: 1; min-width: 0; }
+/* anywhere: hit titles carry long unbreakable tokens (order numbers, ids) —
+   they must wrap, not push the row wide (the sheet scrolls, the row shouldn't) */
+.hit-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .hit-when { font-size: var(--fs-sm); color: var(--muted); flex: none; }
 
 /* --- review --- */
@@ -369,9 +373,33 @@ h4 {
 
   html, body, #root { height: auto; min-height: 100dvh; }
   /* the page is the scroller on phone — keep the bar pinned; content (incl.
-     sticky day heads) slides beneath its solid background. the search stays on
-     the single row and flexes (same shape as desktop, no second row) */
+     sticky day heads) slides beneath its solid background. the bar is now
+     button-only (§10.47): search left for the ☰ menu, the middle track
+     sits empty and the row keeps its single-line shape */
   .topbar { position: sticky; top: 0; z-index: 10; gap: var(--sp-4); }
+
+  /* hamburger menu sheet (§10.47): search's phone home — a full-width panel
+     pinned just below the bar (its height is --topbar-h, kept current by the
+     App ResizeObserver), scrolling within the viewport like the bar's old
+     dropdown did. Renders only when App's 720px matchMedia says phone, the
+     same breakpoint as this block */
+  .menu-sheet {
+    position: fixed; top: var(--topbar-h, 0px); left: 0; right: 0; z-index: 25;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    box-shadow: var(--shadow-2);
+    padding: var(--sp-4) var(--sp-5) var(--sp-5);
+    max-height: calc(100dvh - var(--topbar-h, 0px)); overflow-y: auto;
+  }
+  /* results flow in place under the field — the sheet owns the chrome */
+  .search-drop--sheet {
+    position: static; max-height: none; overflow-y: visible;
+    border: none; box-shadow: none; background: transparent; padding-bottom: 0;
+  }
+  /* sheet rows are narrow: the title takes a full line (wrapping by word),
+     source/when/action wrap under it — same anatomy as a timeline card */
+  .search-drop--sheet .search-hit { flex-wrap: wrap; row-gap: 2px; }
+  .search-drop--sheet .hit-title { order: -1; flex: 1 1 100%; }
+
   /* day heads stick just below the pinned bar; jump-to-day must land clear of it too.
      --topbar-h is kept current by a ResizeObserver in App (height varies: wrap + notch) */
   .tl-dayhead { top: calc(var(--topbar-h, 0px) + var(--sp-2)); }

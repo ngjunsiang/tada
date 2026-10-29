@@ -5,7 +5,15 @@ import { useSearch } from '../hooks.js'
 import { openDetail } from '../lib/detail.js'
 import { hhmm } from '../lib/time.js'
 
-function Hit({ hit, onGoDay }: { hit: SearchHit; onGoDay: (date: string) => void }) {
+function Hit({
+  hit,
+  onGoDay,
+  onClose,
+}: {
+  hit: SearchHit
+  onGoDay: (date: string) => void
+  onClose?: () => void
+}) {
   const sourceLabel = hit.source === 'series' ? '↻ series' : hit.source === 'snapshot' ? `✓ ${hit.date}` : '• item'
   const it = hit.item
   const when = it
@@ -21,12 +29,25 @@ function Hit({ hit, onGoDay }: { hit: SearchHit; onGoDay: (date: string) => void
   return (
     <div className="search-hit">
       <span className={`src src-${hit.source}`}>{sourceLabel}</span>
-      <span className={`hit-title clickable ${it?.status === 'cancelled' ? 'strike' : ''}`} onClick={() => openDetail(hit.uid)} title="click for detail">
+      <span
+        className={`hit-title clickable ${it?.status === 'cancelled' ? 'strike' : ''}`}
+        onClick={() => {
+          openDetail(hit.uid)
+          onClose?.()
+        }}
+        title="click for detail"
+      >
         {hit.title}
       </span>
       {when && <span className="hit-when">{when}</span>}
       {day && (
-        <Button size="sm" onClick={() => onGoDay(day)}>
+        <Button
+          size="sm"
+          onClick={() => {
+            onGoDay(day)
+            onClose?.()
+          }}
+        >
           view day
         </Button>
       )}
@@ -34,8 +55,25 @@ function Hit({ hit, onGoDay }: { hit: SearchHit; onGoDay: (date: string) => void
   )
 }
 
-/** Inline topbar search: live results in a dropdown under the field. */
-export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
+/**
+ * Live title/notes/tags search. Two skins:
+ *  - `bar` (default): the topbar's middle column, results in a dropdown
+ *    under the field (desktop/narrow).
+ *  - `sheet` (§10.47): inside the phone hamburger menu — the field is
+ *    focused on open, results flow in place under it, and `onClose` fires
+ *    when the user commits to a hit or Escapes an empty field, so the
+ *    menu can put itself away.
+ */
+export function SearchBar({
+  onGoDay,
+  variant = 'bar',
+  onClose,
+}: {
+  onGoDay: (date: string) => void
+  variant?: 'bar' | 'sheet'
+  onClose?: () => void
+}) {
+  const sheet = variant === 'sheet'
   const [input, setInput] = useState('')
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
@@ -47,15 +85,21 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
     return () => clearTimeout(t)
   }, [input])
 
-  // close on click-outside while the dropdown is open
+  // close on click-outside while the dropdown is open (bar skin only — the
+  // sheet skin is the MenuButton's click-outside territory)
   useEffect(() => {
-    if (!open) return
+    if (!open || sheet) return
     const onDown = (e: MouseEvent) => {
       if (!boxRef.current?.contains(e.target as Node)) setOpen(false)
     }
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
-  }, [open])
+  }, [open, sheet])
+
+  // the sheet opens from a ☰ tap: put the cursor straight in the field
+  useEffect(() => {
+    if (sheet) inputRef.current?.focus()
+  }, [sheet])
 
   const search = useSearch(query)
   const hits = search.data?.hits ?? []
@@ -63,6 +107,7 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
   const goDay = (date: string) => {
     onGoDay(date)
     setOpen(false)
+    onClose?.()
   }
 
   const groups: [string, SearchHit[]][] = [
@@ -70,6 +115,8 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
     ['series', hits.filter((h) => h.source === 'series')],
     ['snapshots', hits.filter((h) => h.source === 'snapshot')],
   ]
+
+  const showResults = query.trim().length >= 2 && (sheet || open)
 
   return (
     <div className="searchbar" ref={boxRef}>
@@ -81,18 +128,23 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
         value={input}
         onChange={(e) => {
           setInput(e.target.value)
-          setOpen(true)
+          if (!sheet) setOpen(true)
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Escape') {
+          if (e.key !== 'Escape') return
+          if (sheet) {
+            // two-step like the bar: first Escape empties, second puts the menu away
+            if (input) setInput('')
+            else onClose?.()
+          } else {
             setInput('')
             setOpen(false)
             inputRef.current?.blur()
           }
         }}
       />
-      {open && query.trim().length >= 2 && (
-        <div className="search-drop">
+      {showResults && (
+        <div className={`search-drop${sheet ? ' search-drop--sheet' : ''}`}>
           {search.isLoading && <div className="loading">searching…</div>}
           {search.isError && <div className="error-line">{String(search.error)}</div>}
           {search.data && hits.length === 0 && <div className="empty">no hits for {query}</div>}
@@ -103,7 +155,7 @@ export function SearchBar({ onGoDay }: { onGoDay: (date: string) => void }) {
                   {label} <Chip count>{rows.length}</Chip>
                 </h4>
                 {rows.map((h) => (
-                  <Hit key={`${h.source}-${h.uid}-${h.date ?? ''}`} hit={h} onGoDay={goDay} />
+                  <Hit key={`${h.source}-${h.uid}-${h.date ?? ''}`} hit={h} onGoDay={goDay} onClose={onClose} />
                 ))}
               </section>
             ),
