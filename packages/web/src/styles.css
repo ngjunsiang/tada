@@ -76,7 +76,9 @@ h4 {
 /* direct-child scope: the ☰ menu sheet (§10.47) is also a DOM descendant of
    .topbar, and its field must not inherit the bar skin's track sizing */
 .topbar > .searchbar { margin: 0; max-width: 480px; min-width: 0; width: 100%; justify-self: center; }
-.topbar > .searchbar .ui-field { width: 100%; }
+/* the field fills its searchbar in both skins (bar + ☰ sheet) — a bare input's
+   intrinsic ~20ch default is all the width it gets otherwise */
+.searchbar .ui-field { width: 100%; }
 .topbar .tabs { justify-self: end; }
 .brand { font-weight: 700; font-size: var(--fs-title); color: var(--accent); letter-spacing: 0.5px; }
 
