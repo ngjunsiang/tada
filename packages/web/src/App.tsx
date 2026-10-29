@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/reac
 import { Button, Tab } from './components/ui/index.js'
 import { AddFloating } from './components/AddFloating.js'
 import { ItemDetail } from './components/ItemDetail.js'
+import { MenuButton } from './components/MenuButton.js'
 import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
@@ -52,6 +53,8 @@ function Shell() {
   const qc = useQueryClient()
 
   const wide = useMediaQuery(PANEL_QUERY)
+  /** below 720px (the phone breakpoint) search leaves the bar for the ☰ menu */
+  const phone = useMediaQuery('(max-width: 720px)')
   const today = useToday()
 
   // theme (§7.6): apply the persisted choice + follow system flips while auto
@@ -171,6 +174,7 @@ function Shell() {
 
   const panel = stack[stack.length - 1] ?? null
   const reviewOpen = stack.some((p) => p.type === 'review')
+  const jumpToDay = (date: string) => setGoDay({ date, nonce: Date.now() })
 
   const sideBody = (
     <>
@@ -201,11 +205,14 @@ function Shell() {
           <SyncButton onToast={showToast} />
           <ThemeToggle />
         </div>
-        <SearchBar onGoDay={(d) => setGoDay({ date: d, nonce: Date.now() })} />
+        {/* phone (§10.47): the middle search track sits empty — search lives
+            in the ☰ menu; the timeline still consumes goDay through jumpToDay */}
+        {phone ? null : <SearchBar onGoDay={jumpToDay} />}
         <nav className="tabs">
           <Tab active={reviewOpen} onClick={toggleReview}>
             review
           </Tab>
+          {phone && <MenuButton onGoDay={jumpToDay} />}
         </nav>
       </header>
 
