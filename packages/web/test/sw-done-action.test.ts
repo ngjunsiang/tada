@@ -44,3 +44,29 @@ describe('reminder Done action (§6.5)', () => {
     expect(handler.slice(catchAt)).toContain('openOrFocusApp()')
   })
 })
+
+describe('reminder body-tap opens the item (§10.48)', () => {
+  it('the body tap routes to the item when the toast carries a ref', () => {
+    expect(sw).toContain('const ref = event.notification.data?.ref')
+    expect(sw).toContain('event.waitUntil(ref ? openItem(ref) : openOrFocusApp())')
+  })
+
+  it('openItem builds /i/<ref> with the ref slot raw (occurrence form survives)', () => {
+    // no encodeURIComponent on the ref — the <uid>@<start> form must survive
+    // the round-trip, exactly like launch.ts's itemPath
+    expect(sw).toContain('new URL(`/i/${ref}`, self.location.origin).href')
+    expect(sw.slice(sw.indexOf('async function openItem'))).not.toContain('encodeURIComponent')
+  })
+
+  it('an open window navigates in place; focus-only is the rejection fallback', () => {
+    const fn = sw.slice(sw.indexOf('async function openItem'), sw.indexOf('async function doneFromNotification'))
+    expect(fn).toContain('await client.focus()')
+    const focusAt = fn.indexOf('await client.focus()')
+    const navigateAt = fn.indexOf('await client.navigate(url)')
+    expect(navigateAt).toBeGreaterThan(focusAt)
+    const catchAt = fn.indexOf('} catch {')
+    expect(fn.slice(catchAt)).toContain('return client')
+    // no window at all → open one straight at the item
+    expect(fn).toContain("self.clients.openWindow(url)")
+  })
+})

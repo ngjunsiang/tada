@@ -45,8 +45,16 @@
  * bootstrap (inline script setting data-theme pre-paint). Navigations are
  * network-first so `/` refreshes anyway, but the precache IS shell content
  * — per Rule 2, shell changes ship with a VERSION bump so installed
- * profiles start from a clean precache on activate. */
-const VERSION = 'v6'
+ * profiles start from a clean precache on activate.
+ *
+ * v7 rides §10.48: the reminder body-tap lands on the item. Every reminder
+ * toast already carries `ref` (uid, or the <uid>@<start> series form the
+ * server computes for the Done action) — the click turns it into /i/<ref>,
+ * navigated in place on an open window or opened cold, resolving into the
+ * item card through launch.ts. Focus-only stays as the fallback (toasts
+ * without a ref; a rejected in-place navigate). VERSION bump so installed
+ * profiles drop the old tap-opens-timeline behavior. */
+const VERSION = 'v7'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -238,11 +246,34 @@ self.addEventListener('notificationclick', (event) => {
     return
   }
   event.notification.close()
-  event.waitUntil(openOrFocusApp())
+  const ref = event.notification.data?.ref
+  event.waitUntil(ref ? openItem(ref) : openOrFocusApp())
 })
 
-/** Focus an already-open tada window, else open one. Shared by the body tap
- *  and the Done fallback path. */
+/** Body tap (§10.48): the toast names one item, so land on it — the ref
+ *  becomes /i/<ref> (uid, or the <uid>@<start> occurrence form; the ref slot
+ *  stays raw, same as launch.ts's itemPath). An open window navigates in
+ *  place; none, open one straight there. navigate() can only reject in the
+ *  rare frames where it's disallowed — fall back to plain focus, the
+ *  pre-§10.48 behavior. */
+async function openItem(ref) {
+  const url = new URL(`/i/${ref}`, self.location.origin).href
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  for (const client of clients) {
+    if ('focus' in client) {
+      await client.focus()
+      try {
+        return await client.navigate(url)
+      } catch {
+        return client
+      }
+    }
+  }
+  return self.clients.openWindow(url)
+}
+
+/** Focus an already-open tada window, else open one. Used by the body tap
+ *  when a toast carries no ref, and the Done fallback path. */
 async function openOrFocusApp() {
   const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
   for (const client of clients) {
