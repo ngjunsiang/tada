@@ -74,7 +74,7 @@ describe('ACCESS_LOGIN_URL (§10.36 v3)', () => {
   })
 
   it('sw answers the auth signature with a synthetic redirect, not a throw', () => {
-    expect(sw).toMatch(/const VERSION = 'v6'/)
+    expect(sw).toMatch(/const VERSION = 'v7'/)
     expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
     expect(sw).not.toContain("throw new Error('auth-required')")
   })
