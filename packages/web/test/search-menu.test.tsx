@@ -213,4 +213,9 @@ describe('menu sheet css invariants', () => {
     const base = css.slice(0, css.indexOf('@media (max-width: 720px)'))
     expect(rule('\\.search-drop', base)).toMatch(/position:\s*absolute/)
   })
+
+  it('the field fills the searchbar in both skins — a bare input is only ~20ch wide', () => {
+    const base = css.slice(0, css.indexOf('@media (max-width: 720px)'))
+    expect(rule('\\.searchbar \\.ui-field', base)).toMatch(/width:\s*100%/)
+  })
 })
