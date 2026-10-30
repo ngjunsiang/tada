@@ -53,8 +53,22 @@
  * navigated in place on an open window or opened cold, resolving into the
  * item card through launch.ts. Focus-only stays as the fallback (toasts
  * without a ref; a rejected in-place navigate). VERSION bump so installed
- * profiles drop the old tap-opens-timeline behavior. */
-const VERSION = 'v7'
+ * profiles drop the old tap-opens-timeline behavior.
+ *
+ * v8 fixes the first natural Access expiry under v3+ (2026-10-29/30, found
+ * live as ERR_TOO_MANY_REDIRECTS in Chrome): a completed login does not
+ * return the user straight to / — Access first bounces to an APP-domain
+ * endpoint, /cdn-cgi/access/set_authorized, which Set-Cookies the fresh
+ * session and 302s on. That hop is a navigation inside this worker's scope,
+ * and answering it through the SW turned its redirect into an opaqueredirect
+ * — indistinguishable from the dead-session signature — so the worker
+ * re-bounced to the login, the login (SSO session still valid) bounced
+ * right back, and the chain looped until Chrome gave up. Worse, Set-Cookie
+ * on a SW-intercepted opaqueredirect is dropped, so even one bounce could
+ * never stick. /cdn-cgi/* now falls through untouched: Access's own
+ * endpoints are never app content, and the auth round-trip must run
+ * natively. VERSION bump so installed profiles drop the looping handler. */
+const VERSION = 'v8'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -102,6 +116,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return
   if (PASS_THROUGH.has(url.pathname)) return // network only — never cached
+  if (url.pathname.startsWith('/cdn-cgi/')) return // Access's own app-domain hops (§10.36 v8) — see header
   if (req.mode === 'navigate') {
     // Safety net for unexpected handler rejections (cache errors, bugs). NOT
     // the dead-session path anymore — Chromium ignores pass-through and shows
