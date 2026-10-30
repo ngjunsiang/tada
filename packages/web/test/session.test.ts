@@ -74,9 +74,20 @@ describe('ACCESS_LOGIN_URL (§10.36 v3)', () => {
   })
 
   it('sw answers the auth signature with a synthetic redirect, not a throw', () => {
-    expect(sw).toMatch(/const VERSION = 'v7'/)
+    expect(sw).toMatch(/const VERSION = 'v8'/)
     expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
     expect(sw).not.toContain("throw new Error('auth-required')")
+  })
+
+  it('sw lets /cdn-cgi/* through BEFORE intercepting navigations (v8: the login round-trip)', () => {
+    // Access completes a login on the app domain (/cdn-cgi/access/set_authorized,
+    // Set-Cookie + 302). Intercepting that hop misreads its redirect as the
+    // dead-session signature and re-bounces to the login — the 2026-10-30
+    // ERR_TOO_MANY_REDIRECTS loop. The pass-through must exist and must be
+    // consulted before the navigate branch answers anything.
+    const pass = sw.indexOf("startsWith('/cdn-cgi/')")
+    expect(pass).toBeGreaterThan(-1)
+    expect(pass).toBeLessThan(sw.indexOf("req.mode === 'navigate'"))
   })
 })
 
