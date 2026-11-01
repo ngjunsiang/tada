@@ -223,22 +223,31 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
   per slot. Series fire per **virtual occurrence** — occurrences materialize
   only on interaction, so waiting for items would silently never fire; a
   materialized start suppresses its virtual twin (done occurrences stay quiet).
-- **Auto-retract** (2026-10-17, extended 2026-10-22): a fired slot gone stale
-  afterwards is pulled back by one silent `{type:'retract'}` push; the service
-  worker closes the matching tray entries by tag, so a reminder never outlives
-  the state that made it true. Stale means the item **finished** (done,
-  cancelled, or deleted — the TickTick sync removes vanished open tasks'
-  files), **moved off the fired time** (rescheduled elsewhere, or pulled back
-  afloat — the toast names a time the item no longer keeps; a reschedule
-  inside the grace window fires the new slot and retracts the old one in the
-  same pass, so the tray never shows two entries), or was **deferred out of
-  sight** (`appearAfter` in the future; a same-day defer surfaces the item
-  today and keeps its toast). The reminder itself is not lost — a rescheduled
-  slot re-arms at the new time (the slot key includes `start`). Same
-  state.json (`retractedAt` marks; legacy plain-string marks normalize on
-  read), same at-most-once posture; retract pushes carry a 24h TTL — a device
-  unreachable longer than that just keeps the entry. In-app control of the
-  behavior arrives with app settings.
+- **Auto-retract** (2026-10-17, extended 2026-10-22, delivery retried
+  2026-11-01): a fired slot gone stale afterwards is pulled back by a silent
+  `{type:'retract'}` push; the service worker closes the matching tray entries
+  by tag, so a reminder never outlives the state that made it true. Stale
+  means the item **finished** (done, cancelled, or deleted — the TickTick sync
+  removes vanished open tasks' files), **moved off the fired time**
+  (rescheduled elsewhere, or pulled back afloat — the toast names a time the
+  item no longer keeps; a reschedule inside the grace window fires the new
+  slot and retracts the old one in the same pass, so the tray never shows two
+  entries), or was **deferred out of sight** (`appearAfter` in the future; a
+  same-day defer surfaces the item today and keeps its toast). The reminder
+  itself is not lost — a rescheduled slot re-arms at the new time (the slot
+  key includes `start`). Delivery retries (2026-11-01, §10.49): the original
+  one-shot push is exactly what strands a toast when a device defers it past
+  delivery — power-saver/doze holds pushes for hours, a background-frozen
+  browser context indefinitely (hit live 2026-10-29 and 2026-11-01) — so the
+  sweep re-sends finished slots' retracts on doubling backoff (5min → hourly
+  ceiling) inside a 24h window; each copy carries TTL 1h (a queued stale copy
+  dies of age before the next retry lands) and urgency high (a fresh retract
+  closes a toast that is lying right now, worth a device wake). Marks carry
+  `retractedAt` (first attempt, window anchor) plus `retractTriedAt` /
+  `retractAttempts` (backoff anchor); legacy marks read as one attempt made.
+  Beyond the window the mark goes quiet — a context unreachable for a full
+  day is one the liveness TTL evicts anyway, and its toast is a manual swipe.
+  In-app control of the behavior arrives with app settings.
 - **Done action button** (2026-10-23): reminder toasts carry one action
   button, **Done** — `actions` on `showNotification`, rendered by Firefox ≥152
   (Safari never renders actions; the toast degrades to tap-to-open, which
@@ -678,6 +687,7 @@ uncovered) — track that separately in the sysadmin repo.
 
 | 47 | Phone hamburger menu: search leaves the topbar below 720px | The phone topbar had grown crowded — brand + 🔔 reminders + ⟳ ticktick + theme + search + review pinch into one row, and the search column (the only shrinker, §10.28's `minmax(0,1fr)`) collapses to a stub ("searc…") whose dropdown is a sliver. Below 720px (the phone breakpoint, the same one as the CSS block) search now lives in a **☰ hamburger sheet**: a square button after the review tab opens a full-width panel pinned just below the bar (`position: fixed; top: var(--topbar-h)` — the App ResizeObserver's number — scrollable within `100dvh`), holding the same `SearchBar` in a new `sheet` skin: field focused on open, results flow in place under it (no nested dropdown — `search-drop--sheet` is static), the hit **title takes a full line** with source/when/"view day" wrapping beneath (the bar skin's one-line rows starve a title to a few characters at 412px), and long unbreakable tokens (order numbers) wrap via `overflow-wrap: anywhere` on the shared `.hit-title` (a latent bar-skin overflow, fixed at the source). Closing: committing to a hit (detail opens / "view day" jumps the timeline through the existing `goDay` nonce), click-outside, a second ☰ tap, or Escape (two-step, like the bar skin: empties the field first). Above 720px nothing changes — §10.28's one-row shape stays the desktop truth; the sheet renders only under App's 720px `matchMedia`, and crossing the breakpoint unmounts it. The bar-skin selectors moved to direct-child scope (`.topbar > .searchbar`) because the sheet is a DOM descendant of `.topbar` and must not inherit the bar track sizing. No server, SW or manifest change (hashed assets + network-first navigations carry the deploy; §10.44's banner tells open tabs). Web tests 170→178 (behavior: phone/wide rendering, open/close paths incl. breakpoint-crossing unmount, live results + commit-to-hit, two-step Escape; CSS invariants: pinned-below-bar via `--topbar-h`, static sheet results, bar dropdown kept); browser e2e on the dev build at 412px, day + night (built 2026-10-29) |
 | 48 | Reminder body-tap opens the item | Tapping a reminder toast outside the Done button ran `openOrFocusApp` — focus an open window, else open the timeline at `/` — so with tada already foreground (the common case: check the tray while using the app) the tap was a visible no-op, and even cold it landed on the timeline, not the item. Every reminder payload already carries `ref` (uid, or the `<uid>@<start>` materialize form the server computes for the Done action, §6.5) — the SW's `notificationclick` now turns it into `/i/<ref>` and lands there: an open window navigates in place (`client.focus()` then `client.navigate()`, first window client, same selection order as before), no window opens cold straight at the item; the ref slot stays raw so the occurrence form survives the round-trip, and `launch.ts` resolves it into the item card unchanged. Focus-only remains the fallback for a toast without a ref and for a rejected in-place navigate (rare platform refusal) — and the Done button path is untouched. Trade-off accepted on live: the in-place navigate remounts the app, so an uncommitted AddFloating draft on screen is lost to the tapped toast's item — the toast names one thing and the tap should go to it. SW-only change (§10.48 sw v7, VERSION bump per Rule 2 — installed profiles drop the old tap behavior on the browser's next SW update check); no serve or manifest change. Web tests 179→182 (source-assert invariants in the `sw-done-action` file: tap routes to `openItem` when the toast carries a ref, `/i/<ref>` built with the ref unencoded, focus→navigate ordering with catch-fallback and cold `openWindow(url)`); real-tap e2e owned by the device (the tap is the user's) |
+| 49 | Retract delivery retries: a stranded toast heals itself | Second live hit of the same corner (2026-10-29, then 2026-11-01 on "Check Stashaway returns": done via the TickTick sync at 19:47, retract pushed to all 5 subscriptions with zero send errors, the phone's Firefox context — background-frozen, no page check-in since 10-26 — never processed it, and the toast sat in the tray all evening): the retract pass was at-most-once like firing — `state.json` stamped `retractedAt` after one push and never re-sent, so any device that deferred the push past its TTL (power-saver/doze, a frozen browser context) kept the stale toast forever. Delivery now retries: a finished slot's retract re-sends on later sweeps with doubling backoff — 5min, 10min, 20min, 40min, then hourly — inside a 24h window from the first attempt, so a device that wakes (saver exit, doze maintenance window, app unfrozen) catches a copy and the toast closes itself. Each copy carries TTL 1h (a queued stale copy dies of age before the next retry lands — no burst on reconnect) and urgency high (a fresh retract closes a toast that is lying right now, worth a device wake — unlike the day-old copy the old 24h TTL implied; reminders keep unpinned options and at-most-once firing). Marks gained `retractTriedAt`/`retractAttempts` — `retractedAt` stays the window anchor, pre-retry marks read as one attempt made, so the stranded 11-01 toast healed on deploy with no migration. Beyond the window the mark goes quiet for good: a context unreachable for a full day is one the §6.5 liveness TTL evicts anyway, and its toast is a manual swipe. The SW is untouched (retract payloads close by tag, idempotent under re-delivery); a side effect of the window is that an old slot's retract re-sends alongside fresh fires in the same pass (firing runs first) — asserted in tests. Adapters tests 43: the "exactly once" posture test retired for a full cadence test (first retry at 5min, gap doubling, deep-window retry, post-window silence, TTL/urgency pinned on retract sends only); the settled-state assertions in neighboring tests moved past the window |
 
 
 ## 11. Defaults assumed (not explicitly confirmed)
