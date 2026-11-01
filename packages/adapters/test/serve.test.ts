@@ -263,4 +263,25 @@ test('POST /push/heartbeat answers a flat {ok, known} — true for a registered 
   assert.deepEqual(await stranger.json(), { ok: true, known: false })
 })
 
+test('POST /notify/stale answers which tray tags no longer name a live reminder', async () => {
+  const res = await fetch(`${base}/notify/stale`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tags: ['whatever|2026-11-01T09:00', 'also-stale|2026-11-01T09:00', 42] }),
+  })
+  assert.equal(res.status, 200)
+  // no fired marks exist in this store — every string tag is unvouchable, non-strings filtered
+  assert.deepEqual(await res.json(), {
+    ok: true,
+    stale: ['whatever|2026-11-01T09:00', 'also-stale|2026-11-01T09:00'],
+  })
+
+  const bad = await fetch(`${base}/notify/stale`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'not json',
+  })
+  assert.equal(bad.status, 400)
+})
+
 after(() => Promise.all([syncSrv.close(), failSrv.close(), missSrv.close()]))

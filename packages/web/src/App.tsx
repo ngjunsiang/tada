@@ -26,6 +26,7 @@ import { setAddHandler, wireLaunches } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
 import { initTheme } from './lib/theme.js'
+import { watchTray } from './lib/tray.js'
 import { reloadIntoUpdate, setUpdateHandler, watchForAppUpdates } from './lib/update.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
@@ -99,7 +100,12 @@ function Shell() {
     )
     setUpdateHandler(() => setUpdateReady(true))
     wireLaunches()
-    return watchForAppUpdates()
+    const stopTray = watchTray()
+    const stopUpdates = watchForAppUpdates()
+    return () => {
+      stopTray()
+      stopUpdates()
+    }
   }, [])
 
   const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
