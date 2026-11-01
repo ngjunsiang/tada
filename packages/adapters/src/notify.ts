@@ -327,39 +327,13 @@ export async function sweepReminders(
 
   // Retract pass (PRD §6.5): a fired slot gone stale after the fact gets a
   // silent retract push; the service worker closes the matching tray entries
-  // by tag. Stale means the item finished (done, cancelled, or deleted — the
-  // TickTick sync removes vanished open tasks' files outright), moved off the
-  // fired time (rescheduled elsewhere, or pulled back afloat — the toast names
-  // a time the item no longer keeps), or was deferred out of sight (start
-  // unchanged but hidden until a future appearAfter). Series slots resolve
-  // against their materialized occurrence (a deleted template retracts
-  // outright, a still-virtual occurrence has nothing on screen to pull back;
-  // occurrences are frozen, so they never move). Delivery retries on later
-  // sweeps — doubling backoff inside a 24h window (see RETRACT_RETRY_* above):
-  // a device that deferred the first copy gets another one every time it
-  // becomes reachable, and every attempt is stamped. Aggregation per sweep:
+  // by tag. Stale means the item finished, moved off the fired time, or was
+  // deferred out of sight — the shared predicate below. Delivery retries on
+  // later sweeps — doubling backoff inside a 24h window (see RETRACT_RETRY_*
+  // above): a device that deferred the first copy gets another one every time
+  // it becomes reachable, and every attempt is stamped. Aggregation per sweep:
   // one payload carries every eligible tag.
-  const items = await store.listItems()
-  const byUid = new Map(items.map((i) => [i.uid, i]))
-  const occBySlot = new Map<string, Item>()
-  for (const i of items) if (i.recurrenceOf && i.start) occBySlot.set(`${i.recurrenceOf}|${i.start}`, i)
-  const templateUids = new Set((await store.listTemplates()).map((t) => t.uid))
-
-  const finished = (key: string): boolean => {
-    if (key.startsWith('series|')) {
-      const [, templateUid, start] = key.split('|')
-      if (!templateUids.has(templateUid)) return true
-      const occ = occBySlot.get(`${templateUid}|${start}`)
-      return Boolean(occ && (occ.completedAt || occ.status === 'cancelled'))
-    }
-    const item = byUid.get(key.slice(0, key.indexOf('|')))
-    if (!item || item.completedAt || item.status === 'cancelled') return true
-    const slotStart = key.slice(key.indexOf('|') + 1)
-    if (item.start !== slotStart) return true
-    // deferred out of sight: appearAfter is a date, now a datetime — a same-day
-    // defer surfaces the item today and keeps its toast
-    return Boolean(item.appearAfter && item.appearAfter > opts.now)
-  }
+  const finished = await finishedPredicate(store, opts.now)
 
   // Backoff gap after the n-th attempt: 5min, 10min, 20min, 40min, then hourly.
   const retractDelayMs = (attempts: number): number =>
@@ -406,6 +380,62 @@ export async function sweepReminders(
 
   if (dirty) await atomicWrite(stateFile, `${JSON.stringify(next, null, 2)}\n`)
   return result
+}
+
+/** The sweep's staleness predicate, shared with the foreground tray
+ *  reconciliation (§10.50): a slot is finished when its item finished (done,
+ *  cancelled, or deleted — the TickTick sync removes vanished open tasks'
+ *  files outright), moved off the fired time (rescheduled elsewhere, or
+ *  pulled back afloat — the toast names a time the item no longer keeps), or
+ *  was deferred out of sight (start unchanged but hidden until a future
+ *  appearAfter). Series slots resolve against their materialized occurrence
+ *  (a deleted template retracts outright, a still-virtual occurrence has
+ *  nothing on screen to pull back; occurrences are frozen, so they never
+ *  move). */
+async function finishedPredicate(store: Store, now: Naive): Promise<(key: string) => boolean> {
+  const items = await store.listItems()
+  const byUid = new Map(items.map((i) => [i.uid, i]))
+  const occBySlot = new Map<string, Item>()
+  for (const i of items) if (i.recurrenceOf && i.start) occBySlot.set(`${i.recurrenceOf}|${i.start}`, i)
+  const templateUids = new Set((await store.listTemplates()).map((t) => t.uid))
+
+  return (key: string): boolean => {
+    if (key.startsWith('series|')) {
+      const [, templateUid, start] = key.split('|')
+      if (!templateUids.has(templateUid)) return true
+      const occ = occBySlot.get(`${templateUid}|${start}`)
+      return Boolean(occ && (occ.completedAt || occ.status === 'cancelled'))
+    }
+    const item = byUid.get(key.slice(0, key.indexOf('|')))
+    if (!item || item.completedAt || item.status === 'cancelled') return true
+    const slotStart = key.slice(key.indexOf('|') + 1)
+    if (item.start !== slotStart) return true
+    // deferred out of sight: appearAfter is a date, now a datetime — a same-day
+    // defer surfaces the item today and keeps its toast
+    return Boolean(item.appearAfter && item.appearAfter > now)
+  }
+}
+
+/** Foreground tray reconciliation (§10.50): which of the caller's tray tags
+ *  no longer name a live reminder. A tag is stale when the server holds no
+ *  fired mark for it (never fired here, or pruned after 7 days — a toast the
+ *  server cannot vouch for is not one it can keep true) or the slot is
+ *  finished (the same predicate the sweep's retract pass uses). Read-only:
+ *  no marks are written and the push retry machinery is untouched — this is
+ *  the fallback for a device the pushes never reached, closing its tray the
+ *  moment its page runs. */
+export async function staleTrayTags(
+  root: string,
+  store: Store,
+  now: Naive,
+  tags: unknown,
+): Promise<string[]> {
+  const list = Array.isArray(tags)
+    ? tags.filter((t): t is string => typeof t === 'string' && t !== '').slice(0, 100)
+    : []
+  const state = await readState(path.join(root, 'notify', 'state.json'))
+  const finished = await finishedPredicate(store, now)
+  return list.filter((tag) => !state[tag] || finished(tag))
 }
 
 const defaultSender: PushSender = async (sub, payload, opts) => {

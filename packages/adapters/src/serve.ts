@@ -17,6 +17,7 @@ import {
   ensureVapid,
   heartbeat,
   listSubscriptions,
+  staleTrayTags,
   subscribe,
   sweepReminders,
   unsubscribe,
@@ -258,6 +259,20 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
           const body = JSON.parse(await readBody(req))
           const { known } = await heartbeat(fileStore.root, String(body?.endpoint ?? ''))
           return json(res, 200, { ok: true, known })
+        } catch (e) {
+          return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })
+        }
+      }
+
+      // Foreground tray reconciliation (§10.50): the page enumerates its
+      // toasts and asks which tags no longer name a live reminder — the
+      // fallback when retract pushes never land (battery-managed devices).
+      // Read-only, answer-only; the sweep owns every state write.
+      if (req.method === 'POST' && url.pathname === '/notify/stale') {
+        try {
+          const body = JSON.parse(await readBody(req))
+          const stale = await staleTrayTags(fileStore.root, store, nowNaive(defaultZone()), body?.tags)
+          return json(res, 200, { ok: true, stale })
         } catch (e) {
           return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })
         }

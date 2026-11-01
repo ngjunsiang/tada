@@ -9,6 +9,7 @@ import {
   ensureVapid,
   heartbeat,
   listSubscriptions,
+  staleTrayTags,
   subscribe,
   sweepReminders,
   unsubscribe,
@@ -179,6 +180,60 @@ test('sweepRetract: a done-after-fire retract retries on backoff inside a 24h wi
   assert.equal(r8.retracted, 0)
   const r9 = await sweepReminders(store, { root, now: '2026-10-15T12:00', send: record })
   assert.equal(r9.retracted, 0)
+})
+
+test('staleTrayTags: finished and unknown tags are stale, live slots stay put', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  const open = fakeItem({ title: 'Open', start: '2026-10-14T09:50', notify: true })
+  const done = fakeItem({
+    title: 'Done',
+    start: '2026-10-14T09:50',
+    notify: true,
+    completedAt: '2026-10-14T09:55',
+  })
+  await store.putItem(open)
+  await store.putItem(done)
+  await subscribe(root, fakeSub())
+  await sweepReminders(store, { root, now: NOW, send: async () => {} }) // stamps both slots fired
+
+  const stale = await staleTrayTags(root, store, NOW, [
+    `${open.uid}|2026-10-14T09:50`,
+    `${done.uid}|2026-10-14T09:50`,
+    'series|never-fired|2026-10-14T09:00', // no mark → the server cannot vouch for it
+    42,
+    '',
+  ])
+  assert.deepEqual(stale.sort(), [
+    `${done.uid}|2026-10-14T09:50`,
+    'series|never-fired|2026-10-14T09:00',
+  ].sort())
+})
+
+test('staleTrayTags: a done series occurrence resolves stale via its template slot', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  const template = fakeItem({
+    title: 'Chores',
+    start: '2026-10-07T09:00',
+    recurrenceRule: 'FREQ=DAILY',
+    notify: true,
+  })
+  await store.putTemplate(template)
+  await subscribe(root, fakeSub())
+  await sweepReminders(store, { root, now: '2026-10-14T09:10', send: async () => {} }) // fires the virtual slot
+  const key = `series|${template.uid}|2026-10-14T09:00`
+  assert.deepEqual(await staleTrayTags(root, store, '2026-10-14T09:10', [key]), [])
+
+  await store.putItem(
+    fakeItem({
+      title: 'Chores',
+      start: '2026-10-14T09:00',
+      recurrenceOf: template.uid,
+      completedAt: '2026-10-14T09:30',
+    }),
+  )
+  assert.deepEqual(await staleTrayTags(root, store, '2026-10-14T09:40', [key]), [key])
 })
 
 test('sweepRetract: deletions and series slots resolve to tags, open items stay quiet', async () => {
