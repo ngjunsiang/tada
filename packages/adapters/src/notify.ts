@@ -20,6 +20,18 @@ import { defaultZone, expandOccurrences, nowNaive, type Item, type Naive, type S
 
 const GRACE_MS = 15 * 60_000
 const STATE_PRUNE_MS = 7 * 24 * 3600_000
+/** Retract delivery is retried (PRD §6.5): the one-shot retract push is exactly
+ *  what strands a toast when a device defers it — power-saver/doze holds
+ *  normal-urgency pushes for hours, a background-frozen browser context holds
+ *  them indefinitely (2026-10-29, 2026-11-01). Retries double from 5min up to
+ *  an hourly ceiling, inside a 24h window; each copy carries TTL 1h so a
+ *  queued stale copy dies of age before the next retry lands. Beyond the
+ *  window the mark goes quiet — a context unreachable for a full day is one
+ *  the liveness TTL evicts anyway, and its toast is a manual swipe. */
+const RETRACT_RETRY_BASE_MS = 5 * 60_000
+const RETRACT_RETRY_CAP_MS = 60 * 60_000
+const RETRACT_RETRY_WINDOW_MS = 24 * 3600_000
+const RETRACT_TTL_S = 3600
 /** A subscription is kept only while its context keeps checking in (PRD §6.5):
  *  zero liveness for this long and the sweep unsubscribes it. Delivery success
  *  deliberately does not count as life — a context that receives pushes but is
@@ -61,13 +73,32 @@ export interface RetractPayload {
 
 export type PushPayload = ReminderPayload | RetractPayload
 
-export type PushSender = (sub: PushSubscriptionLike, payload: PushPayload) => Promise<void>
+/** Transport options pinned per push (web-push RequestOptions subset). */
+export interface SendOptions {
+  /** Message lifetime in seconds — an undelivered copy expires at the push service. */
+  TTL?: number
+  /** RFC 8030 urgency; `high` may wake the device (a fresh retract is worth it). */
+  urgency?: 'very-low' | 'low' | 'normal' | 'high'
+}
+
+export type PushSender = (
+  sub: PushSubscriptionLike,
+  payload: PushPayload,
+  opts?: SendOptions,
+) => Promise<void>
 
 /** One fired slot in state.json. Rows written before 2026-10-17 were plain
- *  sentAt strings — `readState` normalizes them on load. */
+ *  sentAt strings — `readState` normalizes them on load. A slot retracted
+ *  before the retry window (2026-11-01) carries only `retractedAt`; it is
+ *  read as one attempt made. */
 interface FireMark {
   sentAt: string
+  /** First retract attempt — anchors the retry window. */
   retractedAt?: string
+  /** Last retract attempt — anchors the backoff gap. */
+  retractTriedAt?: string
+  /** Retract attempts so far (≥1 once retractedAt exists). */
+  retractAttempts?: number
 }
 
 /** Treat naive wall-clock as UTC for arithmetic (same convention as recurrence). */
@@ -234,8 +265,10 @@ export interface SweepResult {
  * has since finished, moved off the fired time, or been deferred out of
  * sight. `send` is injectable for tests; production uses
  * web-push over every stored subscription, dropping ones the push service
- * reports gone. A liveness pass first evicts subscriptions whose context
- * has not checked in for LIVE_TTL_MS.
+ * reports gone. Retract delivery retries on later sweeps (backoff inside a
+ * 24h window) — a device that deferred the first copy gets another chance
+ * each time it wakes. A liveness pass first evicts subscriptions whose
+ * context has not checked in for LIVE_TTL_MS.
  */
 export async function sweepReminders(
   store: Store,
@@ -292,7 +325,7 @@ export async function sweepReminders(
     dirty = true
   }
 
-  // Retract pass (PRD §6.5): a fired slot gone stale after the fact gets one
+  // Retract pass (PRD §6.5): a fired slot gone stale after the fact gets a
   // silent retract push; the service worker closes the matching tray entries
   // by tag. Stale means the item finished (done, cancelled, or deleted — the
   // TickTick sync removes vanished open tasks' files outright), moved off the
@@ -301,8 +334,11 @@ export async function sweepReminders(
   // unchanged but hidden until a future appearAfter). Series slots resolve
   // against their materialized occurrence (a deleted template retracts
   // outright, a still-virtual occurrence has nothing on screen to pull back;
-  // occurrences are frozen, so they never move). Marked unconditionally after
-  // the attempt — same at-most-once posture as firing.
+  // occurrences are frozen, so they never move). Delivery retries on later
+  // sweeps — doubling backoff inside a 24h window (see RETRACT_RETRY_* above):
+  // a device that deferred the first copy gets another one every time it
+  // becomes reachable, and every attempt is stamped. Aggregation per sweep:
+  // one payload carries every eligible tag.
   const items = await store.listItems()
   const byUid = new Map(items.map((i) => [i.uid, i]))
   const occBySlot = new Map<string, Item>()
@@ -325,15 +361,25 @@ export async function sweepReminders(
     return Boolean(item.appearAfter && item.appearAfter > opts.now)
   }
 
+  // Backoff gap after the n-th attempt: 5min, 10min, 20min, 40min, then hourly.
+  const retractDelayMs = (attempts: number): number =>
+    Math.min(RETRACT_RETRY_CAP_MS, RETRACT_RETRY_BASE_MS * 2 ** (attempts - 1))
+  const retractDue = (v: FireMark): boolean => {
+    if (!v.retractedAt) return true
+    if (opts.now > shiftNaive(v.retractedAt, RETRACT_RETRY_WINDOW_MS)) return false
+    return opts.now >= shiftNaive(v.retractTriedAt ?? v.retractedAt, retractDelayMs(v.retractAttempts ?? 1))
+  }
+
   const retractedKeys = Object.entries(next)
-    .filter(([key, v]) => !v.retractedAt && finished(key))
+    .filter(([key, v]) => finished(key) && retractDue(v))
     .map(([key]) => key)
 
   if (retractedKeys.length) {
     const payload: RetractPayload = { type: 'retract', tags: retractedKeys }
+    const retractOpts: SendOptions = { TTL: RETRACT_TTL_S, urgency: 'high' }
     for (const sub of subs) {
       try {
-        await send(sub, payload)
+        await send(sub, payload, retractOpts)
         result.retracted += retractedKeys.length
       } catch (e) {
         const status = (e as { statusCode?: number }).statusCode
@@ -346,7 +392,15 @@ export async function sweepReminders(
         }
       }
     }
-    for (const key of retractedKeys) next[key] = { ...next[key], retractedAt: opts.now }
+    for (const key of retractedKeys) {
+      const mark = next[key]
+      next[key] = {
+        ...mark,
+        retractedAt: mark.retractedAt ?? opts.now,
+        retractTriedAt: opts.now,
+        retractAttempts: (mark.retractAttempts ?? 0) + 1,
+      }
+    }
     dirty = true
   }
 
@@ -354,8 +408,6 @@ export async function sweepReminders(
   return result
 }
 
-const defaultSender: PushSender = async (sub, payload) => {
-  // a retract that arrives a day late closes nothing worth a device wake-up
-  const options = payload.type === 'retract' ? { TTL: 24 * 3600 } : undefined
-  await webpush.sendNotification(sub as never, JSON.stringify(payload), options)
+const defaultSender: PushSender = async (sub, payload, opts) => {
+  await webpush.sendNotification(sub as never, JSON.stringify(payload), opts)
 }

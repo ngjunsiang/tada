@@ -14,6 +14,7 @@ import {
   unsubscribe,
   type PushPayload,
   type PushSubscriptionLike,
+  type SendOptions,
 } from '../src/notify.js'
 
 const NOW = '2026-10-14T10:00'
@@ -131,16 +132,16 @@ test('subscribe validates and unsubscribes idempotently', async () => {
   assert.equal(await unsubscribe(root, 'https://push.example/abc'), false)
 })
 
-test('sweepRetract: an item done after firing pulls its notification back exactly once', async () => {
+test('sweepRetract: a done-after-fire retract retries on backoff inside a 24h window, then stops', async () => {
   const store = new InMemoryStore()
   const root = await tmpRoot()
   const item = fakeItem({ title: 'Due', start: '2026-10-14T09:50', notify: true })
   await store.putItem(item)
   await subscribe(root, fakeSub())
 
-  const sent: PushPayload[] = []
-  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
-    sent.push(payload)
+  const sent: { payload: PushPayload; opts?: SendOptions }[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload, opts?: SendOptions) => {
+    sent.push({ payload, opts })
   }
 
   const r1 = await sweepReminders(store, { root, now: NOW, send: record })
@@ -150,12 +151,34 @@ test('sweepRetract: an item done after firing pulls its notification back exactl
   const r2 = await sweepReminders(store, { root, now: '2026-10-14T10:20', send: record })
   assert.equal(r2.fired, 0)
   assert.equal(r2.retracted, 1)
-  assert.deepEqual(sent[1], { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] })
+  assert.deepEqual(sent[1], {
+    payload: { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] },
+    // fresh retracts are worth a device wake and die of age before the next retry
+    opts: { TTL: 3600, urgency: 'high' },
+  })
+  assert.equal(sent[0].opts, undefined) // reminders carry no pinned transport options
 
-  // the retractedAt mark makes it at-most-once, like firing
-  const r3 = await sweepReminders(store, { root, now: '2026-10-14T10:40', send: record })
+  // the first retry is due 5 minutes after the first attempt
+  const r3 = await sweepReminders(store, { root, now: '2026-10-14T10:22', send: record })
   assert.equal(r3.retracted, 0)
-  assert.deepEqual(sent.slice(2), [])
+  const r4 = await sweepReminders(store, { root, now: '2026-10-14T10:25', send: record })
+  assert.equal(r4.retracted, 1)
+
+  // the gap doubles with each attempt: 10 minutes after the second try, not yet
+  const r5 = await sweepReminders(store, { root, now: '2026-10-14T10:30', send: record })
+  assert.equal(r5.retracted, 0)
+  const r6 = await sweepReminders(store, { root, now: '2026-10-14T10:35', send: record })
+  assert.equal(r6.retracted, 1)
+
+  // deep into the window it still retries — the stranded device keeps getting chances
+  const r7 = await sweepReminders(store, { root, now: '2026-10-15T09:00', send: record })
+  assert.equal(r7.retracted, 1)
+
+  // past the window (10:20 + 24h) the mark goes quiet for good
+  const r8 = await sweepReminders(store, { root, now: '2026-10-15T10:30', send: record })
+  assert.equal(r8.retracted, 0)
+  const r9 = await sweepReminders(store, { root, now: '2026-10-15T12:00', send: record })
+  assert.equal(r9.retracted, 0)
 })
 
 test('sweepRetract: deletions and series slots resolve to tags, open items stay quiet', async () => {
@@ -212,8 +235,8 @@ test('sweepRetract: deletions and series slots resolve to tags, open items stay 
   assert.equal(r6.retracted, 1)
   assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`series|${templateB.uid}|2026-10-14T09:00`] })
 
-  // same store, one pass later: everything settled — nothing re-sends
-  const r7 = await sweepReminders(store5, { root, now: '2026-10-14T10:40', send: record })
+  // same store, one pass later — past every retry window: everything settled
+  const r7 = await sweepReminders(store5, { root, now: '2026-10-15T10:40', send: record })
   assert.equal(r7.fired, 0)
   assert.equal(r7.retracted, 0)
 })
@@ -267,11 +290,16 @@ test('sweepRetract: a rescheduled item pulls the old slot back and re-arms at th
   assert.equal(r2.retracted, 1)
   assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] })
 
-  // the reminder is not lost: it fires fresh at the new time (new slot key)
+  // the reminder is not lost: it fires fresh at the new time (new slot key).
+  // The old slot's retract is still inside its retry window, so this same pass
+  // also re-sends it — firing runs before retracting, the reminder lands first.
   const r3 = await sweepReminders(store, { root, now: '2026-10-15T09:05', send: record })
   assert.equal(r3.fired, 1)
-  assert.equal(r3.retracted, 0)
-  assert.deepEqual(sent.at(-1), { type: 'reminder', title: 'tada', body: 'Moved — 09:00', tag: `${item.uid}|2026-10-15T09:00`, uid: item.uid, start: '2026-10-15T09:00', ref: item.uid })
+  assert.equal(r3.retracted, 1)
+  assert.deepEqual(sent.slice(-2), [
+    { type: 'reminder', title: 'tada', body: 'Moved — 09:00', tag: `${item.uid}|2026-10-15T09:00`, uid: item.uid, start: '2026-10-15T09:00', ref: item.uid },
+    { type: 'retract', tags: [`${item.uid}|2026-10-14T09:50`] },
+  ])
 })
 
 test('sweepRetract: a reschedule inside the grace window swaps the toast — no double entry', async () => {
@@ -341,8 +369,9 @@ test('sweepRetract: defer hides a fired slot; surfacing again (same-day defer) k
   assert.equal(r2.retracted, 1)
   assert.deepEqual(sent.at(-1), { type: 'retract', tags: [`${hidden.uid}|2026-10-14T09:50`] })
 
-  // a later pass stays quiet — the surfaced item keeps its toast until it finishes
-  const r3 = await sweepReminders(store1, { root, now: '2026-10-14T10:40', send: record })
+  // a later pass past the retry window stays quiet — the surfaced item keeps
+  // its toast until it finishes, and the hidden slot's retracts are done
+  const r3 = await sweepReminders(store1, { root, now: '2026-10-15T10:40', send: record })
   assert.equal(r3.retracted, 0)
 })
 
