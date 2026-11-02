@@ -15,6 +15,24 @@ function stubWorker(notes: FakeNote[] | null) {
   })
 }
 
+function stubBrokenWorker(stage: 'reg' | 'notes') {
+  Object.defineProperty(navigator, 'serviceWorker', {
+    configurable: true,
+    value: {
+      getRegistration:
+        stage === 'reg'
+          ? async () => {
+              throw new Error('reg refused')
+            }
+          : async () => ({
+              getNotifications: async () => {
+                throw new Error('enum refused')
+              },
+            }),
+    },
+  })
+}
+
 const json = (body: unknown) => ({ ok: true, json: async () => body }) as unknown as Response
 
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -36,6 +54,7 @@ describe('reconcileTray', () => {
         'series|a|2026-11-01T09:00',
         'uid|2026-11-01T09:00',
       ])
+      expect(JSON.parse(String(init?.body)).diag).toEqual({ reg: true, notes: 3, error: '' })
       return json({ ok: true, stale: ['series|a|2026-11-01T09:00'] })
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -47,12 +66,54 @@ describe('reconcileTray', () => {
     expect(tagless.close).not.toHaveBeenCalled()
   })
 
-  it('asks nothing when the tray is empty or there is no registration', async () => {
-    const fetchMock = vi.fn()
+  it('asks anyway when the tray is empty or there is no registration — with diag', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => json({ ok: true, stale: [] }))
     vi.stubGlobal('fetch', fetchMock)
+
     stubWorker([])
     await reconcileTray()
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).diag).toEqual({
+      reg: true,
+      notes: 0,
+      error: '',
+    })
+
     stubWorker(null)
+    await reconcileTray()
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).diag).toEqual({
+      reg: false,
+      notes: 0,
+      error: '',
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('an enumeration failure still asks, carrying the error; nothing closes', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => json({ ok: true, stale: [] }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    stubBrokenWorker('notes')
+    await reconcileTray()
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).diag).toEqual({
+      reg: true,
+      notes: 0,
+      error: 'enum refused',
+    })
+
+    stubBrokenWorker('reg')
+    await reconcileTray()
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).diag).toEqual({
+      reg: false,
+      notes: 0,
+      error: 'reg refused',
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks nothing only when there is no service worker at all', async () => {
+    delete (navigator as { serviceWorker?: unknown }).serviceWorker
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
     await reconcileTray()
     expect(fetchMock).not.toHaveBeenCalled()
   })

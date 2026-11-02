@@ -5,26 +5,44 @@
  *  itself: enumerate the context's toasts, ask the server which tags no
  *  longer name a live reminder, close those. Stateless by design: the tray
  *  is the client-side queue, the server is the truth, and a context the
- *  pushes never reached reconciles on its first load like any other. */
+ *  pushes never reached reconciles on its first load like any other.
+ *
+ *  The ask is unconditional (§10.51 epilogue): the §10.50 build skipped it
+ *  whenever enumeration came back empty, and the phone's 2026-11-02 17:26
+ *  load went entirely unlogged — silent in both directions. Now every run
+ *  reports what it saw (registration, enumeration size, enumeration error)
+ *  into the journal, so the lane's next silent failure names itself. */
 
 export async function reconcileTray(): Promise<void> {
   const sw = navigator.serviceWorker
   if (!sw) return
-  const reg = await sw.getRegistration()
-  if (!reg) return
-  const notes = await reg.getNotifications()
+  let reg: ServiceWorkerRegistration | null = null
+  let notes: Notification[] = []
+  let failure = ''
+  try {
+    reg = (await sw.getRegistration()) ?? null
+    if (reg) notes = await reg.getNotifications()
+  } catch (e) {
+    failure = (e as Error).message
+  }
   const tags = [...new Set(notes.map((n) => n.tag).filter(Boolean))]
-  if (tags.length === 0) return
   try {
     const res = await fetch('/notify/stale', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tags }),
+      body: JSON.stringify({ tags, diag: { reg: Boolean(reg), notes: notes.length, error: failure } }),
     })
     if (!res.ok) return
     const { stale } = (await res.json()) as { stale?: string[] }
     const gone = new Set(stale ?? [])
-    for (const n of notes) if (gone.has(n.tag)) n.close()
+    for (const n of notes) {
+      if (!gone.has(n.tag)) continue
+      try {
+        n.close()
+      } catch {
+        /* the tray keeps it; the sweep's retry ladder still owns the slot */
+      }
+    }
   } catch {
     /* offline or dead session — the next visible moment asks again */
   }

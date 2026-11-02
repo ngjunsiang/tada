@@ -310,7 +310,13 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
   expansion the reminder firing uses: the template no longer generating the
   fired start makes the slot stale (an anchor shift that still covers that
   start keeps the toast). `/notify/stale` also gained its one journal line —
-  the reconciliation lane was invisible in the 2026-11-02 forensics.
+  the reconciliation lane was invisible in the 2026-11-02 forensics. And the
+  line earned its keep at once: the day's first phone open after the deploy
+  (17:26 heartbeat) never reached the endpoint at all — the §10.50 page
+  skipped the ask whenever enumeration came back empty, silently. The ask
+  is now unconditional and carries a diag (registration seen, enumeration
+  size, enumeration error) into the same journal line, so the client lane's
+  next silent failure names itself.
 - Server device state (`vapid.json`, `subscriptions.json`, `state.json` under
   `<root>/notify/`) is deliberately **not** item data: it never enters the
   dispatcher or snapshots, and dead subscriptions (404/410) are auto-dropped.
