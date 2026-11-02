@@ -282,6 +282,14 @@ test('POST /notify/stale answers which tray tags no longer name a live reminder'
     body: 'not json',
   })
   assert.equal(bad.status, 400)
+
+  // the §10.51 diag rides along untouched: the route only logs it
+  const diag = await fetch(`${base}/notify/stale`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ tags: [], diag: { reg: false, notes: 0, error: 'reg refused' } }),
+  })
+  assert.deepEqual(await diag.json(), { ok: true, stale: [] })
 })
 
 after(() => Promise.all([syncSrv.close(), failSrv.close(), missSrv.close()]))

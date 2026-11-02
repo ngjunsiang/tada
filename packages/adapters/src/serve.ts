@@ -269,13 +269,21 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
       // fallback when retract pushes never land (battery-managed devices).
       // Read-only, answer-only; the sweep owns every state write. The one
       // journal line per call (§10.51) is the lane's only trace — the 11
-      // silent push retries of 2026-11-02 were invisible here.
+      // silent push retries of 2026-11-02 were invisible here — and since
+      // the ask went unconditional, the client's diag (registration,
+      // enumeration size, enumeration error) rides the same line.
       if (req.method === 'POST' && url.pathname === '/notify/stale') {
         try {
           const body = JSON.parse(await readBody(req))
           const stale = await staleTrayTags(fileStore.root, store, nowNaive(defaultZone()), body?.tags)
           const asked = Array.isArray(body?.tags) ? body.tags.length : 0
-          console.log(`notify/stale ${asked} tags → ${stale.length} stale`)
+          const d = body?.diag as { reg?: unknown; notes?: unknown; error?: unknown } | undefined
+          const diag = d
+            ? ` (reg=${d.reg ? 'y' : 'n'} notes=${typeof d.notes === 'number' ? d.notes : '?'}${
+                typeof d.error === 'string' && d.error ? ` — ${d.error}` : ''
+              })`
+            : ''
+          console.log(`notify/stale ${asked} tags → ${stale.length} stale${diag}`)
           return json(res, 200, { ok: true, stale })
         } catch (e) {
           return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })
