@@ -297,6 +297,20 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
   context the pushes never reached reconciles on its first load like any
   other. Manual swipe stays the final authority beyond that (the tray is
   the user's).
+- **A virtual occurrence the series no longer generates is stale** (2026-11-02,
+  §10.51): the §10.50 predicate assumed occurrences never move — true for
+  materialized ones (frozen on disk), false for virtual ones, which exist only
+  while the template's anchor + rule generate them. The TickTick sync moving a
+  series anchor past a fired-but-undone time (2026-11-02 Check attendance: the
+  anchor jumped a week at 09:27, twenty minutes after the 08:51 reminder
+  fired virtual) silently un-generated the slot — no materialized occurrence
+  existed to resolve done, the predicate read it as still-live, and neither
+  the retract sweep nor the tray reconciliation would ever claim it. The
+  series branch now resolves a not-materialized slot against the same
+  expansion the reminder firing uses: the template no longer generating the
+  fired start makes the slot stale (an anchor shift that still covers that
+  start keeps the toast). `/notify/stale` also gained its one journal line —
+  the reconciliation lane was invisible in the 2026-11-02 forensics.
 - Server device state (`vapid.json`, `subscriptions.json`, `state.json` under
   `<root>/notify/`) is deliberately **not** item data: it never enters the
   dispatcher or snapshots, and dead subscriptions (404/410) are auto-dropped.

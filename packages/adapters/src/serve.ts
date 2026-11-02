@@ -267,11 +267,15 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
       // Foreground tray reconciliation (§10.50): the page enumerates its
       // toasts and asks which tags no longer name a live reminder — the
       // fallback when retract pushes never land (battery-managed devices).
-      // Read-only, answer-only; the sweep owns every state write.
+      // Read-only, answer-only; the sweep owns every state write. The one
+      // journal line per call (§10.51) is the lane's only trace — the 11
+      // silent push retries of 2026-11-02 were invisible here.
       if (req.method === 'POST' && url.pathname === '/notify/stale') {
         try {
           const body = JSON.parse(await readBody(req))
           const stale = await staleTrayTags(fileStore.root, store, nowNaive(defaultZone()), body?.tags)
+          const asked = Array.isArray(body?.tags) ? body.tags.length : 0
+          console.log(`notify/stale ${asked} tags → ${stale.length} stale`)
           return json(res, 200, { ok: true, stale })
         } catch (e) {
           return json(res, 400, { ok: false, error: (e as Error).message, code: 'validation' })
