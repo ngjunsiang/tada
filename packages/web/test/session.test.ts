@@ -67,22 +67,28 @@ describe('ACCESS_LOGIN_URL (§10.36 v3)', () => {
     expect(sw).toContain(ACCESS_LOGIN_URL)
   })
 
-  it('targets this deployment’s Access login host with kid + redirect back', () => {
+  it('targets the APP-domain Access login (kid + redirect back) — the team form loops since 2026-11-03', () => {
+    // §10.52: the kid-only TEAM-domain login began 302-ing straight back to
+    // the app root, looping the synthetic redirect (ERR_TOO_MANY_REDIRECTS).
+    // The app-domain form renders credentialless and rides the /cdn-cgi/*
+    // pass-through — pin its exact shape.
     expect(ACCESS_LOGIN_URL).toMatch(
-      /^https:\/\/super-mud-1079\.cloudflareaccess\.com\/cdn-cgi\/access\/login\/tada\.ngjunsiang\.me\?kid=[0-9a-f]{64}&redirect_url=%2F$/,
+      /^https:\/\/tada\.ngjunsiang\.me\/cdn-cgi\/access\/login\/tada\.ngjunsiang\.me\?kid=[0-9a-f]{64}&redirect_url=%2F$/,
     )
   })
 
   it('sw answers the auth signature with a synthetic redirect, not a throw', () => {
-    expect(sw).toMatch(/const VERSION = 'v8'/)
+    expect(sw).toMatch(/const VERSION = 'v9'/)
     expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
     expect(sw).not.toContain("throw new Error('auth-required')")
   })
 
-  it('sw lets /cdn-cgi/* through BEFORE intercepting navigations (v8: the login round-trip)', () => {
-    // Access completes a login on the app domain (/cdn-cgi/access/set_authorized,
-    // Set-Cookie + 302). Intercepting that hop misreads its redirect as the
-    // dead-session signature and re-bounces to the login — the 2026-10-30
+  it('sw lets /cdn-cgi/* through BEFORE intercepting navigations (the login round-trip)', () => {
+    // Access completes a login on the app domain (/cdn-cgi/access/*, Set-Cookie
+    // + 302 — set_authorized through the v8 era, authorized after Cloudflare's
+    // 2026-11-03 flow move; the prefix pass-through covers either).
+    // Intercepting that hop misreads its redirect as the dead-session
+    // signature and re-bounces to the login — the 2026-10-30
     // ERR_TOO_MANY_REDIRECTS loop. The pass-through must exist and must be
     // consulted before the navigate branch answers anything.
     const pass = sw.indexOf("startsWith('/cdn-cgi/')")

@@ -20,12 +20,15 @@ export function looksLikeAuthRedirect(status: number, type: string): boolean {
   return status === 0 || type === 'opaqueredirect'
 }
 
-/** Cloudflare Access login for this deployment: the edge's 302 target, minus
- *  the short-lived meta param. Going here DIRECTLY never touches the service
- *  worker, so it works even when the SW can't pass a dead navigation through.
- *  Keep in sync with ACCESS_LOGIN in packages/web/public/sw.js. */
+/** Cloudflare Access login for this deployment: the APP-domain login page
+ *  (§10.52 re-bake), which renders credentialless — the edge's 302 target,
+ *  now also directly bakeable since the login UI serves on this origin and
+ *  the edge fills the short-lived meta param itself. Going here DIRECTLY
+ *  never touches the service worker, so it works even when the SW can't
+ *  pass a dead navigation through. Keep in sync with ACCESS_LOGIN in
+ *  packages/web/public/sw.js. */
 export const ACCESS_LOGIN_URL =
-  'https://super-mud-1079.cloudflareaccess.com/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
+  'https://tada.ngjunsiang.me/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
 
 /** One shared probe — N failing queries must not fire N probes. */
 let probing: Promise<boolean> | null = null
