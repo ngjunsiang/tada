@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs'
 import * as path from 'node:path'
 import webpush from 'web-push'
-import { defaultZone, expandOccurrences, nowNaive, type Item, type Naive, type Store } from '@tada/core'
+import { dayOf, defaultZone, expandOccurrences, nowNaive, type Item, type Naive, type Store } from '@tada/core'
 
 /**
  * Scheduled-item notifications (PRD §6.1): a sweep in `tada serve` fires a Web
@@ -389,22 +389,30 @@ export async function sweepReminders(
  *  pulled back afloat — the toast names a time the item no longer keeps), or
  *  was deferred out of sight (start unchanged but hidden until a future
  *  appearAfter). Series slots resolve against their materialized occurrence
- *  (a deleted template retracts outright, a still-virtual occurrence has
- *  nothing on screen to pull back; occurrences are frozen, so they never
- *  move). */
+ *  (a deleted template retracts outright; a materialized occurrence is
+ *  frozen — it never moves). A virtual occurrence is bound to the template's
+ *  anchor + rule instead: live only while the series still generates the
+ *  fired start, stale the moment the sync moves the anchor past it (§10.51). */
 async function finishedPredicate(store: Store, now: Naive): Promise<(key: string) => boolean> {
   const items = await store.listItems()
   const byUid = new Map(items.map((i) => [i.uid, i]))
   const occBySlot = new Map<string, Item>()
   for (const i of items) if (i.recurrenceOf && i.start) occBySlot.set(`${i.recurrenceOf}|${i.start}`, i)
-  const templateUids = new Set((await store.listTemplates()).map((t) => t.uid))
+  const templates = new Map((await store.listTemplates()).map((t) => [t.uid, t]))
 
   return (key: string): boolean => {
     if (key.startsWith('series|')) {
       const [, templateUid, start] = key.split('|')
-      if (!templateUids.has(templateUid)) return true
+      const template = templates.get(templateUid)
+      if (!template) return true
       const occ = occBySlot.get(`${templateUid}|${start}`)
-      return Boolean(occ && (occ.completedAt || occ.status === 'cancelled'))
+      if (occ) return Boolean(occ.completedAt || occ.status === 'cancelled')
+      // Virtual (§10.51): the same expansion the reminder firing uses decides
+      // whether the fired time still exists — an anchor/rrule edit that stops
+      // generating it leaves the toast naming a time the series no longer
+      // keeps, and nothing else in the store ever resolves it.
+      if (!template.recurrenceRule) return true
+      return !expandOccurrences(template, dayOf(start), dayOf(start)).includes(start)
     }
     const item = byUid.get(key.slice(0, key.indexOf('|')))
     if (!item || item.completedAt || item.status === 'cancelled') return true

@@ -236,6 +236,59 @@ test('staleTrayTags: a done series occurrence resolves stale via its template sl
   assert.deepEqual(await staleTrayTags(root, store, '2026-10-14T09:40', [key]), [key])
 })
 
+test('staleTrayTags: a virtual occurrence the series no longer generates is stale (§10.51)', async () => {
+  const store = new InMemoryStore()
+  const root = await tmpRoot()
+  const template = fakeItem({
+    title: 'Attendance',
+    start: '2026-10-07T09:00',
+    recurrenceRule: 'FREQ=DAILY',
+    notify: true,
+  })
+  await store.putTemplate(template)
+  await subscribe(root, fakeSub())
+  await sweepReminders(store, { root, now: '2026-10-14T09:10', send: async () => {} }) // fires the virtual slot
+  const key = `series|${template.uid}|2026-10-14T09:00`
+  assert.deepEqual(await staleTrayTags(root, store, '2026-10-14T09:10', [key]), [])
+
+  // the TickTick sync moves the series anchor past the fired time (2026-11-02
+  // Check attendance jumped a week 20 minutes after firing): nothing was ever
+  // materialized, so the expansion is the only witness — the tray may close it
+  await store.putTemplate({ ...template, start: '2026-10-21T09:00', updatedAt: '2026-10-14T09:27' })
+  assert.deepEqual(await staleTrayTags(root, store, '2026-10-14T09:40', [key]), [key])
+})
+
+test('sweepRetract: an anchor move that un-generates a fired virtual slot retracts it (§10.51)', async () => {
+  const root = await tmpRoot()
+  await subscribe(root, fakeSub())
+  const sent: PushPayload[] = []
+  const record = async (_sub: PushSubscriptionLike, payload: PushPayload) => {
+    sent.push(payload)
+  }
+
+  const store = new InMemoryStore()
+  const template = fakeItem({
+    title: 'Attendance',
+    start: '2026-10-07T09:00',
+    recurrenceRule: 'FREQ=DAILY',
+    notify: true,
+  })
+  await store.putTemplate(template)
+  const key = `series|${template.uid}|2026-10-14T09:00`
+  await sweepReminders(store, { root, now: '2026-10-14T09:10', send: record })
+
+  // a benign anchor shift that still generates the fired start keeps the toast
+  await store.putTemplate({ ...template, start: '2026-10-06T09:00', updatedAt: '2026-10-14T09:27' })
+  const r2 = await sweepReminders(store, { root, now: '2026-10-14T10:20', send: record })
+  assert.equal(r2.retracted, 0)
+
+  // jumping the anchor past the fired time strands the slot — the sweep retracts
+  await store.putTemplate({ ...template, start: '2026-10-21T09:00', updatedAt: '2026-10-14T09:27' })
+  const r3 = await sweepReminders(store, { root, now: '2026-10-14T10:40', send: record })
+  assert.equal(r3.retracted, 1)
+  assert.deepEqual(sent.at(-1), { type: 'retract', tags: [key] })
+})
+
 test('sweepRetract: deletions and series slots resolve to tags, open items stay quiet', async () => {
   const root = await tmpRoot()
   await subscribe(root, fakeSub())
