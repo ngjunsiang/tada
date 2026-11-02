@@ -67,8 +67,25 @@
  * on a SW-intercepted opaqueredirect is dropped, so even one bounce could
  * never stick. /cdn-cgi/* now falls through untouched: Access's own
  * endpoints are never app content, and the auth round-trip must run
- * natively. VERSION bump so installed profiles drop the looping handler. */
-const VERSION = 'v8'
+ * natively. VERSION bump so installed profiles drop the looping handler.
+ *
+ * v9 re-bakes the login URL itself (§10.52, 2026-11-03 — the loop came back
+ * on the DESKTOP, with v8 installed, so the v8 handler was innocent):
+ * Cloudflare moved the Access login flow out from under the baked URL. The
+ * kid-only TEAM-domain form — stable since v3, verified to render the login
+ * page — now answers `302 → https://tada.ngjunsiang.me/` (curl-verified),
+ * so the dead-session synthetic redirect looped / → login → / → … until
+ * Chrome gave up; the loop lives entirely inside the baked redirect target,
+ * which the /cdn-cgi/* pass-through cannot see. The meta JWT that still
+ * renders the team form is a 5-minute token — unbakeable. The login UI now
+ * serves from the APP domain: /cdn-cgi/access/login/<host> renders 200
+ * credentialless (the edge fills meta itself there), same-origin, inside
+ * the pass-through — the synthetic redirect lands on a real page and the
+ * round-trip completes natively. (The completion hop also moved:
+ * /cdn-cgi/access/set_authorized now 404s, /cdn-cgi/access/authorized
+ * exists — the prefix pass-through covers either.) VERSION bump so
+ * installed profiles drop the looping URL. */
+const VERSION = 'v9'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -82,11 +99,15 @@ const SHELL = [
 ]
 const PASS_THROUGH = new Set(['/cmd', '/health', '/reload'])
 
-/** Cloudflare Access login for this deployment (§10.36). The kid-only form is
- *  verified to render the login page (Access fills in the short-lived meta
- *  JWT itself). Keep in sync with session.ts ACCESS_LOGIN_URL. */
+/** Cloudflare Access login for this deployment (§10.36; §10.52 re-bake).
+ *  APP-domain form: /cdn-cgi/access/login/<host> renders the login page
+ *  credentialless — the edge fills in the short-lived meta JWT itself
+ *  there. (The team-domain kid-only form this replaces began 302-ing
+ *  straight back to the app root on 2026-11-03 — the loop.) Same-origin,
+ *  so it also rides the /cdn-cgi/* pass-through. Keep in sync with
+ *  session.ts ACCESS_LOGIN_URL. */
 const ACCESS_LOGIN =
-  'https://super-mud-1079.cloudflareaccess.com/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
+  'https://tada.ngjunsiang.me/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
