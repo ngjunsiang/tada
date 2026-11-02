@@ -317,6 +317,23 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
   is now unconditional and carries a diag (registration seen, enumeration
   size, enumeration error) into the same journal line, so the client lane's
   next silent failure names itself.
+- **The baked Access login follows Cloudflare's moved login flow** (2026-11-03,
+  §10.52): Cloudflare changed the Access login architecture out from under
+  sw v3–v8's baked URL. The kid-only team-domain login — verified to render
+  since v3 — began answering `302 → https://tada.ngjunsiang.me/`, so the
+  dead-session synthetic redirect looped / → login → / → … until Chrome
+  gave up (`ERR_TOO_MANY_REDIRECTS`, found live on the desktop, **with v8
+  installed** — the v8 pass-through was powerless because the loop lives
+  entirely inside the baked redirect target, never in a hop the SW
+  intercepts). The meta JWT that still renders the team form is a 5-minute
+  token, unbakeable; the completion hop moved with the flow (set_authorized
+  now 404s, /cdn-cgi/access/authorized exists — the prefix pass-through
+  covers either). The login UI now serves from the APP domain:
+  `/cdn-cgi/access/login/<host>` renders 200 credentialless (the edge fills
+  meta itself there), so v9 re-bakes ACCESS_LOGIN/ACCESS_LOGIN_URL to that
+  same-origin form — it lands as a real page, rides the /cdn-cgi/*
+  pass-through, and the round-trip completes natively. The session.test
+  regex pins the app-domain shape.
 - Server device state (`vapid.json`, `subscriptions.json`, `state.json` under
   `<root>/notify/`) is deliberately **not** item data: it never enters the
   dispatcher or snapshots, and dead subscriptions (404/410) are auto-dropped.
