@@ -22,7 +22,7 @@ export type Command =
   | { op: 'review'; args: { date?: string } }
   | { op: 'search'; args: { query: string } }
   | { op: 'chains'; args: Record<string, never> }
-  | { op: 'followon'; args: { ref: string; after?: string; detach?: boolean } }
+  | { op: 'followon'; args: { ref: string; after?: string; detach?: boolean; insert?: string; tags?: string[] } }
   | { op: 'tags'; args: Record<string, never> }
 
 export type CommandResult =

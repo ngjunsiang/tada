@@ -102,6 +102,18 @@ test('POST /cmd add → list → done round-trips through the dispatcher', async
   assert.equal(detachBody.result.item.followedFrom, undefined)
   const reattach = await post('followon', { ref: folBody.result.item.uid, after: uid })
   assert.equal(reattach.status, 200)
+
+  // insert-between (§10.53): a new floating item takes over the link, the
+  // successor re-points at it
+  const inserted = await post('followon', { ref: folBody.result.item.uid, insert: 'serve inserted', tags: ['errand'] })
+  assert.equal(inserted.status, 200)
+  const insBody = (await inserted.json()) as { result: { item: { uid: string; followedFrom: string; start?: string } } }
+  assert.equal(insBody.result.item.followedFrom, uid)
+  assert.equal(insBody.result.item.start, undefined) // born afloat
+  const reShown = await post('show', { ref: folBody.result.item.uid })
+  const reBody = (await reShown.json()) as { result: { predecessor?: { uid: string } | null } }
+  assert.equal(reBody.result.predecessor?.uid, insBody.result.item.uid)
+
   const cycle = await post('followon', { ref: uid, after: folBody.result.item.uid })
   assert.equal(cycle.status, 409)
   assert.equal(((await cycle.json()) as { code: string }).code, 'conflict')

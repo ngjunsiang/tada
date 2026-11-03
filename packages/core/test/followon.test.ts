@@ -181,12 +181,81 @@ test('followon detach removes the link, idempotent, works on dangling links', as
   assert.equal(dangling.item.followedFrom, undefined)
 })
 
-test('followon arg validation: neither or both of after/detach is rejected', async () => {
+test('followon arg validation: exactly one of after/detach/insert is required', async () => {
   const store = new InMemoryStore()
   const a = await addItem(store, 'A')
   await expectThrows(() => run(store, { op: 'followon', args: { ref: a.uid } }), 'nothing to do')
   await expectThrows(
     () => run(store, { op: 'followon', args: { ref: a.uid, after: a.uid, detach: true } }),
-    'not both',
+    'exactly one',
+  )
+  await expectThrows(
+    () => run(store, { op: 'followon', args: { ref: a.uid, insert: 'N', detach: true } }),
+    'exactly one',
+  )
+  await expectThrows(
+    () => run(store, { op: 'followon', args: { ref: a.uid, insert: 'N', after: a.uid } }),
+    'exactly one',
+  )
+})
+
+test('followon insert splices a floating item between predecessor and successor (§10.53)', async () => {
+  const store = new InMemoryStore()
+  const p = await addItem(store, 'P', { tags: ['admin'] })
+  const c = await run(store, { op: 'add', args: { title: 'C', followsFrom: p.uid } })
+  if (c.type !== 'item') throw new Error('bad type')
+
+  const r = await run(store, { op: 'followon', args: { ref: c.item.uid, insert: 'N', tags: ['errand'] } })
+  if (r.type !== 'item') throw new Error('bad type')
+  // the created item is a floating task following P — typed tags merge with
+  // the inherited ones, deduped
+  assert.equal(r.item.followedFrom, p.uid)
+  assert.equal(r.item.start, undefined)
+  assert.deepEqual([...r.item.tags].sort(), ['admin', 'errand'])
+
+  // the successor re-points at the new item; P's only follow-on is now N
+  const shown = await run(store, { op: 'show', args: { ref: c.item.uid } })
+  if (shown.type !== 'item') throw new Error('bad type')
+  assert.equal(shown.predecessor?.uid, r.item.uid)
+  const shownP = await run(store, { op: 'show', args: { ref: p.uid } })
+  if (shownP.type !== 'item') throw new Error('bad type')
+  assert.deepEqual(shownP.followons?.map((f) => f.uid), [r.item.uid])
+
+  // P itself is untouched (the link lives on the successor only)
+  assert.equal(shownP.item.followedFrom, undefined)
+})
+
+test('followon insert: successors of any status insertable, templates rejected', async () => {
+  const store = new InMemoryStore()
+  const p = await addItem(store, 'P')
+  const doneItem = await addItem(store, 'Done one', { followsFrom: p.uid })
+  await run(store, { op: 'done', args: { ref: doneItem.uid } })
+  const r = await run(store, { op: 'followon', args: { ref: doneItem.uid, insert: 'N' } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.followedFrom, p.uid)
+  const shown = await run(store, { op: 'show', args: { ref: doneItem.uid } })
+  if (shown.type !== 'item') throw new Error('bad type')
+  assert.equal(shown.predecessor?.uid, r.item.uid) // the done successor re-points too
+
+  await run(store, { op: 'add', args: { title: 'S', rrule: 'FREQ=DAILY', start: '2026-10-12T09:00' } })
+  const [tpl] = await store.listTemplates()
+  await expectThrows(() => run(store, { op: 'followon', args: { ref: tpl.uid, insert: 'N' } }), 'series template')
+})
+
+test('followon insert: no predecessor or a dangling one conflicts', async () => {
+  const store = new InMemoryStore()
+  const lone = await addItem(store, 'Lone')
+  await expectThrows(
+    () => run(store, { op: 'followon', args: { ref: lone.uid, insert: 'N' } }),
+    'has no predecessor',
+  )
+
+  const p = await addItem(store, 'P')
+  const c = await run(store, { op: 'add', args: { title: 'C', followsFrom: p.uid } })
+  if (c.type !== 'item') throw new Error('bad type')
+  store.items.delete(p.uid) // what the sync removal pass does to real files
+  await expectThrows(
+    () => run(store, { op: 'followon', args: { ref: c.item.uid, insert: 'N' } }),
+    'missing item',
   )
 })
