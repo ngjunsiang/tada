@@ -352,6 +352,74 @@ describe('follow-on items (§10.32)', () => {
   })
 })
 
+describe('insert between follows and the current item (§10.53)', () => {
+  function withPred(over: Partial<Item> = {}) {
+    const pred = makeItem({ uid: 'pred-uid-4242', title: 'Move in' })
+    apiMock.show.mockResolvedValue({
+      type: 'item',
+      item: makeItem({ followedFrom: pred.uid, ...over }),
+      isTemplate: false,
+      followons: [],
+      predecessor: pred,
+    })
+    return pred
+  }
+
+  it('linked follows row: "insert between…" opens the inline form', async () => {
+    withPred()
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    expect(screen.queryByLabelText('new between-item title')).toBeNull()
+    fireEvent.click(screen.getByLabelText('insert an item between this one and what it follows'))
+    expect(screen.getByLabelText('new between-item title')).toBeDefined()
+  })
+
+  it('submit sends followon insert with the parsed title+#tags', async () => {
+    withPred()
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    fireEvent.click(screen.getByLabelText('insert an item between this one and what it follows'))
+    fireEvent.change(screen.getByLabelText('new between-item title'), { target: { value: 'Mid step #admin' } })
+    fireEvent.submit(screen.getByLabelText('new between-item title').closest('form')!)
+    await waitFor(() =>
+      expect(apiMock.followon).toHaveBeenCalledWith({
+        ref: 'abcd1234-test-item-uid',
+        insert: 'Mid step',
+        tags: ['admin'],
+      }),
+    )
+  })
+
+  it('the created item card opens on top of the stack — same confirmation as add follow-on', async () => {
+    withPred()
+    apiMock.followon.mockResolvedValue({ type: 'item', item: makeItem({ uid: 'eeee2222-inserted-uid', title: 'Mid step' }), followons: [] })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    fireEvent.click(screen.getByLabelText('insert an item between this one and what it follows'))
+    fireEvent.change(screen.getByLabelText('new between-item title'), { target: { value: 'Mid step' } })
+    fireEvent.submit(screen.getByLabelText('new between-item title').closest('form')!)
+    await waitFor(() => expect(openDetailMock).toHaveBeenCalledWith('eeee2222-inserted-uid'))
+  })
+
+  it('no insert affordance when no predecessor is set', async () => {
+    await renderDetail(makeItem())
+    expect(screen.queryByLabelText('insert an item between this one and what it follows')).toBeNull()
+  })
+
+  it('no insert affordance on a dangling link', async () => {
+    apiMock.show.mockResolvedValue({
+      type: 'item',
+      item: makeItem({ followedFrom: 'gone-0000-0000' }),
+      isTemplate: false,
+      followons: [],
+      predecessor: null,
+    })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    expect(screen.queryByLabelText('insert an item between this one and what it follows')).toBeNull()
+  })
+})
+
 describe('copy item link (§10.41)', () => {
   function stubClipboard(value: unknown) {
     Object.defineProperty(window.navigator, 'clipboard', { value, configurable: true })

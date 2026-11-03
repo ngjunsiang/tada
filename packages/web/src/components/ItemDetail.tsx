@@ -99,6 +99,21 @@ export function ItemDetail({
       setNewFollowon('')
     }
   }, [addFollowon.isSuccess, addFollowon.data])
+  // insert-between (§10.53): a new floating item takes over the follows link,
+  // so this card slides one step down its own chain — same confirmation shape
+  // as add follow-on (created card opens on top, no toast)
+  const [insertingBetween, setInsertingBetween] = useState(false)
+  const [newBetween, setNewBetween] = useState('')
+  const insertBetween = useTadaMutation((input: { ref: string; title: string; tags: string[] }) =>
+    api.followon({ ref: input.ref, insert: input.title, tags: input.tags }),
+  )
+  useEffect(() => {
+    if (insertBetween.isSuccess && insertBetween.data) {
+      openDetail(insertBetween.data.item.uid)
+      setInsertingBetween(false)
+      setNewBetween('')
+    }
+  }, [insertBetween.isSuccess, insertBetween.data])
   // detach is one reversible click (the × on the follows row) — re-attach
   // needs only the pick flow, so no confirm step
   const followonDetach = useTadaMutation((ref: string) => api.followon({ ref, detach: true }), 'link removed')
@@ -314,23 +329,60 @@ export function ItemDetail({
             {q.data?.predecessor !== undefined ? (
               <Meta label="follows">
                 {q.data.predecessor ? (
-                  <>
-                    <button
-                      className="meta-link"
-                      title="open the item this followed on from"
-                      onClick={() => openDetail(q.data!.predecessor!.uid)}
+                  insertingBetween && canFollowon ? (
+                    <form
+                      className="detail-followadd"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        const { title, tags } = parseTagTokens(newBetween)
+                        if (!title) return
+                        insertBetween.mutate({ ref: item.uid, title, tags })
+                      }}
                     >
-                      {q.data.predecessor.title}
-                    </button>
-                    <button
-                      className="follows-x"
-                      aria-label="detach follow-on link"
-                      title="detach — the item keeps its history, only the link goes"
-                      onClick={() => followonDetach.mutate(item.uid)}
-                    >
-                      ×
-                    </button>
-                  </>
+                      <Input
+                        size="sm"
+                        placeholder="insert between…"
+                        aria-label="new between-item title"
+                        value={newBetween}
+                        onChange={(e) => setNewBetween(e.target.value)}
+                        autoFocus
+                      />
+                      <Button variant="primary" size="sm" type="submit" disabled={!parseTagTokens(newBetween).title.trim()}>
+                        add
+                      </Button>
+                      <Button size="sm" type="button" onClick={() => { setInsertingBetween(false); setNewBetween('') }}>
+                        cancel
+                      </Button>
+                    </form>
+                  ) : (
+                    <>
+                      <button
+                        className="meta-link"
+                        title="open the item this followed on from"
+                        onClick={() => openDetail(q.data!.predecessor!.uid)}
+                      >
+                        {q.data.predecessor.title}
+                      </button>
+                      {canFollowon && (
+                        <button
+                          className="follows-insert"
+                          aria-label="insert an item between this one and what it follows"
+                          title="create a floating item here in the chain — it takes over the link, and this one follows it instead"
+                          onClick={() => setInsertingBetween(true)}
+                        >
+                          insert between…
+                        </button>
+                      )}
+                      <button
+                        className="follows-x"
+                        aria-label="detach follow-on link"
+                        title="detach — the item keeps its history, only the link goes"
+                        onClick={() => followonDetach.mutate(item.uid)}
+                      >
+                        ×
+                      </button>
+                    </>
+                  )
                 ) : (
                   <>
                     <span className="chain-missing">(missing item)</span>

@@ -33,6 +33,10 @@ body {
 /* follow-on link editing (§10.35) */
 .follows-x { margin-left: var(--sp-4); background: none; border: none; padding: 0 var(--sp-2); color: var(--muted); font-size: var(--fs-md); line-height: 1; cursor: pointer; border-radius: var(--r-sm); }
 .follows-x:hover { color: var(--bad); }
+/* insert between (§10.53): same row-quiet styling as the detach ×, but the
+   accent hover marks it as a creating action (the × removes) */
+.follows-insert { margin-left: var(--sp-4); background: none; border: none; padding: 0 var(--sp-2); color: var(--muted); font-size: var(--fs-md); line-height: 1.4; cursor: pointer; border-radius: var(--r-sm); text-decoration: underline dashed; text-underline-offset: 3px; }
+.follows-insert:hover { color: var(--accent); }
 .chain-linknone { text-decoration-style: dashed; }
 .detail-followbtns { display: inline-flex; gap: var(--sp-4); flex-wrap: wrap; }
 /* pick mode: a loud, persistent mode banner pinned below the topbar — the
@@ -179,6 +183,9 @@ h4 {
 .chain-missing { color: var(--muted); font-style: italic; }
 .detail-followadd { display: flex; gap: var(--sp-4); margin-top: var(--sp-3); align-items: center; }
 .detail-followadd .ui-field { flex: 1; min-width: 0; }
+/* the insert-between form rides inside the follows meta row (§10.53) */
+.meta-value .detail-followadd { margin-top: 0; }
+.meta-value .detail-followadd .ui-field { flex: 1 1 12rem; }
 .detail-section { margin-top: var(--sp-5); }
 .detail-section h4 { margin: 0 0 var(--sp-2); padding: 0; }
 .notes {

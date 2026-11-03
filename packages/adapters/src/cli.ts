@@ -209,18 +209,20 @@ export async function runCli(argv: string[]): Promise<void> {
 
   program
     .command('followon')
-    .description('attach or detach a follow-on link (chain of events, §10.32/§10.35)')
+    .description('attach, detach, or insert into a follow-on link (chain of events, §10.32/§10.35/§10.53)')
     .argument('<ref>', 'uid of the follow-on (successor) item')
     .option('--after <ref>', 'attach: the predecessor item this is a result of')
     .option('--detach', 'detach: remove the follow-on link')
-    .action(async (ref: string, opts: { after?: string; detach?: boolean }) => {
-      if (opts.after && opts.detach) {
-        throw new CommanderError(2, 'commander.invalidFollowon', 'pass --after or --detach, not both')
+    .option('--insert <title>', 'insert: create a floating item between this one and what it follows')
+    .option('--tag <tag...>', 'insert: tags for the created item (repeatable)')
+    .action(async (ref: string, opts: { after?: string; detach?: boolean; insert?: string; tag?: string[] }) => {
+      if ([opts.after, opts.detach ? true : undefined, opts.insert].filter((v) => v !== undefined).length !== 1) {
+        throw new CommanderError(2, 'commander.invalidFollowon', 'pass exactly one of --after <ref>, --detach, or --insert <title>')
       }
-      if (!opts.after && !opts.detach) {
-        throw new CommanderError(2, 'commander.invalidFollowon', 'pass --after <ref> or --detach')
-      }
-      await run({ op: 'followon', args: { ref, after: opts.after, detach: opts.detach || undefined } })
+      await run({
+        op: 'followon',
+        args: { ref, after: opts.after, detach: opts.detach || undefined, insert: opts.insert, tags: opts.tag },
+      })
     })
 
   program.command('review').description('reconciliation report for a day (default: today)').argument('[date]', 'YYYY-MM-DD').action(async (date?: string) => {

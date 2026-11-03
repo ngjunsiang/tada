@@ -250,17 +250,24 @@ export async function handleLink(store: Store, cmd: Command & { op: 'link' }, ct
   return updated
 }
 
-/** Attach/detach a follow-on link after creation (PRD §10.35). The link lives
- *  on the successor only, so the predecessor — of any status/provenance — is
- *  never written; `followedFrom` is tada-native metadata (TickTick has no such
- *  field), which is why this op is deliberately looser than resolveEditable:
- *  done/cancelled/imported successors are linkable, templates are not.
- *  Creation cannot make a cycle, attach can — walk the predecessor chain from
- *  the candidate and conflict if it reaches the successor. */
+/** Attach/detach a follow-on link after creation, or insert a new item into an
+ *  existing link (PRD §10.35/§10.53). The link lives on the successor only, so
+ *  the predecessor — of any status/provenance — is never written;
+ *  `followedFrom` is tada-native metadata (TickTick has no such field), which
+ *  is why this op is deliberately looser than resolveEditable: done/cancelled/
+ *  imported successors are linkable, templates are not. Attach can make a
+ *  cycle — walk the predecessor chain from the candidate and conflict if it
+ *  reaches the successor. Insert cannot: a brand-new node between the
+ *  successor and its predecessor closes a loop only if one already existed. */
 export async function handleFollowon(store: Store, cmd: Command & { op: 'followon' }, ctx: Ctx): Promise<Item> {
-  const { after, detach } = cmd.args
-  if (after !== undefined && detach) throw new CommandError('pass --after or --detach, not both')
-  if (after === undefined && !detach) throw new CommandError('nothing to do — pass --after <predecessor> or --detach')
+  const { after, detach, insert, tags } = cmd.args
+  const modes = (after !== undefined ? 1 : 0) + (detach ? 1 : 0) + (insert !== undefined ? 1 : 0)
+  if (modes === 0) {
+    throw new CommandError('nothing to do — pass exactly one of --after <predecessor>, --detach, or --insert <title>')
+  }
+  if (modes > 1) {
+    throw new CommandError('pass exactly one of --after <predecessor>, --detach, or --insert <title>')
+  }
 
   const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
   if (isTemplate) {
@@ -273,6 +280,22 @@ export async function handleFollowon(store: Store, cmd: Command & { op: 'followo
     delete removed.followedFrom
     await store.putItem(removed)
     return removed
+  }
+
+  if (insert !== undefined) {
+    if (item.followedFrom === undefined) {
+      throw conflict(`${item.uid} has no predecessor — nothing to insert between (add a follow-on instead)`)
+    }
+    const pred = await store.getItem(item.followedFrom)
+    if (!pred) {
+      throw conflict(`${item.uid} follows a missing item — detach first, then link anew`)
+    }
+    // creation via the add op: floating task, inherits the predecessor's
+    // tags, typed #tags merge in (same rules as any follow-on)
+    const created = await handleAdd(store, { op: 'add', args: { title: insert, tags, followsFrom: pred.uid } }, ctx)
+    const updated: Item = { ...item, followedFrom: created.uid, updatedAt: ctx.now }
+    await store.putItem(updated)
+    return created
   }
 
   const { item: pred, isTemplate: predTemplate } = await resolveAny(store, after!)
