@@ -9,6 +9,8 @@ import type { PickRequest } from '../lib/pick.js'
 import { reportInfo } from '../lib/toast.js'
 import { addDays, diffDays, hhmm, todayLocal } from '../lib/time.js'
 import { parseTagTokens } from '../lib/tags.js'
+import { ruleFromPicked, weekdayCode } from '../lib/series.js'
+import { SeriesRulePicker } from './SeriesRulePicker.js'
 
 /** Prototype caps — the timeline window won't extend past ±this many days. */
 export const PAST_MAX = 35
@@ -247,13 +249,25 @@ function ScheduledCard({
   )
 }
 
-function OccurrenceCard({ occ }: { occ: Occurrence }) {
+function OccurrenceCard({ occ, pick }: { occ: Occurrence; pick?: PickRequest | null }) {
+  // checking an occurrence materializes it server-side (PRD §5.2) — the
+  // invalidate-all refetch then renders it as a done item, not a virtual row
+  const complete = useTadaMutation((ref: string) => api.done(ref), 'done — the series keeps its future dates')
   return (
     <Card kind="occ" className="tl-card">
-      {occ.kind === 'event' ? <span className="ui-dot" aria-label="event" /> : <span className="rr">↻</span>}
+      {occ.kind !== 'event' && (
+        <Check aria-label="mark occurrence done" disabled={Boolean(pick)} onClick={() => complete.mutate(`${occ.templateUid}@${occ.start}`)} />
+      )}
       <span className="ui-card-title clickable" title="click for detail" onClick={() => openDetail(occ.templateUid)}>
         {occ.title}
       </span>
+      {occ.kind === 'event' ? (
+        <span className="ui-dot" aria-label="event" />
+      ) : (
+        <span className="rr" title="series occurrence" aria-label="series occurrence">
+          ↻
+        </span>
+      )}
     </Card>
   )
 }
@@ -408,19 +422,31 @@ function DayGroup({
   const [adding, setAdding] = useState(false)
   const [addTitle, setAddTitle] = useState('')
   const [addTime, setAddTime] = useState('09:00')
+  const [repeats, setRepeats] = useState(false)
+  const [rule, setRule] = useState(() => ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(date)] }))
   const drop = useDroppable(variant === 'future' ? { id: `day-${date}`, data: { date } } : { id: `past-${date}` })
   const add = useTadaMutation(
     (input: { title: string; tags: string[]; start: string }) =>
       api.add({ title: input.title, tags: input.tags, start: input.start }),
     `added to ${dayLabel(date)}`,
   )
+  const addSeries = useTadaMutation(
+    (input: { title: string; tags: string[]; start: string; rrule: string }) =>
+      api.add({ title: input.title, tags: input.tags, start: input.start, rrule: input.rrule }),
+    'series created — ↻ on the timeline',
+  )
 
   const submitAdd = () => {
     const { title, tags } = parseTagTokens(addTitle)
     if (!title) return
-    add.mutate({ title, tags, start: `${date}T${addTime || '09:00'}` })
+    if (repeats) {
+      addSeries.mutate({ title, tags, start: `${date}T${addTime || '09:00'}`, rrule: rule })
+    } else {
+      add.mutate({ title, tags, start: `${date}T${addTime || '09:00'}` })
+    }
     setAddTitle('')
     setAdding(false)
+    setRepeats(false)
   }
 
   const data = day.data?.day
@@ -443,7 +469,7 @@ function DayGroup({
         rows.push({
           key: `o-${occ.templateUid}-${occ.start}`,
           time: hhmm(occ.start),
-          node: <OccurrenceCard occ={occ} />,
+          node: <OccurrenceCard occ={occ} pick={pick} />,
         })
       }
       // Deferred items surface on their date (PRD §10.33) as distinct undated
@@ -480,7 +506,7 @@ function DayGroup({
         {variant === 'future' && !day.isLoading &&
           (adding ? (
             <form
-              className="tl-addform"
+              className={`tl-addform${repeats ? ' is-series' : ''}`}
               onSubmit={(e) => {
                 e.preventDefault()
                 submitAdd()
@@ -503,6 +529,22 @@ function DayGroup({
                 }}
                 aria-label="item title"
               />
+              <Button
+                size="sm"
+                square
+                variant="ghost"
+                className="tl-addseries"
+                active={repeats}
+                aria-label="repeats"
+                aria-pressed={repeats}
+                title="make it a repeating series (§10.54)"
+                onClick={() => {
+                  if (!repeats) setRule(ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(date)] }))
+                  setRepeats((r) => !r)
+                }}
+              >
+                ↻
+              </Button>
               <Button variant="primary" size="sm" type="submit" disabled={!parseTagTokens(addTitle).title.trim()}>
                 add
               </Button>
@@ -523,6 +565,13 @@ function DayGroup({
             </Button>
           ))}
       </div>
+      {/* the series picker opens as its own row under the sticky header —
+          the header stays one control tall (§10.54) */}
+      {adding && repeats && (
+        <div className="tl-seriesrow">
+          <SeriesRulePicker rule={rule} onChange={setRule} anchorDay={date} />
+        </div>
+      )}
       {open && (
         <div className="tl-items">
           {day.isLoading && (

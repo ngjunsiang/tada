@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Item } from '@tada/core'
 import { Button, Check, Chip, Input } from './ui/index.js'
+import { SeriesRulePicker } from './SeriesRulePicker.js'
 import { useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
@@ -61,6 +62,12 @@ export function ItemDetail({
   const [editing, setEditing] = useState(false)
   const [editTitle, setEditTitle] = useState('')
   const [editNotes, setEditNotes] = useState('')
+  // series-template edit fields (§10.54) — seeded only when the card is a template
+  const [editRule, setEditRule] = useState('FREQ=WEEKLY;INTERVAL=1')
+  const [editStart, setEditStart] = useState(todayLocal())
+  const [editTime, setEditTime] = useState('09:00')
+  const [editDur, setEditDur] = useState('1h')
+  const [editNotify, setEditNotify] = useState(false)
   const [newTag, setNewTag] = useState('')
   const [addingTag, setAddingTag] = useState(false)
   const [hiTag, setHiTag] = useState(0)
@@ -73,13 +80,17 @@ export function ItemDetail({
   const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
 
   const cancel = useTadaMutation((ref: string) => api.cancel(ref), 'removed from frame — kept in history as cancelled')
+  // ending a series (§10.54) hits the same op, but the story it tells differs
+  const endSeries = useTadaMutation((ref: string) => api.cancel(ref), 'series ended — future occurrences stop, history stays')
   const schedule = useTadaMutation((input: { ref: string; when: string; duration?: string }) => api.schedule(input.ref, input.when, input.duration))
   const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
   const defer = useTadaMutation((input: { ref: string; date: string }) => api.defer(input.ref, input.date))
   const notify = useTadaMutation((input: { ref: string; on?: boolean }) => api.notify(input.ref, input.on))
   const edit = useTadaMutation(
-    (input: { ref: string; title?: string; notes?: string }) =>
-      api.edit(input.ref, { title: input.title, notes: input.notes }),
+    (input: { ref: string; title?: string; notes?: string; recurrenceRule?: string; start?: string; duration?: string; notify?: boolean }) => {
+      const { ref, ...fields } = input
+      return api.edit(ref, fields)
+    },
     'saved',
   )
   // chips update in place via the refetch wave, so no toast here
@@ -130,11 +141,11 @@ export function ItemDetail({
     }
   }
 
-  // a cancelled item keeps only its history row — nothing left to do in the
-  // card, so close it (the toast confirms what happened)
+  // a cancelled item or an ended series leaves only its history — nothing
+  // left to do in the card, so close it (the toast confirms what happened)
   useEffect(() => {
-    if (cancel.isSuccess) onClose()
-  }, [cancel.isSuccess, onClose])
+    if (cancel.isSuccess || endSeries.isSuccess) onClose()
+  }, [cancel.isSuccess, endSeries.isSuccess, onClose])
 
   // leave the edit form only once the save actually landed
   useEffect(() => {
@@ -163,10 +174,10 @@ export function ItemDetail({
   const isTemplate = q.data?.isTemplate
   // the unified action hub: editable, non-series tasks only (events reconcile in review)
   const canSchedule = Boolean(item && !isTemplate && item.kind === 'task' && !item.completedAt && item.status !== 'cancelled')
-  // tada-created open items are editable; TickTick-imported ones are frozen —
-  // their content is master-owned in TickTick and the sync mirror would
-  // overwrite any tada-side change
-  const canEdit = Boolean(item && !isTemplate && !item.completedAt && item.status !== 'cancelled' && item.source !== 'ticktick')
+  // tada-created open items and series templates (§10.54) are editable;
+  // TickTick-imported ones are frozen — their content is master-owned in
+  // TickTick and the sync mirror would overwrite any tada-side change
+  const canEdit = Boolean(item && !item.completedAt && item.status !== 'cancelled' && item.source !== 'ticktick')
   const hasStart = Boolean(item?.start)
   // follow-ons attach to items of any status — series templates are excluded
   // (they never "happen"; the chain is between concrete events)
@@ -206,10 +217,17 @@ export function ItemDetail({
               {canEdit && (
                 <Button
                   size="sm"
-                  aria-label="edit title and notes"
+                  aria-label={isTemplate ? 'edit series' : 'edit title and notes'}
                   onClick={() => {
                     setEditTitle(item.title)
                     setEditNotes(item.notes ?? '')
+                    if (isTemplate) {
+                      setEditRule(item.recurrenceRule ?? 'FREQ=WEEKLY;INTERVAL=1')
+                      setEditStart(item.start?.slice(0, 10) ?? todayLocal())
+                      setEditTime(item.start?.slice(11, 16) ?? '09:00')
+                      setEditDur(item.duration ? durShort(item.duration) : '1h')
+                      setEditNotify(Boolean(item.notify))
+                    }
                     setEditing(true)
                   }}
                 >
@@ -320,6 +338,12 @@ export function ItemDetail({
                 <span className="detail-tags-note">tags sync from ticktick</span>
               )}
             </div>
+          )}
+
+          {/* the series twin of the items freeze note: a TickTick-derived
+              template's content is master-owned there (§10.26) */}
+          {isTemplate && item.source === 'ticktick' && (
+            <p className="detail-tags-note">series owned by ticktick — edit it there and sync</p>
           )}
 
           <div className="detail-meta">
@@ -502,29 +526,61 @@ export function ItemDetail({
           )}
 
           {editing ? (
-            <div className="detail-section">
-              <h4>notes</h4>
-              <textarea
-                className="ui-field detail-notes-edit"
-                aria-label="edit notes"
-                rows={5}
-                value={editNotes}
-                onChange={(e) => setEditNotes(e.target.value)}
-                placeholder="notes"
-              />
-              <div className="act-line">
-                <Button size="sm" onClick={() => setEditing(false)}>
-                  cancel
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => edit.mutate({ ref: item.uid, title: editTitle, notes: editNotes })}
-                >
-                  save
-                </Button>
+            <>
+              {isTemplate && (
+                <div className="detail-section">
+                  <h4>series</h4>
+                  <div className="act-line">
+                    <div className="day-col">
+                      <Input type="date" value={editStart} onChange={(e) => e.target.value && setEditStart(e.target.value)} aria-label="series start day" />
+                      <span className="day-hint">{relDay(editStart)}</span>
+                    </div>
+                    <Input type="time" value={editTime} onChange={(e) => setEditTime(e.target.value)} aria-label="series start time" />
+                    <Input type="text" className="dur" value={editDur} onChange={(e) => setEditDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="series duration" />
+                  </div>
+                  <SeriesRulePicker rule={editRule} onChange={setEditRule} anchorDay={editStart} />
+                  <div className="act-line">
+                    <Check on={editNotify} aria-label="notify at each occurrence" onClick={() => setEditNotify((n) => !n)} />
+                    <span className="act-label">notify at each occurrence</span>
+                  </div>
+                </div>
+              )}
+              <div className="detail-section">
+                <h4>notes</h4>
+                <textarea
+                  className="ui-field detail-notes-edit"
+                  aria-label="edit notes"
+                  rows={5}
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="notes"
+                />
+                <div className="act-line">
+                  <Button size="sm" onClick={() => setEditing(false)}>
+                    cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() =>
+                      isTemplate
+                        ? edit.mutate({
+                            ref: item.uid,
+                            title: editTitle,
+                            notes: editNotes,
+                            recurrenceRule: editRule,
+                            start: `${editStart}T${editTime || '09:00'}`,
+                            duration: editDur.trim() || undefined,
+                            notify: editNotify,
+                          })
+                        : edit.mutate({ ref: item.uid, title: editTitle, notes: editNotes })
+                    }
+                  >
+                    save
+                  </Button>
+                </div>
               </div>
-            </div>
+            </>
           ) : item.notes ? (
             <div className="detail-section">
               <h4>notes</h4>
@@ -573,8 +629,10 @@ export function ItemDetail({
             </div>
           )}
 
-          {/* scheduled items of any kind can opt into start-time notifications */}
-          {item && !isTemplate && !item.completedAt && item.status !== 'cancelled' && item.start && (
+          {/* scheduled items and series templates (§10.54) can opt into
+              start-time notifications — a template's flag drives its virtual
+              occurrence fires and is inherited by materializations */}
+          {item && !item.completedAt && item.status !== 'cancelled' && item.start && (
             <div className="detail-section">
               <div className="act-line">
                 <Check
@@ -592,21 +650,22 @@ export function ItemDetail({
             <Button size="sm" aria-label="copy link to this item" title="copy the /i/ link to this item" onClick={() => void copyLink(item.uid)}>
               copy link
             </Button>
-            {!isTemplate && !item.completedAt && item.status !== 'cancelled' && (
+            {!item.completedAt && item.status !== 'cancelled' && (!isTemplate || item.source !== 'ticktick') && (
               <span className="detail-actions">
                 {confirmRemove ? (
                   <Button
                     size="sm"
                     onClick={() => {
-                      cancel.mutate(item.uid)
+                      if (isTemplate) endSeries.mutate(item.uid)
+                      else cancel.mutate(item.uid)
                       setConfirmRemove(false)
                     }}
                   >
-                    really remove
+                    {isTemplate ? 'really end series' : 'really remove'}
                   </Button>
                 ) : (
                   <Button size="sm" onClick={() => setConfirmRemove(true)}>
-                    remove from frame
+                    {isTemplate ? 'end series' : 'remove from frame'}
                   </Button>
                 )}
               </span>

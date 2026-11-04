@@ -59,14 +59,15 @@ export interface SyncTickTickResult {
 
 /** Typed thin client over the §9.3 command bridge. */
 export const api = {
-  add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; notes?: string; followsFrom?: string }) =>
+  add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; followsFrom?: string }) =>
     post('add', args) as Promise<ItemResult>,
   show: (ref: string) => post('show', { ref }) as Promise<ItemResult>,
   listFloating: () => post('list', { floating: true }) as Promise<FloatingResult>,
   listDay: (day: string) => post('list', { day }) as Promise<DayResult>,
   done: (ref: string) => post('done', { ref }) as Promise<DoneResult>,
   cancel: (ref: string) => post('cancel', { ref }) as Promise<ItemResult>,
-  edit: (ref: string, input: { title?: string; notes?: string }) => post('edit', { ref, ...input }) as Promise<ItemResult>,
+  edit: (ref: string, input: { title?: string; notes?: string; recurrenceRule?: string; start?: string; duration?: string; notify?: boolean }) =>
+    post('edit', { ref, ...input }) as Promise<ItemResult>,
   tag: (ref: string, action: 'add' | 'remove', tag: string) => post('tag', { ref, action, tag }) as Promise<ItemResult>,
   schedule: (ref: string, when: string, duration?: string) => post('schedule', duration ? { ref, when, duration } : { ref, when }) as Promise<ItemResult>,
   unschedule: (ref: string) => post('unschedule', { ref }) as Promise<ItemResult>,
