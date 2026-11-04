@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { InMemoryStore } from '../src/testing.js'
+import { occurrencesOnDay } from '../src/recurrence.js'
+import { addItem, expectThrows, makeCtx, run } from './util.js'
+
+async function daily(store: Parameters<typeof addItem>[0]) {
+  return addItem(store, 'Water plants', {
+    rrule: 'FREQ=DAILY;INTERVAL=2',
+    start: '2026-10-01T09:00',
+    notes: 'front porch',
+  })
+}
+
+test('edit on a tada-created template changes content and re-expands', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+
+  const r = await run(store, {
+    op: 'edit',
+    args: { ref: series.uid, title: 'Water the ferns', recurrenceRule: 'FREQ=WEEKLY;BYDAY=FR', start: '2026-10-02T18:30', notes: '' },
+  })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.title, 'Water the ferns')
+  assert.equal(r.item.recurrenceRule, 'FREQ=WEEKLY;BYDAY=FR')
+  assert.equal(r.item.start, '2026-10-02T18:30')
+  assert.equal(r.item.notes, undefined)
+  assert.equal(r.item.updatedAt, makeCtx().now)
+
+  const occs = await occurrencesOnDay(store, '2026-10-09')
+  assert.deepEqual(occs.map((o) => o.start), ['2026-10-09T18:30'])
+})
+
+test('edit a single template field keeps the rest', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  const r = await run(store, { op: 'edit', args: { ref: series.uid, notes: 'back porch' } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.notes, 'back porch')
+  assert.equal(r.item.title, 'Water plants')
+  assert.equal(r.item.recurrenceRule, 'FREQ=DAILY;INTERVAL=2')
+  assert.equal(r.item.start, '2026-10-01T09:00')
+})
+
+test('template edit toggles the notify flag', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  const on = await run(store, { op: 'edit', args: { ref: series.uid, notify: true } })
+  if (on.type !== 'item') throw new Error('bad type')
+  assert.equal(on.item.notify, true)
+  const off = await run(store, { op: 'edit', args: { ref: series.uid, notify: false } })
+  if (off.type !== 'item') throw new Error('bad type')
+  assert.equal(off.item.notify, undefined)
+})
+
+test('template edit is rejected on ticktick series and bad input', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  await store.putTemplate({ ...series, source: 'ticktick' })
+  await expectThrows(() => run(store, { op: 'edit', args: { ref: series.uid, title: 'x' } }), 'imported from TickTick')
+
+  const store2 = new InMemoryStore()
+  const local = await daily(store2)
+  await expectThrows(
+    () => run(store2, { op: 'edit', args: { ref: local.uid } }),
+    'nothing to edit',
+  )
+  await expectThrows(() => run(store2, { op: 'edit', args: { ref: local.uid, title: '  ' } }), 'must not be empty')
+  await expectThrows(
+    () => run(store2, { op: 'edit', args: { ref: local.uid, recurrenceRule: '' } }),
+    'recurrence rule',
+  )
+  await expectThrows(
+    () => run(store2, { op: 'edit', args: { ref: local.uid, recurrenceRule: 'FREQ=WEEKLY;BYDAY=XY' } }),
+    'invalid recurrence rule',
+  )
+})
+
+test('invalid recurrence rules are rejected at add time, not stored', async () => {
+  const store = new InMemoryStore()
+  await expectThrows(
+    () => addItem(store, 'Broken', { rrule: 'FREQ=WEEKLY;BYDAY=NOPE', start: '2026-10-01T09:00' }),
+    'invalid recurrence rule',
+  )
+  assert.equal((await store.listTemplates()).length, 0)
+})
+
+test('cancel ends a series: occurrences vanish and completions 404', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+
+  // one occurrence completes before the series ends
+  const done = await run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-05T09:00` } })
+  if (done.type !== 'done') throw new Error('bad type')
+  const materializedUid = done.item.uid
+
+  const r = await run(store, { op: 'cancel', args: { ref: series.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.status, 'cancelled')
+
+  const day = await run(store, { op: 'list', args: { day: '2026-10-07' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.occurrences.length, 0)
+
+  await expectThrows(
+    () => run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-07T09:00` } }),
+    'no occurrence',
+  )
+
+  // materialized history is untouched and still renders as a scheduled item
+  const kept = await store.getItem(materializedUid)
+  assert.equal(kept?.completedAt, '2026-10-10T21:30')
+  const doneDay = await run(store, { op: 'list', args: { day: '2026-10-05' } })
+  if (doneDay.type !== 'day') throw new Error('bad type')
+  assert.equal(doneDay.day.scheduled.length, 1)
+
+  // second cancel is a no-op
+  const again = await run(store, { op: 'cancel', args: { ref: series.uid } })
+  if (again.type !== 'item') throw new Error('bad type')
+  assert.equal(again.item.status, 'cancelled')
+})
+
+test('cancelling a ticktick series is rejected', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  await store.putTemplate({ ...series, source: 'ticktick' })
+  await expectThrows(() => run(store, { op: 'cancel', args: { ref: series.uid } }), 'imported from TickTick')
+})
+
+test('a cancelled template is frozen: no edits, no occurrences', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  await run(store, { op: 'cancel', args: { ref: series.uid } })
+  await expectThrows(
+    () => run(store, { op: 'edit', args: { ref: series.uid, title: 'x' } }),
+    'cancelled and frozen',
+  )
+  const occs = await occurrencesOnDay(store, '2026-10-05')
+  assert.equal(occs.length, 0)
+})
+
+test('tags add/remove on a tada-created template; ticktick and cancelled are frozen', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  const added = await run(store, { op: 'tag', args: { ref: series.uid, action: 'add', tag: 'home' } })
+  if (added.type !== 'item') throw new Error('bad type')
+  assert.deepEqual(added.item.tags, ['home'])
+  const removed = await run(store, { op: 'tag', args: { ref: series.uid, action: 'remove', tag: 'home' } })
+  if (removed.type !== 'item') throw new Error('bad type')
+  assert.deepEqual(removed.item.tags, [])
+
+  await store.putTemplate({ ...series, source: 'ticktick', tags: ['synced'] })
+  await expectThrows(
+    () => run(store, { op: 'tag', args: { ref: series.uid, action: 'remove', tag: 'synced' } }),
+    'imported from TickTick',
+  )
+
+  const store2 = new InMemoryStore()
+  const local = await daily(store2)
+  await run(store2, { op: 'cancel', args: { ref: local.uid } })
+  await expectThrows(
+    () => run(store2, { op: 'tag', args: { ref: local.uid, action: 'add', tag: 'x' } }),
+    'series',
+  )
+})
+
+test('notify toggles on a template; ticktick series included', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  const on = await run(store, { op: 'notify', args: { ref: series.uid, on: true } })
+  if (on.type !== 'item') throw new Error('bad type')
+  assert.equal(on.item.notify, true)
+
+  await store.putTemplate({ ...series, source: 'ticktick' })
+  const tick = await run(store, { op: 'notify', args: { ref: series.uid } })
+  if (tick.type !== 'item') throw new Error('bad type')
+  assert.equal(tick.item.notify, true) // flipped from unset — provenance is no bar here
+
+  const store2 = new InMemoryStore()
+  const local = await daily(store2)
+  await run(store2, { op: 'cancel', args: { ref: local.uid } })
+  await expectThrows(() => run(store2, { op: 'notify', args: { ref: local.uid } }), 'cancelled and frozen')
+})

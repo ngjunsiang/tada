@@ -11,7 +11,7 @@ export type Command =
   | { op: 'show'; args: { ref: string } }
   | { op: 'done'; args: { ref: string } }
   | { op: 'cancel'; args: { ref: string } }
-  | { op: 'edit'; args: { ref: string; title?: string; notes?: string } }
+  | { op: 'edit'; args: { ref: string; title?: string; notes?: string; recurrenceRule?: string; start?: string; duration?: string; notify?: boolean } }
   | { op: 'schedule'; args: { ref: string; when: string; duration?: string } }
   | { op: 'unschedule'; args: { ref: string } }
   | { op: 'defer'; args: { ref: string; date: string } }
