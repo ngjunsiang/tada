@@ -137,6 +137,29 @@ export async function runCli(argv: string[]): Promise<void> {
   })
 
   program
+    .command('edit')
+    .description('edit an open item — or a tada-created series template: title, notes, rule, anchor, duration (§10.54)')
+    .argument('<ref>', 'uid or uid prefix')
+    .option('--title <title>', 'new title')
+    .option('--notes <notes>', 'notes ("" clears)')
+    .option('--rrule <rule>', 'recurrence rule, e.g. "FREQ=WEEKLY;BYDAY=FR" — series templates only')
+    .option('--start <when>', 'series anchor / item slot: date, date+time, today/tomorrow, or HH:MM (series templates only)')
+    .option('--duration <duration>', 'ISO-8601 or shorthand (series templates only)')
+    .action(async (ref: string, opts) => {
+      await run({
+        op: 'edit',
+        args: {
+          ref,
+          ...(opts.title !== undefined ? { title: opts.title } : {}),
+          ...(opts.notes !== undefined ? { notes: opts.notes } : {}),
+          ...(opts.rrule !== undefined ? { recurrenceRule: opts.rrule } : {}),
+          ...(opts.start !== undefined ? { start: opts.start } : {}),
+          ...(opts.duration !== undefined ? { duration: opts.duration } : {}),
+        },
+      })
+    })
+
+  program
     .command('done')
     .description('complete a task (writes a snapshot entry); series: <uid>@<start>')
     .argument('<ref>', 'uid, or <uid>@<start> for a series occurrence')
@@ -144,7 +167,7 @@ export async function runCli(argv: string[]): Promise<void> {
       await run({ op: 'done', args: { ref } })
     })
 
-  program.command('cancel').description('mark an item cancelled (stays in history)').argument('<ref>', 'uid or uid prefix').action(async (ref: string) => {
+  program.command('cancel').description('cancel an item — or end a series: future occurrences stop, history stays (§10.54)').argument('<ref>', 'uid or uid prefix').action(async (ref: string) => {
     await run({ op: 'cancel', args: { ref } })
   })
 
@@ -178,7 +201,7 @@ export async function runCli(argv: string[]): Promise<void> {
 
   program
     .command('notify')
-    .description('toggle the start-time notification on a scheduled item')
+    .description('toggle the start-time notification on a scheduled item or series (§10.54)')
     .argument('<ref>', 'uid or uid prefix')
     .option('--on', 'enable the notification')
     .option('--off', 'disable the notification')
