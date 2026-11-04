@@ -121,6 +121,17 @@ Rules:
   the template. The template keeps serving future occurrences.
 - Edits to a materialized occurrence never affect the template, and vice versa.
   Snapshots reference the materialized item.
+- The series itself is created, edited, and ended through the same dispatcher
+  (§10.54): `add --rrule` writes a template; `edit` retitles, re-notes,
+  rewrites the rule, or moves the anchor `start` of a **tada-created**
+  template — occurrence expansion simply follows the new shape (frozen
+  materialized occurrences never move, and the notify sweep's staleness check
+  re-arms its toasts, §6.5); `cancel` on a template **ends the series** — a
+  cancelled template generates nothing (no occurrence rows, no reminder
+  fires, outstanding toasts retract via the staleness machinery) while its
+  materialized history stays frozen. TickTick-derived series stay master-owned
+  there: `edit`/`tag`/`cancel` on them are conflicts, `notify` (tada-native
+  metadata, like on imported items) is not.
 
 ### 5.3 Snapshot record
 
@@ -360,7 +371,9 @@ views below describe the shipped UI.
   when leaving the month) — and a per-item hh:mm above each card. Clicking the
   label collapses the day; a collapsed day with content shows a count chip.
 - Cards are kind-coded: task (blue), event (green, dot marker), occurrence
-  (amber dashed ↻, resolves to its series on click); done renders as a dashed
+  (amber dashed ↻, resolves to its series on click; §10.54: task occurrences
+  carry a checkbox — checking materializes the occurrence via its done form);
+  done renders as a dashed
   ghost with its completion time in the gutter; cancelled items are excluded
   from the below-frame rail (resolved — reachable via review/search). Task
   cards carry a checkbox; scheduled task cards carry an always-visible
@@ -499,8 +512,15 @@ views below describe the shipped UI.
 - **Remove from frame** (bottom of the card, two-step confirm): this is the
   cancel affordance — it marks the item `cancelled`; nothing is deleted and
   the item stays in history & search (§6.3). Done and cancelled items are
-  frozen: no actions. Series templates and events are read-only here (events
-  reconcile in review).
+  frozen: no actions. Events are read-only here (they reconcile in review).
+  Series templates take the series form of the same rules (§10.54): a
+  tada-created template gains **edit** — title/notes plus a **series**
+  section (anchor day · time · duration, the rule picker's three presets
+  with a live "next occurrences" preview, notify-at-each-occurrence) — and
+  **end series**, the template's two-step cancel ("future occurrences stop,
+  history stays"). TickTick-derived templates stay read-only with a freeze
+  note ("series owned by ticktick — edit it there and sync"); their notify
+  Check remains, notify being tada-native metadata.
 - The card stays open after a mutate; queries invalidate and the metadata
   live-updates (e.g. schedule → the slot appears, button flips to
   "reschedule", unschedule appears, defer steps aside).
@@ -600,17 +620,21 @@ Same store, no server required. Machine-readable output via `--json`; stable
 exit codes. This is also the agent-assisted migration path (see §10).
 
 ```
-tada add [--kind task|event] [--start …] [--duration …] [--tag …] [--defer …] [--notify] [--after <uid>] "title"
+tada add [--kind task|event] [--start …] [--duration …] [--tag …] [--defer …] [--notify] [--after <uid>] [--rrule <rule>] "title"
                             # --after: create as a follow-on of the item (§10.32)
+                            # --rrule: create a series template instead (§5.2/§10.54)
 tada list [--floating | --day YYYY-MM-DD | --all] [--tag …] [--json]
 tada show <uid> [--json]
 tada done <uid>              # completes a task, writes snapshot entry
-tada cancel <uid>
+tada done <uid>@<start>      # materializes + completes a series occurrence (§5.2)
+tada edit <uid> [--title …] [--notes …] [--rrule <rule>] [--start …] [--duration …]
+                            # items: title/notes only; tada-created series: all fields (§10.54)
+tada cancel <uid>            # items; on a tada-created series template it ends the series (§10.54)
 tada schedule <uid> <when> [--duration …]
 tada unschedule <uid>         # tasks only: back to the frame, slot silently cleared
 tada defer <uid> <date>
 tada focus <uid> [--on|--off]
-tada notify <uid> [--on|--off]  # toggle the start-time notification (scheduled items only)
+tada notify <uid> [--on|--off]  # toggle the start-time notification (scheduled items and series, §10.54)
 tada tag <uid> add|remove <tag>
 tada link <uid> <uid>…       # bidirectional plain refs
 tada followon <uid> --after <pred> | --insert <title> | --detach   # attach/insert/detach the chain-of-events link (§10.35/§10.53)
@@ -750,6 +774,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 50 | Foreground tray reconciliation: the page closes what push cannot | The §10.49 retry window healed the *delivery* gap, but the day's final live result still proved the ceiling: three server-verified retract sends (one forced after the user flipped battery saver off), both push services accepting, and the toast survived until a manual swipe — background push is best-effort, and no server-side machinery can act on a frozen process. The fallback moved to the one moment code reliably runs: the foreground. On load and on every return to visibility the page enumerates its context's toasts (`registration.getNotifications()`), POSTs the tags to a new read-only `POST /notify/stale`, and closes those the server answers stale — the sweep's own `finished` predicate (done/cancelled/deleted, moved off the fired time, deferred out of sight; series slots resolve via their occurrence), plus any tag the server holds no fired mark for (never fired here or pruned after 7 days — a toast the server cannot vouch for is not one it can keep true). Stateless by design: the tray itself is the client-side queue, so there is no per-device queue to rot the way endpoints demonstrably rot (Chrome rotated one mid-incident, Mozilla 410'd another) — a re-subscribed context reconciles on its first load with zero inherited state, which also closes the flagged catch-up corner. The op writes nothing; the sweep owns every state mark, and push retries continue unchanged for the background lane. Non-strings and empties are filtered server-side (100-tag cap); the client asks nothing when the tray is empty, tolerates offline/dead-session failures silently, and retries at the next visible moment. Page-side only — hashed assets carry it, no SW VERSION bump, no manifest change. Adapters tests 43→46 (predicate: live slot stays, done item stale, unknown tag stale, non-strings dropped; done series occurrence resolves via its template; route round-trip + 400 on bad JSON) and web 183→188 (lib: stale closed / live kept / tagless never sent, empty-tray and no-registration no-ops, non-ok and failed-fetch silence, load+visibility triggers with cleanup detachment, hidden transitions skip); real-device proof owned by the next stranded toast |
 | 53 | Insert-between: splice a new item into an existing chain link | The linked "follows" row offered only the blunt ends — detach × or pick mode — so turning "A → B" into "A → something → B" meant detach, create, and re-link by hand, with the chain broken at every intermediate step. The `followon` op gained a third mode, `insert <title> [+tags]`: on a successor that already follows a live predecessor it creates a floating task through the add op — predecessor tag inheritance and typed `#tag` tokens behave exactly like "+ add follow-on" — whose `followedFrom` takes over the old link, then re-points the successor at the new item; the created item is the returned result, so the card can open it on top of the stack. Validation mirrors the rest of the op: exactly one mode per call; the ref must be a non-template with a live predecessor (none → conflict pointing at add follow-on; dangling → conflict pointing at detach-first); done/cancelled/imported successors stay insertable — the only field ever written on them is the tada-native `followedFrom`; and no cycle walk is needed, since a brand-new node between successor and predecessor closes a loop only if the store already had one. Web: the linked follows row gains a quiet "insert between…" button beside the detach × (accent hover marks it as creating; the × keeps its removal red; hidden on templates, unset links, and dangling links), swapping the row for the same inline form shape as add follow-on (input + add/cancel); the created card auto-opens on top — Escape unwinds back to a card whose follows row now names the new item. CLI: `tada followon <uid> --insert <title> [--tag …]` (exactly one of --after/--insert/--detach). Tests 57/48/195 — core: splice shape, tag merge + dedupe, done-successor re-point, template/no-predecessor/dangling conflicts, mode validation; serve: insert round-trip; web: form open/submit/created-card-open plus the no-affordance cases |
 
+| 54 | Recurring items in the UI: create, complete, edit, end a series | Series support existed end-to-end in the backend and CLI (`add --rrule` templates, `done <uid>@<start>` materialization, per-day occurrence rows, virtual-occurrence reminders) but the web could not create one — `api.add` never passed `rrule` — and, the bigger gap, **no op anywhere** could edit or cancel a series template: `resolveEditable` rejected templates on every mutation, so a typo'd rule or anchor was permanent (file surgery only). Core: `edit` and `cancel` gained template branches (tada-created templates only — TickTick-derived series are master-owned there per §10.26, same as imported items; cancelled templates are frozen against edit), `tag` and `notify` followed (tags are content, notify is tada-native metadata — so a TickTick series can toggle notify like imported items always could), and the single choke point for "the series generates nothing anymore" is `expandOccurrences` returning `[]` for a cancelled template — day rows, reminder firing, materialization validation, and the §10.51 staleness predicate all flow through it, so ending a series empties its future days **and** retracts its outstanding toasts with no extra machinery. Hardening ride-along: recurrence rules now parse-validate at write time (`validateRule`) — previously any `FREQ=`-prefixed garbage stored fine and then 500'd every later day-query expansion (a live CLI footgun). Web: a recurrence **rule picker** (three presets — every N days / N weeks with weekday chips / N months on the anchor's date — serialized to plain RRULE strings, reverse-parsed for editing; anything unexpressible renders read-only rather than misrepresented; the "next occurrences" preview is local date math matching the generated rule, so the rrule lib stays out of the web bundle), mounted as a `↻ repeats` toggle on the **day ＋ quick-add form** (the anchor day and time come free there — the natural gesture for "this happens weekly on Fridays"; the launcher add card stays floating-only) with the picker opening as its own row under the sticky header; **occurrence rows gained the checkbox** (materializes via done, §5.2 — until now a virtual occurrence could only be completed from a notification); the **detail card** opens tada-created templates for editing (title/notes + series section: anchor day/time/duration, the picker, notify) and offers **end series** as the two-step twin of remove-from-frame. CLI parity: a real `tada edit` command (--title/--notes/--rrule/--start/--duration — none existed before; `cancel`/`notify`/`tag`/`done` resolve templates through the same op branches). Provenance lines hold everywhere: frozen TickTick templates show the freeze note, keep their notify Check, and reject edit/tag/cancel. No serve change (ops were already in `KNOWN_OPS`), no SW or manifest change (hashed assets carry the deploy). Tests 57→67 core (template edit round-trip + re-expansion, field-scoped keeps, notify toggle, ticktick/cancelled/empty/bad-rule rejections, add-time rule validation, cancel→occurrences vanish + completion 404 + history intact + idempotent, tag/notify branches) and 195→213 web (picker lib: weekday codes, round-trips, unexpressible→null, daily/weekly-block/monthly-skip previews; picker component: cadence emit, anchor-weekday surfacing, custom fallback; day form: toggle reveals picker, submit posts rrule, toggle-off unchanged; occurrence check → done uid@start + detail still opens; detail: seeded series form saves every field, ticktick frozen note, end-series two-step, cancelled inert); live e2e on the deployed build (create → occurrences appear → edit anchor → occurrence check materializes → end series → days empty) |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 

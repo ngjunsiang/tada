@@ -25,6 +25,12 @@ export function expandOccurrences(
   if (!template.recurrenceRule) {
     throw new CommandError(`item ${template.uid} is not a series template`)
   }
+  // A cancelled series generates nothing: no occurrence rows, no reminder
+  // fires, and (via materialize's expansion check) no completions — while
+  // the staleness predicate (§10.51) sees every virtual slot go stale and
+  // retracts its outstanding toasts. Existing materialized occurrences are
+  // untouched frozen history.
+  if (template.status === 'cancelled') return []
   const text = template.recurrenceRule.replace(/^rrule:/i, '').trim()
   const parsed = RRule.parseString(text) as Record<string, unknown>
   const dtstart = template.start ? inflate(template.start) : inflate(`${fromDay}T00:00`)
@@ -33,6 +39,24 @@ export function expandOccurrences(
     .between(inflate(`${fromDay}T00:00`), inflate(`${toDay}T23:59`), true)
     .map(deflate)
     .sort()
+}
+
+/** Write-time validation (§10.54): a recurrence rule must fully parse before
+ *  it reaches the store — a FREQ=-prefixed but unparsable rule would otherwise
+ *  500 every later day-query expansion. Accepts the optional "rrule:" prefix
+ *  expandOccurrences does; returns the normalized rule text. */
+export function validateRule(text: string): string {
+  const stripped = text.replace(/^rrule:/i, '').trim()
+  if (!/^FREQ=/i.test(stripped)) {
+    throw new CommandError('recurrence rule must contain FREQ=, e.g. "FREQ=WEEKLY;BYDAY=MO"')
+  }
+  try {
+    const parsed = RRule.parseString(stripped) as Record<string, unknown>
+    new RRule({ ...parsed, dtstart: new Date('2026-01-01T00:00:00Z') })
+  } catch (e) {
+    throw new CommandError(`invalid recurrence rule "${text}": ${(e as Error).message}`)
+  }
+  return stripped
 }
 
 /** Uids of already-materialized occurrence starts for a template. */

@@ -213,6 +213,16 @@ h4 {
 .day-col { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; }
 .day-hint { color: var(--muted); font-size: var(--fs-sm); line-height: 1; }
 
+/* the recurrence picker (§10.54): one wrapping row of controls — interval,
+   noun, cadence buttons, weekday chips — plus the muted preview line */
+.series-rule { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-top: var(--sp-4); font-size: var(--fs-md); color: var(--muted); }
+.tl-seriesrow .series-rule { margin-top: 0; }
+.series-interval { width: 44px; }
+.series-freq, .series-weekdays { display: flex; align-items: center; gap: var(--sp-1); }
+.series-preview { flex-basis: 100%; margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.series-rule--custom { margin-top: var(--sp-4); }
+.series-rule--custom code { color: var(--ink); }
+
 /* ============================================================
    vertical timeline — one scroller = time: done days above, the
    afloat frame anchored at the center, future days below; day/
@@ -275,6 +285,9 @@ h4 {
    so opening it shifts nothing below; all controls share the 26px control height */
 .tl-addform { grid-column: 2; display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
 .tl-addform .ui-field--sm[type='text'] { flex: 1; }
+
+/* the series picker row under the header while the add form's ↻ toggle is on (§10.54) */
+.tl-seriesrow { grid-column: 2; padding: var(--sp-1) 0 var(--sp-2); }
 
 /* the now divider */
 .tl-now {

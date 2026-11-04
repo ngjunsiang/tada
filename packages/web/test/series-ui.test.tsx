@@ -1,0 +1,320 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { Item, Occurrence } from '@tada/core'
+import { TimelineView, dayLabel } from '../src/components/TimelineView.js'
+import { ItemDetail } from '../src/components/ItemDetail.js'
+import { SeriesRulePicker } from '../src/components/SeriesRulePicker.js'
+import { weekdayCode, ruleFromPicked, parsePickedRule, nextOccurrences } from '../src/lib/series.js'
+import { addDays, todayLocal } from '../src/lib/time.js'
+import { api } from '../src/lib/api.js'
+
+vi.mock('../src/lib/api.js', () => ({
+  api: {
+    listFloating: vi.fn(),
+    listDay: vi.fn(),
+    add: vi.fn(),
+    done: vi.fn(),
+    focus: vi.fn(),
+    unschedule: vi.fn(),
+    schedule: vi.fn(),
+    cancel: vi.fn(),
+    defer: vi.fn(),
+    edit: vi.fn(),
+    tag: vi.fn(),
+    tags: vi.fn(),
+    show: vi.fn(),
+    chains: vi.fn(),
+    followon: vi.fn(),
+  },
+}))
+
+vi.mock('../src/lib/detail.js', () => ({
+  openDetail: vi.fn(),
+  setDetailHandler: vi.fn(),
+}))
+
+vi.mock('../src/lib/pick.js', () => ({
+  openPick: vi.fn(),
+  setPickHandler: vi.fn(),
+}))
+
+import { openDetail } from '../src/lib/detail.js'
+const openDetailMock = vi.mocked(openDetail)
+const apiMock = vi.mocked(api)
+
+function makeItem(over: Partial<Item> = {}): Item {
+  return {
+    uid: 'abcd1234-test-item-uid',
+    kind: 'task',
+    title: 'Finish EOY P1 Q3 marking',
+    timeZone: 'Asia/Singapore',
+    status: 'confirmed',
+    tags: [],
+    refs: [],
+    recoveries: [],
+    reschedules: [],
+    createdAt: '2026-10-13T08:00',
+    updatedAt: '2026-10-13T08:00',
+    ...over,
+  }
+}
+
+const DAY = '2026-10-13'
+const DATES = [DAY, '2026-10-14', '2026-10-15']
+
+function withClient(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+  return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+})
+
+describe('series rule lib (§10.54)', () => {
+  it('weekdayCode maps dates to RRULE codes', () => {
+    expect(weekdayCode('2026-10-13')).toBe('TU') // Tuesday
+    expect(weekdayCode('2026-11-01')).toBe('SU') // Sunday
+    expect(weekdayCode('2026-10-16')).toBe('FR') // Friday
+  })
+
+  it('rule round-trips through the picker', () => {
+    const rules = [
+      'FREQ=DAILY;INTERVAL=1',
+      'FREQ=DAILY;INTERVAL=3',
+      'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR',
+      'FREQ=MONTHLY;INTERVAL=1',
+    ]
+    for (const rule of rules) {
+      expect(ruleFromPicked(parsePickedRule(rule)!)).toBe(rule)
+    }
+  })
+
+  it('rules the presets cannot express parse to null', () => {
+    expect(parsePickedRule('FREQ=WEEKLY;BYDAY=MO;COUNT=5')).toBeNull()
+    expect(parsePickedRule('FREQ=MONTHLY;BYDAY=2MO')).toBeNull()
+    expect(parsePickedRule('FREQ=WEEKLY;BYDAY=XY')).toBeNull()
+    expect(parsePickedRule('FREQ=YEARLY')).toBeNull()
+    expect(parsePickedRule('FREQ=WEEKLY;INTERVAL=0')).toBeNull()
+    expect(parsePickedRule('garbage')).toBeNull()
+    // a weekly rule without BYDAY is picker-expressible (anchor's weekday)
+    expect(parsePickedRule('FREQ=WEEKLY')).toEqual({ freq: 'weekly', interval: 1, byday: [] })
+  })
+
+  it('daily preview steps by the interval', () => {
+    expect(nextOccurrences({ freq: 'daily', interval: 3, byday: [] }, '2026-10-01', 3)).toEqual([
+      '2026-10-01',
+      '2026-10-04',
+      '2026-10-07',
+    ])
+  })
+
+  it('weekly preview walks MO-anchored interval blocks over the picked weekdays', () => {
+    // Wed 2026-10-07; its MO-anchored week is Oct 5–11; interval 2 skips a week
+    expect(nextOccurrences({ freq: 'weekly', interval: 2, byday: ['WE', 'FR'] }, '2026-10-07', 4)).toEqual([
+      '2026-10-07',
+      '2026-10-09',
+      '2026-10-21',
+      '2026-10-23',
+    ])
+  })
+
+  it('monthly preview keeps the anchor day-of-month and skips short months', () => {
+    expect(nextOccurrences({ freq: 'monthly', interval: 1, byday: [] }, '2026-01-31', 3)).toEqual([
+      '2026-01-31',
+      '2026-03-31',
+      '2026-05-31',
+    ])
+    expect(nextOccurrences({ freq: 'monthly', interval: 1, byday: [] }, '2026-10-13', 3)).toEqual([
+      '2026-10-13',
+      '2026-11-13',
+      '2026-12-13',
+    ])
+  })
+})
+
+describe('SeriesRulePicker', () => {
+  function renderPicker(rule: string, anchorDay = DAY) {
+    const onChange = vi.fn()
+    render(<SeriesRulePicker rule={rule} onChange={onChange} anchorDay={anchorDay} />)
+    return onChange
+  }
+
+  it('shows the cadence buttons, weekday chips and the preview line', () => {
+    renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=TU')
+    expect(screen.getByRole('button', { name: 'repeats weekly' }).className).toContain('is-active')
+    expect(screen.getByRole('button', { name: 'Tuesday' }).className).toContain('is-active')
+    expect(screen.getByLabelText('upcoming occurrences preview').textContent).toContain('Tue 13')
+  })
+
+  it('switching cadence emits the matching rule', () => {
+    const onChange = renderPicker('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU')
+    fireEvent.click(screen.getByRole('button', { name: 'repeats daily' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=DAILY;INTERVAL=2')
+  })
+
+  it('a weekly rule without BYDAY surfaces the anchor weekday', () => {
+    renderPicker('FREQ=WEEKLY;INTERVAL=1', '2026-10-16')
+    expect(screen.getByRole('button', { name: 'Friday' }).className).toContain('is-active')
+  })
+
+  it('an inexpressible rule renders read-only, no picker controls', () => {
+    renderPicker('FREQ=WEEKLY;BYDAY=MO;COUNT=4')
+    expect(screen.getByText(/custom rule/)).toBeDefined()
+    expect(screen.queryByLabelText('repeat interval')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'repeats weekly' })).toBeNull()
+  })
+})
+
+describe('per-day add form: series mode (§10.54)', () => {
+  const TODAY = todayLocal()
+  const tomorrow = addDays(TODAY, 1)
+
+  function mockDays(scheduled: Item[] = [], occurrences: Occurrence[] = []) {
+    apiMock.listDay.mockImplementation(async (day: string) => ({
+      type: 'day',
+      date: day,
+      day: { date: day, scheduled: day === TODAY ? scheduled : [], deferred: [], occurrences: day === TODAY ? occurrences : [], done: [] },
+    }))
+  }
+
+  beforeEach(() => {
+    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
+    apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
+    mockDays()
+  })
+
+  async function openForm() {
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findAllByLabelText(/add to/)
+    fireEvent.click(screen.getByLabelText(`add to ${dayLabel(tomorrow)}`))
+    return screen.getByLabelText('item title')
+  }
+
+  it('the ↻ toggle reveals the picker; submit posts the series', async () => {
+    const title = await openForm()
+    expect(screen.queryByLabelText('repeat interval')).toBeNull()
+    fireEvent.click(screen.getByLabelText('repeats'))
+    expect(screen.getByLabelText('repeat interval')).toBeDefined()
+    fireEvent.change(title, { target: { value: 'water plants' } })
+    fireEvent.change(screen.getByLabelText('time'), { target: { value: '09:30' } })
+    fireEvent.submit(title.closest('form')!)
+    // tomorrow 2026-xx-xx — the default rule is weekly on that day's weekday
+    await waitFor(() =>
+      expect(apiMock.add).toHaveBeenCalledWith({
+        title: 'water plants',
+        tags: [],
+        start: `${tomorrow}T09:30`,
+        rrule: ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(tomorrow)] }),
+      }),
+    )
+  })
+
+  it('with the toggle off the add posts no rrule, exactly as before', async () => {
+    const title = await openForm()
+    fireEvent.change(title, { target: { value: 'one-off' } })
+    fireEvent.submit(title.closest('form')!)
+    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'one-off', tags: [], start: `${tomorrow}T09:00` }))
+    expect(apiMock.add.mock.calls[0][0].rrule).toBeUndefined()
+  })
+
+  it('picker edits flow into the submitted rule', async () => {
+    await openForm()
+    fireEvent.click(screen.getByLabelText('repeats'))
+    fireEvent.click(screen.getByRole('button', { name: 'repeats daily' }))
+    const title = screen.getByLabelText('item title')
+    fireEvent.change(title, { target: { value: 'stretch' } })
+    fireEvent.submit(title.closest('form')!)
+    await waitFor(() =>
+      expect(apiMock.add).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'stretch', rrule: expect.stringContaining('FREQ=DAILY') }),
+      ),
+    )
+  })
+})
+
+describe('timeline occurrence rows (§10.54)', () => {
+  const TODAY = todayLocal()
+
+  beforeEach(() => {
+    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
+    apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
+  })
+
+  it('a virtual occurrence offers a check that materializes it via done uid@start', async () => {
+    const occ: Occurrence = { templateUid: 'tmpl1234-series-uid', start: `${TODAY}T09:00`, title: 'Water plants', kind: 'task' }
+    apiMock.listDay.mockImplementation(async (day: string) => ({
+      type: 'day',
+      date: day,
+      day: { date: day, scheduled: [], deferred: [], occurrences: day === TODAY ? [occ] : [], done: [] },
+    }))
+    render(withClient(<TimelineView goDay={null} />))
+    const check = await screen.findByLabelText('mark occurrence done')
+    fireEvent.click(check)
+    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith(`tmpl1234-series-uid@${TODAY}T09:00`))
+    // the row still resolves to its series detail
+    fireEvent.click(screen.getByText('Water plants'))
+    expect(openDetailMock).toHaveBeenCalledWith('tmpl1234-series-uid')
+  })
+})
+
+describe('series template detail card (§10.54)', () => {
+  async function renderTemplate(item: Item) {
+    apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate: true, followons: [] })
+    render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
+    await screen.findByText(item.title)
+  }
+
+  it('tada-created template: edit opens the series form and saves every field', async () => {
+    await renderTemplate(
+      makeItem({ recurrenceRule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=TU', start: `${DAY}T09:00`, duration: 'PT30M', notes: 'porch' }),
+    )
+    expect(screen.getByRole('button', { name: 'edit series' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'edit series' }))
+    // seeded
+    expect((screen.getByLabelText('series start day') as HTMLInputElement).value).toBe(DAY)
+    expect((screen.getByLabelText('series start time') as HTMLInputElement).value).toBe('09:00')
+    expect((screen.getByLabelText('series duration') as HTMLInputElement).value).toBe('30m')
+    // the rule picker is part of the form; step the interval up
+    const interval = screen.getByLabelText('repeat interval')
+    fireEvent.change(interval, { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'save' }))
+    await waitFor(() =>
+      expect(apiMock.edit).toHaveBeenCalledWith('abcd1234-test-item-uid', {
+        title: 'Finish EOY P1 Q3 marking',
+        notes: 'porch',
+        recurrenceRule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU',
+        start: `${DAY}T09:00`,
+        duration: '30m',
+        notify: false,
+      }),
+    )
+  })
+
+  it('ticktick-derived template: frozen — freeze note, no edit, no end-series', async () => {
+    await renderTemplate(
+      makeItem({ source: 'ticktick', recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO', start: `${DAY}T09:00` }),
+    )
+    expect(screen.getByText('series owned by ticktick — edit it there and sync')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'edit series' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'end series' })).toBeNull()
+    // the notify Check is still offered — it is tada-native metadata
+    expect(screen.getByLabelText('notify at start')).toBeDefined()
+  })
+
+  it('end series is two-step, then cancels', async () => {
+    await renderTemplate(makeItem({ recurrenceRule: 'FREQ=DAILY', start: `${DAY}T09:00` }))
+    fireEvent.click(screen.getByRole('button', { name: 'end series' }))
+    expect(apiMock.cancel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'really end series' }))
+    await waitFor(() => expect(apiMock.cancel).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+  })
+
+  it('cancelled template: no actions at all', async () => {
+    await renderTemplate(makeItem({ recurrenceRule: 'FREQ=DAILY', status: 'cancelled', start: `${DAY}T09:00` }))
+    expect(screen.getByText('cancelled')).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'edit series' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'end series' })).toBeNull()
+  })
+})

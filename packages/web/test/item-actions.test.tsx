@@ -142,10 +142,11 @@ describe('unified item detail card', () => {
     await waitFor(() => expect(apiMock.unschedule).toHaveBeenCalledWith('abcd1234-test-item-uid'))
   })
 
-  it('series template: read-only card, no actions at all', async () => {
-    await renderDetail(makeItem({ recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO' }), true)
+  it('series template: no scheduling hub; tada-created gains edit + end series (§10.54)', async () => {
+    await renderDetail(makeItem({ recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO', start: `${DAY}T09:00` }), true)
     expect(screen.queryByLabelText('time')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'remove from frame' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'edit series' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'end series' })).toBeDefined()
   })
 
   it('done item: no actions, keep the done chip', async () => {

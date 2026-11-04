@@ -5,6 +5,7 @@ import { ItemSchema, SnapshotEntrySchema, type Item } from '../types.js'
 import { CommandError, conflict } from '../errors.js'
 import { newUid } from '../ids.js'
 import { dayOf, nowNaive, parseDuration, parseWhen } from '../time.js'
+import { validateRule } from '../recurrence.js'
 import { resolveAny, resolveEditable, resolveForCompletion } from '../resolve.js'
 
 /** Default duration applied on first scheduling (PRD §11; configurable later). */
@@ -60,8 +61,7 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
   }
 
   if (a.rrule) {
-    const rule = a.rrule.trim().replace(/^rrule:/i, '')
-    if (!/^FREQ=/i.test(rule)) throw new CommandError('recurrence rule must contain FREQ=, e.g. "FREQ=WEEKLY;BYDAY=MO"')
+    const rule = validateRule(a.rrule)
     const start = a.start ? parseWhen(a.start, ctx.zone) : `${ctx.now.slice(0, 10)}T09:00`
     const template = ItemSchema.parse({
       ...base,
@@ -110,35 +110,103 @@ export async function handleDone(store: Store, cmd: Command & { op: 'done' }, ct
 }
 
 export async function handleCancel(store: Store, cmd: Command & { op: 'cancel' }, ctx: Ctx): Promise<Item> {
-  const item = await resolveEditable(store, cmd.args.ref)
+  const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
+  // Ending a series (§10.54): the template flips to cancelled — it stops
+  // generating occurrences (and its outstanding toasts retract via §10.51)
+  // while its materialized history stays frozen. TickTick-derived series are
+  // master-owned there, same rule as imported items.
+  if (isTemplate) {
+    if (item.source === 'ticktick') {
+      throw conflict(`${item.uid} is imported from TickTick — end the series there and sync`)
+    }
+    if (item.status === 'cancelled') return item // idempotent, like done
+    const cancelled: Item = { ...item, status: 'cancelled', updatedAt: ctx.now }
+    await store.putTemplate(cancelled)
+    return cancelled
+  }
+  if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
+  if (item.status === 'cancelled') throw conflict(`item ${item.uid} is cancelled and frozen`)
   const updated: Item = { ...item, status: 'cancelled', updatedAt: ctx.now }
   await store.putItem(updated)
   return updated
 }
 
-/** Edit title/notes — tada-created open items only. TickTick-imported items
- *  are frozen: their content is master-owned there, and the next sync's
- *  edit-mirror would silently overwrite any tada-side change. An empty-notes
- *  string clears the notes field (same shape the sync mirror uses). */
+/** Edit title/notes on a live item, or (§10.54) any content field on a
+ *  tada-created series template. TickTick-imported items and series are
+ *  frozen either way: their content is master-owned there, and the next
+ *  sync's edit-mirror would silently overwrite any tada-side change. An
+ *  empty-notes string clears the notes field (same shape the sync mirror
+ *  uses). */
 export async function handleEdit(store: Store, cmd: Command & { op: 'edit' }, ctx: Ctx): Promise<Item> {
-  const item = await resolveEditable(store, cmd.args.ref)
+  const a = cmd.args
+  const { item, isTemplate } = await resolveAny(store, a.ref)
+  if (isTemplate) return await editTemplate(store, a, item, ctx)
+  if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
+  if (item.status === 'cancelled') throw conflict(`item ${item.uid} is cancelled and frozen`)
   if (item.source === 'ticktick') {
     throw conflict(`${item.uid} is imported from TickTick — edit it there and sync`)
   }
-  const title = cmd.args.title?.trim()
+  const title = a.title?.trim()
   if (title !== undefined && !title) throw new CommandError('title must not be empty')
-  if (cmd.args.title === undefined && cmd.args.notes === undefined) {
+  if (a.title === undefined && a.notes === undefined) {
     throw new CommandError('nothing to edit — pass title and/or notes')
   }
   const updated: Item = { ...item, updatedAt: ctx.now }
   if (title) updated.title = title
-  if (cmd.args.notes !== undefined) {
-    const notes = cmd.args.notes.trim()
+  if (a.notes !== undefined) {
+    const notes = a.notes.trim()
     if (notes) updated.notes = notes
     else delete updated.notes
   }
   await store.putItem(updated)
   return updated
+}
+
+/** Template edit (§10.54): title/notes plus the series-defining fields.
+ *  Moving the anchor start re-stamps it without a reschedule marker —
+ *  occurrences are expanded from the template on demand, so nothing else is
+ *  rewritten, and the notify sweep's staleness check (§10.50/§10.51) re-arms
+ *  or retracts its toasts. An empty recurrenceRule is rejected: ending a
+ *  series is the cancel op, not a rule-less template. */
+async function editTemplate(
+  store: Store,
+  a: { title?: string; notes?: string; recurrenceRule?: string; start?: string; duration?: string; notify?: boolean },
+  template: Item,
+  ctx: Ctx,
+): Promise<Item> {
+  if (template.source === 'ticktick') {
+    throw conflict(`${template.uid} is imported from TickTick — edit the series there and sync`)
+  }
+  if (template.status === 'cancelled') throw conflict(`series ${template.uid} is cancelled and frozen`)
+  const touched =
+    a.title !== undefined ||
+    a.notes !== undefined ||
+    a.recurrenceRule !== undefined ||
+    a.start !== undefined ||
+    a.duration !== undefined ||
+    a.notify !== undefined
+  if (!touched) {
+    throw new CommandError('nothing to edit — pass title, notes, recurrenceRule, start, duration and/or notify')
+  }
+  const title = a.title?.trim()
+  if (title !== undefined && !title) throw new CommandError('title must not be empty')
+  const updated: Item = { ...template, updatedAt: ctx.now }
+  if (title) updated.title = title
+  if (a.notes !== undefined) {
+    const notes = a.notes.trim()
+    if (notes) updated.notes = notes
+    else delete updated.notes
+  }
+  if (a.recurrenceRule !== undefined) updated.recurrenceRule = validateRule(a.recurrenceRule)
+  if (a.start !== undefined) updated.start = parseWhen(a.start, ctx.zone)
+  if (a.duration !== undefined) updated.duration = parseDuration(a.duration)
+  if (a.notify !== undefined) {
+    if (a.notify) updated.notify = true
+    else delete updated.notify
+  }
+  const parsed = ItemSchema.parse(updated)
+  await store.putTemplate(parsed)
+  return parsed
 }
 
 export async function handleSchedule(store: Store, cmd: Command & { op: 'schedule' }, ctx: Ctx): Promise<Item> {
@@ -191,24 +259,36 @@ export async function handleFocus(store: Store, cmd: Command & { op: 'focus' }, 
   return updated
 }
 
-/** Toggle the start-time notification flag (PRD §6.1). Scheduled items only. */
+/** Toggle the start-time notification flag (PRD §6.1). Scheduled items and
+ *  series templates (§10.54 — virtual occurrences fire against the template's
+ *  flag). Notify is tada-native metadata: TickTick-derived series can toggle
+ *  it like imported items can, only their content stays frozen. */
 export async function handleNotify(store: Store, cmd: Command & { op: 'notify' }, ctx: Ctx): Promise<Item> {
-  const item = await resolveEditable(store, cmd.args.ref)
+  const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
+  if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
+  if (item.status === 'cancelled') {
+    throw conflict(`${isTemplate ? 'series' : 'item'} ${item.uid} is cancelled and frozen`)
+  }
   if (!item.start) throw conflict('notify applies to scheduled items only — nothing to notify about while floating')
   const next =
     cmd.args.on !== undefined ? cmd.args.on : cmd.args.off !== undefined ? !cmd.args.off : !item.notify
   const { notify, ...rest } = item
   const updated: Item = { ...rest, ...(next ? { notify: true } : {}), updatedAt: ctx.now }
-  await store.putItem(updated)
+  if (isTemplate) await store.putTemplate(updated)
+  else await store.putItem(updated)
   return updated
 }
 
-/** Add/remove one tag — tada-created open items only. Imported items' tags
- *  are master-owned in TickTick (the sync mirror re-stamps them from the
- *  record on every run), so a tada-side change there would be silently
- *  reverted — same rule as the edit op. */
+/** Add/remove one tag — tada-created open items and series templates (§10.54).
+ *  Imported items' tags are master-owned in TickTick (the sync mirror re-stamps
+ *  them from the record on every run), so a tada-side change there would be
+ *  silently reverted — same rule as the edit op. */
 export async function handleTag(store: Store, cmd: Command & { op: 'tag' }, ctx: Ctx): Promise<Item> {
-  const item = await resolveEditable(store, cmd.args.ref)
+  const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
+  if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
+  if (item.status === 'cancelled') {
+    throw conflict(`${isTemplate ? 'series' : 'item'} ${item.uid} is cancelled and frozen`)
+  }
   if (item.source === 'ticktick') {
     throw conflict(`${item.uid} is imported from TickTick — manage its tags there and sync`)
   }
@@ -223,7 +303,8 @@ export async function handleTag(store: Store, cmd: Command & { op: 'tag' }, ctx:
     tags = item.tags.filter((t) => t !== tag)
   }
   const updated: Item = { ...item, tags, updatedAt: ctx.now }
-  await store.putItem(updated)
+  if (isTemplate) await store.putTemplate(updated)
+  else await store.putItem(updated)
   return updated
 }
 
