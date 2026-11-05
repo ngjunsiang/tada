@@ -79,10 +79,12 @@ export function ItemDetail({
   // one day input feeds both actions — the button names its effect
   // (schedule adds the time row, defer uses the bare date)
   const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
-  // make-recurring (§10.55): the item becomes the new series' first occurrence
+  // make-recurring (§10.55): the item becomes the new series' first occurrence.
+  // The anchor slot IS the schedule section's slot (schedDate/when/dur above) —
+  // no duplicate inputs; the form renders its own day/time/duration row only
+  // when there is no schedule section to share (events).
   const [makingRecurring, setMakingRecurring] = useState(false)
   const [mrRule, setMrRule] = useState('FREQ=WEEKLY;INTERVAL=1')
-  const [mrDay, setMrDay] = useState(todayLocal())
 
   const cancel = useTadaMutation((ref: string) => api.cancel(ref), 'removed from frame — kept in history as cancelled')
   // ending a series (§10.54) hits the same op, but the story it tells differs
@@ -676,7 +678,9 @@ export function ItemDetail({
           )}
 
           {/* make recurring (§10.55): the item becomes the new series'
-              first occurrence — the template takes its content and slot */}
+              first occurrence — the template takes its content and the
+              schedule section's slot; the picker alone when that section
+              is already on screen, the anchor row only for events */}
           {canRecur && !makingRecurring && (
             <div className="detail-section">
               <div className="act-line">
@@ -684,9 +688,7 @@ export function ItemDetail({
                   size="sm"
                   aria-label="make recurring"
                   onClick={() => {
-                    const anchorDay = item.start?.slice(0, 10) ?? todayLocal()
-                    setMrRule(ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(anchorDay)] }))
-                    setMrDay(anchorDay)
+                    setMrRule(ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(schedDate)] }))
                     setMakingRecurring(true)
                   }}
                 >
@@ -698,15 +700,17 @@ export function ItemDetail({
           {canRecur && makingRecurring && (
             <div className="detail-section">
               <h4>series</h4>
-              <div className="act-line">
-                <div className="day-col">
-                  <Input type="date" value={mrDay} onChange={(e) => e.target.value && setMrDay(e.target.value)} aria-label="series start day" />
-                  <span className="day-hint">{relDay(mrDay)}</span>
+              {!canSchedule && (
+                <div className="act-line">
+                  <div className="day-col">
+                    <Input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="series start day" />
+                    <span className="day-hint">{relDay(schedDate)}</span>
+                  </div>
+                  <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="series start time" />
+                  <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="series duration" />
                 </div>
-                <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="series start time" />
-                <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="series duration" />
-              </div>
-              <SeriesRulePicker rule={mrRule} onChange={setMrRule} anchorDay={mrDay} />
+              )}
+              <SeriesRulePicker rule={mrRule} onChange={setMrRule} anchorDay={schedDate} />
               <div className="act-line">
                 <Button size="sm" onClick={() => setMakingRecurring(false)}>
                   cancel
@@ -714,7 +718,7 @@ export function ItemDetail({
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={() => makeRecurring.mutate({ item, rrule: mrRule, start: `${mrDay}T${when || '09:00'}`, duration: dur.trim() || undefined })}
+                  onClick={() => makeRecurring.mutate({ item, rrule: mrRule, start: `${schedDate}T${when || '09:00'}`, duration: dur.trim() || undefined })}
                 >
                   make it repeat
                 </Button>

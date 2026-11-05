@@ -214,9 +214,12 @@ h4 {
 .day-hint { color: var(--muted); font-size: var(--fs-sm); line-height: 1; }
 
 /* the recurrence picker (§10.54): one wrapping row of controls — interval,
-   noun, cadence buttons, weekday chips — plus the muted preview line */
-.series-rule { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin-top: var(--sp-4); font-size: var(--fs-md); color: var(--muted); }
-.tl-seriesrow .series-rule { margin-top: 0; }
+   noun, cadence buttons, weekday chips — plus the muted preview line; in the
+   detail card it shares the schedule section's slot, so it renders picker +
+   actions only (§10.55) */
+.series-rule { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-top: var(--sp-3); font-size: var(--fs-md); color: var(--muted); }
+.series-rule .series-freq { margin-left: var(--sp-2); }
+.tl-seriesrow .series-rule { margin-top: 0; gap: var(--sp-3); }
 .series-interval { width: 44px; }
 .series-freq, .series-weekdays { display: flex; align-items: center; gap: var(--sp-1); }
 .series-preview { flex-basis: 100%; margin: 0; color: var(--muted); font-size: var(--fs-sm); }
