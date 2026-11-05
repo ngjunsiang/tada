@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { Item } from '@tada/core'
 import { Button, Check, Chip, Input } from './ui/index.js'
 import { SeriesRulePicker } from './SeriesRulePicker.js'
+import { ruleFromPicked, weekdayCode } from '../lib/series.js'
 import { useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
@@ -78,6 +79,10 @@ export function ItemDetail({
   // one day input feeds both actions — the button names its effect
   // (schedule adds the time row, defer uses the bare date)
   const [schedDate, setSchedDate] = useState(dates?.[0] ?? todayLocal())
+  // make-recurring (§10.55): the item becomes the new series' first occurrence
+  const [makingRecurring, setMakingRecurring] = useState(false)
+  const [mrRule, setMrRule] = useState('FREQ=WEEKLY;INTERVAL=1')
+  const [mrDay, setMrDay] = useState(todayLocal())
 
   const cancel = useTadaMutation((ref: string) => api.cancel(ref), 'removed from frame — kept in history as cancelled')
   // ending a series (§10.54) hits the same op, but the story it tells differs
@@ -92,6 +97,23 @@ export function ItemDetail({
       return api.edit(ref, fields)
     },
     'saved',
+  )
+  // make recurring (§10.55): one op creates the template and stamps this item
+  // as its first occurrence — the created card opening on top is not used
+  // here; the refetch wave lights up the "occurrence of" meta on THIS card
+  const makeRecurring = useTadaMutation(
+    (input: { item: Item; rrule: string; start: string; duration?: string }) =>
+      api.add({
+        title: input.item.title,
+        ...(input.item.notes !== undefined ? { notes: input.item.notes } : {}),
+        tags: input.item.tags,
+        ...(input.item.notify ? { notify: true } : {}),
+        start: input.start,
+        ...(input.duration ? { duration: input.duration } : {}),
+        rrule: input.rrule,
+        adopt: input.item.uid,
+      }),
+    'recurring — this card is now its first occurrence',
   )
   // chips update in place via the refetch wave, so no toast here
   const tag = useTadaMutation((input: { ref: string; action: 'add' | 'remove'; tag: string }) =>
@@ -151,6 +173,11 @@ export function ItemDetail({
   useEffect(() => {
     if (edit.isSuccess) setEditing(false)
   }, [edit.isSuccess])
+  // same discipline for the make-recurring form: close only on a landed op
+  // (the refetch wave brings the "occurrence of" meta onto this card)
+  useEffect(() => {
+    if (makeRecurring.isSuccess) setMakingRecurring(false)
+  }, [makeRecurring.isSuccess])
 
   // prefill the scheduling inputs from the item's current slot (a deferred
   // item's slot is its appearAfter date)
@@ -178,6 +205,9 @@ export function ItemDetail({
   // TickTick-imported ones are frozen — their content is master-owned in
   // TickTick and the sync mirror would overwrite any tada-side change
   const canEdit = Boolean(item && !item.completedAt && item.status !== 'cancelled' && item.source !== 'ticktick')
+  // make recurring (§10.55): any open tada-created item that is not itself
+  // already part of a series — frozen and linked items are excluded
+  const canRecur = Boolean(item && !isTemplate && canEdit && item.recurrenceOf === undefined)
   const hasStart = Boolean(item?.start)
   // follow-ons attach to items of any status — series templates are excluded
   // (they never "happen"; the chain is between concrete events)
@@ -641,6 +671,53 @@ export function ItemDetail({
                   onClick={() => notify.mutate({ ref: item.uid, on: item.notify ? false : true })}
                 />
                 <span className="act-label">notify at start</span>
+              </div>
+            </div>
+          )}
+
+          {/* make recurring (§10.55): the item becomes the new series'
+              first occurrence — the template takes its content and slot */}
+          {canRecur && !makingRecurring && (
+            <div className="detail-section">
+              <div className="act-line">
+                <Button
+                  size="sm"
+                  aria-label="make recurring"
+                  onClick={() => {
+                    const anchorDay = item.start?.slice(0, 10) ?? todayLocal()
+                    setMrRule(ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(anchorDay)] }))
+                    setMrDay(anchorDay)
+                    setMakingRecurring(true)
+                  }}
+                >
+                  ↻ make recurring…
+                </Button>
+              </div>
+            </div>
+          )}
+          {canRecur && makingRecurring && (
+            <div className="detail-section">
+              <h4>series</h4>
+              <div className="act-line">
+                <div className="day-col">
+                  <Input type="date" value={mrDay} onChange={(e) => e.target.value && setMrDay(e.target.value)} aria-label="series start day" />
+                  <span className="day-hint">{relDay(mrDay)}</span>
+                </div>
+                <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="series start time" />
+                <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="series duration" />
+              </div>
+              <SeriesRulePicker rule={mrRule} onChange={setMrRule} anchorDay={mrDay} />
+              <div className="act-line">
+                <Button size="sm" onClick={() => setMakingRecurring(false)}>
+                  cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => makeRecurring.mutate({ item, rrule: mrRule, start: `${mrDay}T${when || '09:00'}`, duration: dur.trim() || undefined })}
+                >
+                  make it repeat
+                </Button>
               </div>
             </div>
           )}
