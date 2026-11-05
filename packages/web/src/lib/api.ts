@@ -59,7 +59,7 @@ export interface SyncTickTickResult {
 
 /** Typed thin client over the §9.3 command bridge. */
 export const api = {
-  add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; followsFrom?: string }) =>
+  add: (args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; followsFrom?: string; adopt?: string }) =>
     post('add', args) as Promise<ItemResult>,
   show: (ref: string) => post('show', { ref }) as Promise<ItemResult>,
   listFloating: () => post('list', { floating: true }) as Promise<FloatingResult>,

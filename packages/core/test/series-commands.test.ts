@@ -181,3 +181,85 @@ test('notify toggles on a template; ticktick series included', async () => {
   await run(store2, { op: 'cancel', args: { ref: local.uid } })
   await expectThrows(() => run(store2, { op: 'notify', args: { ref: local.uid } }), 'cancelled and frozen')
 })
+
+test('adopt: a scheduled item becomes its series first occurrence (§10.55)', async () => {
+  const store = new InMemoryStore()
+  const item = await addItem(store, 'Eat grapes', { start: '2026-10-14T15:00', tags: ['snack'], notes: 'in the fridge' })
+
+  const r = await run(store, {
+    op: 'add',
+    args: { title: 'Eat grapes', tags: ['snack'], notes: 'in the fridge', rrule: 'FREQ=WEEKLY;BYDAY=WE', adopt: item.uid },
+  })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.recurrenceRule, 'FREQ=WEEKLY;BYDAY=WE')
+  // anchor defaults to the adopted item's slot
+  assert.equal(r.item.start, '2026-10-14T15:00')
+
+  // the item kept its identity, gained the link and nothing else
+  const kept = await store.getItem(item.uid)
+  assert.equal(kept?.recurrenceOf, r.item.uid)
+  assert.equal(kept?.start, '2026-10-14T15:00')
+  assert.equal(kept?.title, 'Eat grapes')
+  assert.equal(kept?.completedAt, undefined)
+
+  // the anchor day renders the item as scheduled with no virtual duplicate
+  const day = await run(store, { op: 'list', args: { day: '2026-10-14' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.scheduled.length, 1)
+  assert.equal(day.day.scheduled[0].recurrenceOf, r.item.uid)
+  assert.equal(day.day.occurrences.length, 0)
+
+  // later occurrences still generate
+  const next = await run(store, { op: 'list', args: { day: '2026-10-21' } })
+  if (next.type !== 'day') throw new Error('bad type')
+  assert.deepEqual(next.day.occurrences.map((o) => o.start), ['2026-10-21T15:00'])
+})
+
+test('adopt: a floating item gains the anchor slot', async () => {
+  const store = new InMemoryStore()
+  const item = await addItem(store, 'Stretch', {})
+  const r = await run(store, {
+    op: 'add',
+    args: { title: 'Stretch', rrule: 'FREQ=DAILY', start: '2026-10-14T07:30', adopt: item.uid },
+  })
+  if (r.type !== 'item') throw new Error('bad type')
+  const kept = await store.getItem(item.uid)
+  assert.equal(kept?.start, '2026-10-14T07:30')
+  assert.equal(kept?.recurrenceOf, r.item.uid)
+  const day = await run(store, { op: 'list', args: { day: '2026-10-14' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.occurrences.length, 0)
+})
+
+test('adopt is guarded: ticktick, done, cancelled, linked, template, missing rrule', async () => {
+  const store = new InMemoryStore()
+  const tick = await addItem(store, 'imported', { start: '2026-10-14T09:00' })
+  await store.putItem({ ...tick, source: 'ticktick' })
+  const done = await addItem(store, 'done one', { start: '2026-10-14T09:00' })
+  await store.putItem({ ...done, completedAt: '2026-10-14T10:00' })
+  const cancelled = await addItem(store, 'gone', {})
+  await store.putItem({ ...cancelled, status: 'cancelled' })
+  const template = await addItem(store, 'series', { rrule: 'FREQ=DAILY', start: '2026-10-14T09:00' })
+  const occ = await addItem(store, 'occurrence', { start: '2026-10-14T09:00' })
+  await store.putItem({ ...occ, recurrenceOf: template.uid })
+  const plain = await addItem(store, 'plain', { start: '2026-10-14T09:00' })
+
+  for (const [ref, needle] of [
+    [tick.uid, 'imported from TickTick'],
+    [done.uid, 'done and frozen'],
+    [cancelled.uid, 'cancelled and frozen'],
+    [occ.uid, 'already an occurrence'],
+    [template.uid, 'already a template'],
+  ] as const) {
+    await expectThrows(
+      () => run(store, { op: 'add', args: { title: 'x', rrule: 'FREQ=DAILY', adopt: ref } }),
+      needle,
+    )
+  }
+  await expectThrows(
+    () => run(store, { op: 'add', args: { title: 'x', adopt: plain.uid } }),
+    '--adopt needs --rrule',
+  )
+  // plain survives every rejected attempt
+  assert.equal((await store.getItem(plain.uid))?.recurrenceOf, undefined)
+})

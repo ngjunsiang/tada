@@ -62,7 +62,8 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
 
   if (a.rrule) {
     const rule = validateRule(a.rrule)
-    const start = a.start ? parseWhen(a.start, ctx.zone) : `${ctx.now.slice(0, 10)}T09:00`
+    const adopted = a.adopt !== undefined ? await adoptable(store, a.adopt) : undefined
+    const start = a.start ? parseWhen(a.start, ctx.zone) : (adopted?.start ?? `${ctx.now.slice(0, 10)}T09:00`)
     const template = ItemSchema.parse({
       ...base,
       uid: newUid(),
@@ -71,8 +72,22 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
       recurrenceRule: rule,
     })
     await store.putTemplate(template)
+    if (adopted) {
+      // §10.55: the item stays on the timeline as the series' first,
+      // materialized occurrence — recurrenceOf both links it and suppresses
+      // the template's virtual twin at that start; a floating item gains the
+      // anchor slot so the suppression actually applies.
+      const stamped: Item = {
+        ...adopted,
+        start,
+        recurrenceOf: template.uid,
+        updatedAt: ctx.now,
+      }
+      await store.putItem(ItemSchema.parse(stamped))
+    }
     return template
   }
+  if (a.adopt !== undefined) throw new CommandError('--adopt needs --rrule: adoption makes the item a series\' first occurrence')
 
   const start = a.start ? parseWhen(a.start, ctx.zone) : undefined
   const item = ItemSchema.parse({
@@ -91,6 +106,23 @@ function parseDate(s: string): string {
     throw new CommandError(`date must be YYYY-MM-DD, got "${s}"`)
   }
   return s
+}
+
+/** The item a new series adopts as its first occurrence (§10.55): an open,
+ *  tada-created, not-yet-linked item — same freeze lines as the edit op,
+ *  plus "already belongs to a series". Its content was mastered by args. */
+async function adoptable(store: Store, ref: string): Promise<Item> {
+  const { item, isTemplate } = await resolveAny(store, ref)
+  if (isTemplate) throw conflict(`adopt an item, not a series — ${item.uid} is already a template`)
+  if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
+  if (item.status === 'cancelled') throw conflict(`item ${item.uid} is cancelled and frozen`)
+  if (item.source === 'ticktick') {
+    throw conflict(`${item.uid} is imported from TickTick — its series is mastered there, not adoptable`)
+  }
+  if (item.recurrenceOf !== undefined) {
+    throw conflict(`${item.uid} is already an occurrence of series ${item.recurrenceOf}`)
+  }
+  return item
 }
 
 export async function handleDone(store: Store, cmd: Command & { op: 'done' }, ctx: Ctx) {

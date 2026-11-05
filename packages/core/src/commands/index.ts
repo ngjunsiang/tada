@@ -6,7 +6,7 @@ import { handleAdd, handleCancel, handleDefer, handleDone, handleEdit, handleFol
 import { handleList, handleChains, handleTags, handleReview, handleSearch, handleShow } from './queries.js'
 
 export type Command =
-  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean; followsFrom?: string } }
+  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean; followsFrom?: string; adopt?: string } }
   | { op: 'list'; args: { floating?: boolean; day?: string; all?: boolean; tags?: string[] } }
   | { op: 'show'; args: { ref: string } }
   | { op: 'done'; args: { ref: string } }

@@ -318,3 +318,60 @@ describe('series template detail card (§10.54)', () => {
     expect(screen.queryByRole('button', { name: 'end series' })).toBeNull()
   })
 })
+
+describe('make recurring (§10.55)', () => {
+  async function renderItem(item: Item) {
+    apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate: false, followons: [] })
+    render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
+    await screen.findByText(item.title)
+  }
+
+  it('a tada-created scheduled item gains the affordance; the form posts adopt', async () => {
+    const item = makeItem({ start: `${DAY}T15:00`, duration: 'PT45M', tags: ['snack'], notes: 'fridge', notify: true })
+    await renderItem(item)
+    expect(screen.getByRole('button', { name: 'make recurring' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'make recurring' }))
+    // seeded from the item's slot
+    expect((screen.getByLabelText('series start day') as HTMLInputElement).value).toBe(DAY)
+    expect((screen.getByLabelText('series start time') as HTMLInputElement).value).toBe('15:00')
+    expect((screen.getByLabelText('series duration') as HTMLInputElement).value).toBe('45m')
+    fireEvent.change(screen.getByLabelText('repeat interval'), { target: { value: '2' } })
+    fireEvent.click(screen.getByRole('button', { name: 'make it repeat' }))
+    await waitFor(() =>
+      expect(apiMock.add).toHaveBeenCalledWith({
+        title: 'Finish EOY P1 Q3 marking',
+        notes: 'fridge',
+        tags: ['snack'],
+        notify: true,
+        start: `${DAY}T15:00`,
+        duration: '45m',
+        rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU',
+        adopt: 'abcd1234-test-item-uid',
+      }),
+    )
+    // the form closes only once the op landed (the mocked show stays flat,
+    // so the affordance itself remains until a real refetch re-mocks it)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'make it repeat' })).toBeNull())
+  })
+
+  it('a floating item anchors on today by default', async () => {
+    await renderItem(makeItem())
+    fireEvent.click(screen.getByRole('button', { name: 'make recurring' }))
+    expect((screen.getByLabelText('series start day') as HTMLInputElement).value).toBe(todayLocal())
+  })
+
+  it('a ticktick-imported item gets no affordance', async () => {
+    await renderItem(makeItem({ source: 'ticktick' }))
+    expect(screen.queryByRole('button', { name: 'make recurring' })).toBeNull()
+  })
+
+  it('an item already in a series gets no affordance', async () => {
+    await renderItem(makeItem({ recurrenceOf: 'some-template-uid' }))
+    expect(screen.queryByRole('button', { name: 'make recurring' })).toBeNull()
+  })
+
+  it('a done item gets no affordance', async () => {
+    await renderItem(makeItem({ completedAt: '2026-10-13T10:00' }))
+    expect(screen.queryByRole('button', { name: 'make recurring' })).toBeNull()
+  })
+})
