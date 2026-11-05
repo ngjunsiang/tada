@@ -326,15 +326,16 @@ describe('make recurring (§10.55)', () => {
     await screen.findByText(item.title)
   }
 
-  it('a tada-created scheduled item gains the affordance; the form posts adopt', async () => {
+  it('a tada-created scheduled item gains the affordance; the form shares the schedule slot', async () => {
     const item = makeItem({ start: `${DAY}T15:00`, duration: 'PT45M', tags: ['snack'], notes: 'fridge', notify: true })
     await renderItem(item)
     expect(screen.getByRole('button', { name: 'make recurring' })).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: 'make recurring' }))
-    // seeded from the item's slot
-    expect((screen.getByLabelText('series start day') as HTMLInputElement).value).toBe(DAY)
-    expect((screen.getByLabelText('series start time') as HTMLInputElement).value).toBe('15:00')
-    expect((screen.getByLabelText('series duration') as HTMLInputElement).value).toBe('45m')
+    // the schedule section's inputs serve as the anchor — no duplicate row
+    expect(screen.queryByLabelText('series start day')).toBeNull()
+    expect(screen.queryByLabelText('series start time')).toBeNull()
+    expect(screen.queryByLabelText('series duration')).toBeNull()
+    expect(screen.getByLabelText('repeat interval')).toBeDefined()
     fireEvent.change(screen.getByLabelText('repeat interval'), { target: { value: '2' } })
     fireEvent.click(screen.getByRole('button', { name: 'make it repeat' }))
     await waitFor(() =>
@@ -354,10 +355,23 @@ describe('make recurring (§10.55)', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'make it repeat' })).toBeNull())
   })
 
-  it('a floating item anchors on today by default', async () => {
+  it('a floating task shares its schedule row too — anchor from the day input', async () => {
     await renderItem(makeItem())
     fireEvent.click(screen.getByRole('button', { name: 'make recurring' }))
-    expect((screen.getByLabelText('series start day') as HTMLInputElement).value).toBe(todayLocal())
+    expect(screen.queryByLabelText('series start day')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'make it repeat' }))
+    await waitFor(() =>
+      expect(apiMock.add).toHaveBeenCalledWith(
+        expect.objectContaining({ start: `${DAY}T09:00`, adopt: 'abcd1234-test-item-uid' }),
+      ),
+    )
+  })
+
+  it('an event has no schedule section — the series form carries the anchor row', async () => {
+    await renderItem(makeItem({ kind: 'event', start: `${DAY}T18:00` }))
+    fireEvent.click(screen.getByRole('button', { name: 'make recurring' }))
+    expect((screen.getByLabelText('series start day') as HTMLInputElement).value).toBe(DAY)
+    expect((screen.getByLabelText('series start time') as HTMLInputElement).value).toBe('18:00')
   })
 
   it('a ticktick-imported item gets no affordance', async () => {
