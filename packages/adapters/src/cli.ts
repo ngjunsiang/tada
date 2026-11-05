@@ -100,6 +100,7 @@ export async function runCli(argv: string[]): Promise<void> {
     .option('--notes <notes>', 'free-text notes')
     .option('--notify', 'fire a notification when the scheduled start is reached')
     .option('--after <ref>', 'create as a follow-on of this item (uid prefix) — the chain-of-events link')
+    .option('--adopt <ref>', 'with --rrule: this open item becomes the new series\' first occurrence (§10.55)')
     .action(async (title: string, opts) => {
       await run({
         op: 'add',
@@ -114,6 +115,7 @@ export async function runCli(argv: string[]): Promise<void> {
           notes: opts.notes,
           notify: opts.notify || undefined,
           followsFrom: opts.after,
+          adopt: opts.adopt,
         },
       })
     })
