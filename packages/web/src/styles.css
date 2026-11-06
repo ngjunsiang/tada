@@ -188,6 +188,19 @@ h4 {
 .meta-value .detail-followadd .ui-field { flex: 1 1 12rem; }
 .detail-section { margin-top: var(--sp-5); }
 .detail-section h4 { margin: 0 0 var(--sp-2); padding: 0; }
+/* collapsed history at the card foot (§10.56): the summary reads as a section
+   heading — the fold marker is the only affordance, the rows render as plain
+   meta rows once open */
+.detail-fold { margin-top: var(--sp-5); }
+.detail-fold summary {
+  cursor: pointer; list-style: none; user-select: none;
+  font-size: var(--fs-base); text-transform: uppercase; letter-spacing: 0.4px;
+  color: var(--muted);
+}
+.detail-fold summary::-webkit-details-marker { display: none; }
+.detail-fold summary::before { content: '▸\00a0'; }
+.detail-fold[open] summary::before { content: '▾\00a0'; }
+.detail-fold[open] summary { margin-bottom: var(--sp-2); }
 .notes {
   white-space: pre-wrap; overflow-wrap: anywhere;
   background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-lg);

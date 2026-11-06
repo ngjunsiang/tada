@@ -542,21 +542,6 @@ export function ItemDetail({
             </div>
           )}
 
-          {item.reschedules.length > 0 && (
-            <div className="detail-section">
-              <h4>moved</h4>
-              {item.reschedules.map((r, i) => (
-                <div key={i} className="meta-row">
-                  <span className="meta-label">→</span>
-                  <span className="meta-value">
-                    {labelDateShort(r.from.slice(0, 10))} {hhmm(r.from)} → {labelDateShort(r.to.slice(0, 10))}{' '}
-                    {hhmm(r.to)} <span className="zone">(moved {stamp(r.at)})</span>
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
           {editing ? (
             <>
               {isTemplate && (
@@ -724,6 +709,25 @@ export function ItemDetail({
                 </Button>
               </div>
             </div>
+          )}
+
+          {/* reschedule history (§10.56) is reference, not action — it folds
+              into a collapsed summary at the card foot so the sections a card
+              is opened for keep the prime slots; the count makes the trail
+              discoverable without spending the space */}
+          {item.reschedules.length > 0 && (
+            <details className="detail-fold">
+              <summary>moved ({item.reschedules.length})</summary>
+              {item.reschedules.map((r, i) => (
+                <div key={i} className="meta-row">
+                  <span className="meta-label">→</span>
+                  <span className="meta-value">
+                    {labelDateShort(r.from.slice(0, 10))} {hhmm(r.from)} → {labelDateShort(r.to.slice(0, 10))}{' '}
+                    {hhmm(r.to)} <span className="zone">(moved {stamp(r.at)})</span>
+                  </span>
+                </div>
+              ))}
+            </details>
           )}
 
           <div className="detail-uid">
