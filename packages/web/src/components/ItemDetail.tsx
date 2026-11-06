@@ -46,6 +46,37 @@ function durShort(iso: string): string {
   return out || iso
 }
 
+/** The item log's entries (§10.56): midnight-float recoveries and reschedule
+    moves, merged oldest-first — both trails carry a naive local timestamp to
+    sort by (a recovery's is the missed slot it floated out of). */
+function logEntries(item: Item) {
+  return [
+    ...item.recoveries.map((r, i) => ({
+      ts: r.scheduledStart,
+      row: (
+        <div className="meta-row" key={`rec-${i}`}>
+          <span className="meta-label">↩ was</span>
+          <span className="meta-value">
+            {labelDate(r.date)} {r.scheduledStart.slice(11, 16)}
+          </span>
+        </div>
+      ),
+    })),
+    ...item.reschedules.map((r, i) => ({
+      ts: r.at,
+      row: (
+        <div className="meta-row" key={`res-${i}`}>
+          <span className="meta-label">→</span>
+          <span className="meta-value">
+            {labelDateShort(r.from.slice(0, 10))} {hhmm(r.from)} → {labelDateShort(r.to.slice(0, 10))}{' '}
+            {hhmm(r.to)} <span className="zone">(moved {stamp(r.at)})</span>
+          </span>
+        </div>
+      ),
+    })),
+  ].sort((a, b) => a.ts.localeCompare(b.ts))
+}
+
 export function ItemDetail({
   uid,
   dates,
@@ -528,20 +559,6 @@ export function ItemDetail({
             </div>
           )}
 
-          {item.recoveries.length > 0 && (
-            <div className="detail-section">
-              <h4>floated after midnight</h4>
-              {item.recoveries.map((r, i) => (
-                <div key={i} className="meta-row">
-                  <span className="meta-label">↩ was</span>
-                  <span className="meta-value">
-                    {labelDate(r.date)} {r.scheduledStart.slice(11, 16)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
           {editing ? (
             <>
               {isTemplate && (
@@ -711,22 +728,15 @@ export function ItemDetail({
             </div>
           )}
 
-          {/* reschedule history (§10.56) is reference, not action — it folds
-              into a collapsed summary at the card foot so the sections a card
-              is opened for keep the prime slots; the count makes the trail
-              discoverable without spending the space */}
-          {item.reschedules.length > 0 && (
+          {/* the item log (§10.56): recovery + reschedule history is
+              reference, not action — it folds into a collapsed summary at
+              the card foot so the sections a card is opened for keep the
+              prime slots; the count makes the log discoverable without
+              spending the space */}
+          {(item.recoveries.length > 0 || item.reschedules.length > 0) && (
             <details className="detail-fold">
-              <summary>moved ({item.reschedules.length})</summary>
-              {item.reschedules.map((r, i) => (
-                <div key={i} className="meta-row">
-                  <span className="meta-label">→</span>
-                  <span className="meta-value">
-                    {labelDateShort(r.from.slice(0, 10))} {hhmm(r.from)} → {labelDateShort(r.to.slice(0, 10))}{' '}
-                    {hhmm(r.to)} <span className="zone">(moved {stamp(r.at)})</span>
-                  </span>
-                </div>
-              ))}
+              <summary>item log ({item.recoveries.length + item.reschedules.length})</summary>
+              {logEntries(item).map((e) => e.row)}
             </details>
           )}
 
