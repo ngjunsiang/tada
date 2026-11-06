@@ -236,27 +236,45 @@ describe('unified item detail card', () => {
     expect(screen.queryByLabelText('add tag')).toBeNull()
   })
 
-  it('moved history folds at the card foot — closed by default, the summary opens it (§10.56)', async () => {
+  it('recoveries + reschedules fold into the item log at the card foot, oldest first (§10.56)', async () => {
     await renderDetail(
       makeItem({
+        recoveries: [{ date: '2026-11-02', scheduledStart: '2026-11-02T09:00' }],
         reschedules: [{ from: '2026-11-05T09:00', to: '2026-11-05T18:30', at: '2026-11-03T16:41' }],
       }),
     )
-    const fold = screen.getByText('moved (1)').closest('details')!
+    const fold = screen.getByText('item log (2)').closest('details')!
     expect(fold.open).toBe(false)
     // the fold is the last section — the uid line follows it
     expect(fold.nextElementSibling?.className).toContain('detail-uid')
     fireEvent.click(fold.querySelector('summary')!)
     expect(fold.open).toBe(true)
-    expect(screen.getByText('→')).toBeDefined()
+    // the missed slot (Nov 2) logs before the move (Nov 3)
+    const labels = [...fold.querySelectorAll('.meta-label')].map((el) => el.textContent)
+    expect(labels).toEqual(['↩ was', '→'])
     expect(
       screen.getByText((_, el) => el?.className === 'zone' && el.textContent === '(moved Tue 2026-11-03 · 16:41)'),
     ).toBeDefined()
+    expect(screen.getByText((_, el) => el?.className === 'meta-value' && el.textContent === 'Mon 2026-11-02 09:00')).toBeDefined()
   })
 
-  it('no moved fold without reschedule history', async () => {
+  it('a lone reschedule still folds as the item log', async () => {
+    await renderDetail(
+      makeItem({
+        reschedules: [{ from: '2026-11-05T09:00', to: '2026-11-05T18:30', at: '2026-11-03T16:41' }],
+      }),
+    )
+    const fold = screen.getByText('item log (1)').closest('details')!
+    expect(fold.open).toBe(false)
+    fireEvent.click(fold.querySelector('summary')!)
+    expect(fold.open).toBe(true)
+    const labels = [...fold.querySelectorAll('.meta-label')].map((el) => el.textContent)
+    expect(labels).toEqual(['→'])
+  })
+
+  it('no item log fold without recovery or reschedule history', async () => {
     await renderDetail(makeItem())
-    expect(screen.queryByText('moved (0)')).toBeNull()
+    expect(screen.queryByText('item log (0)')).toBeNull()
     expect(screen.queryByText((_, el) => el?.tagName === 'SUMMARY')).toBeNull()
   })
 })
