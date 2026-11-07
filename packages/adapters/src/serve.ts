@@ -131,8 +131,13 @@ function parseSyncCounts(stdout: string): SyncCounts | null {
  * Spawn the sync script and answer the request with its outcome. The script
  * refreshes this server's read cache itself via POST /reload at the end —
  * TADA_SERVER_URL is pinned to the bound port so that works on any port.
+ *
+ * Each run journals one line — the manual lane's only trace of when a pull
+ * landed; until 2026-11-07 forensics could pin it only via the template's
+ * updatedAt.
  */
 async function runTickTickSync(res: ServerResponse, script: string, serverPort: number): Promise<void> {
+  const t0 = Date.now()
   const child = spawn(process.execPath, [script], {
     cwd: path.dirname(script),
     env: { ...process.env, TADA_SERVER_URL: `http://127.0.0.1:${serverPort}` },
@@ -149,24 +154,29 @@ async function runTickTickSync(res: ServerResponse, script: string, serverPort: 
     })
     if (code !== 0) {
       const name = err.trim() || `exit code ${code}`
+      console.error(`ticktick-sync 500 ${Date.now() - t0}ms — sync failed: ${name}`)
       return json(res, 500, { ok: false, error: `sync failed: ${name}`, log: `${out}${err}`.slice(-SYNC_LOG_TAIL) })
     }
+    const counts = parseSyncCounts(out)
+    const changed = counts
+      ? Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${k}=${n}`).join(' ') || '(no changes)'
+      : '(no summary line)'
+    console.log(`ticktick-sync 200 ${Date.now() - t0}ms ${changed}`)
     const warnings = out
       .split('\n')
       .filter((l) => l.startsWith('warning: '))
       .map((l) => l.slice('warning: '.length).trim())
     return json(res, 200, {
       ok: true,
-      counts: parseSyncCounts(out),
+      counts,
       warnings,
       log: out.trim().slice(-SYNC_LOG_TAIL),
     })
   } catch (e) {
     const timedOut = (e as Error).name === 'TimeoutError' || (e as Error).name === 'AbortError'
-    return json(res, 500, {
-      ok: false,
-      error: timedOut ? `sync timed out after ${SYNC_TIMEOUT_MS / 1000}s and was killed` : (e as Error).message,
-    })
+    const message = timedOut ? `sync timed out after ${SYNC_TIMEOUT_MS / 1000}s and was killed` : (e as Error).message
+    console.error(`ticktick-sync 500 ${Date.now() - t0}ms — ${message}`)
+    return json(res, 500, { ok: false, error: message })
   }
 }
 

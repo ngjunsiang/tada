@@ -199,7 +199,15 @@ const missSrv = await startServe({ port: 0, webDist: fakeDist, syncScript: path.
 const syncPost = (srv: { port: number }) => fetch(`http://127.0.0.1:${srv.port}/sync/ticktick`, { method: 'POST' })
 
 test('POST /sync/ticktick runs the script and returns parsed counts, warnings, log', async () => {
-  const res = await syncPost(syncSrv)
+  const logs: string[] = []
+  const origLog = console.log
+  console.log = (m: unknown) => { logs.push(String(m)) }
+  let res: Response
+  try {
+    res = await syncPost(syncSrv)
+  } finally {
+    console.log = origLog
+  }
   assert.equal(res.status, 200)
   const body = (await res.json()) as {
     ok: boolean
@@ -219,6 +227,8 @@ test('POST /sync/ticktick runs the script and returns parsed counts, warnings, l
   })
   assert.deepEqual(body.warnings, ['demo warning'])
   assert.match(body.log, /added: demo task/)
+  // the run journals its landing — status, duration, non-zero counts only
+  assert.match(logs.join('\n'), /ticktick-sync 200 \d+ms pushed=1 completedTransition=2 deduped=1 added=3 updated=4 removed=5$/)
 })
 
 test('a sync already running answers 409; the guard releases when the child exits', async () => {
@@ -234,12 +244,21 @@ test('a sync already running answers 409; the guard releases when the child exit
 })
 
 test('non-zero script exit maps to a 500 carrying the output', async () => {
-  const res = await syncPost(failSrv)
+  const errs: string[] = []
+  const origErr = console.error
+  console.error = (m: unknown) => { errs.push(String(m)) }
+  let res: Response
+  try {
+    res = await syncPost(failSrv)
+  } finally {
+    console.error = origErr
+  }
   assert.equal(res.status, 500)
   const body = (await res.json()) as { ok: boolean; error: string; log: string }
   assert.equal(body.ok, false)
   assert.match(body.error, /sync failed/) // stderr when the script wrote any…
   assert.match(body.log, /ticktick: boom/) // …and the log always carries it
+  assert.match(errs.join('\n'), /ticktick-sync 500 \d+ms — sync failed/)
 })
 
 test('missing sync script yields a 503, not a spawn error', async () => {
