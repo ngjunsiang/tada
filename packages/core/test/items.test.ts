@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { InMemoryStore } from '../src/testing.js'
+import { SnapshotEntrySchema } from '../src/types.js'
+import { newUid } from '../src/ids.js'
 import { addItem, expectThrows, makeCtx, run, ZONE } from './util.js'
+
+test('snapshot entry carries exactly one of completedAt / cancelledAt (§10.57)', () => {
+  const base = { uid: newUid(), kind: 'task' as const, title: 'x', tags: [] }
+  // legacy + done shape: completedAt only, outcome defaulting to done
+  const done = SnapshotEntrySchema.parse({ ...base, completedAt: '2026-10-10T09:00' })
+  assert.equal(done.outcome, 'done')
+  const cancelled = SnapshotEntrySchema.parse({ ...base, outcome: 'cancelled', cancelledAt: '2026-10-10T18:04' })
+  assert.equal(cancelled.cancelledAt, '2026-10-10T18:04')
+  assert.throws(() => SnapshotEntrySchema.parse({ ...base, completedAt: '2026-10-10T09:00', cancelledAt: '2026-10-10T18:04' }))
+  assert.throws(() => SnapshotEntrySchema.parse({ ...base, outcome: 'done' }))
+})
 
 test('add floating task: no start, stacks newest at top of frame', async () => {
   const store = new InMemoryStore()
