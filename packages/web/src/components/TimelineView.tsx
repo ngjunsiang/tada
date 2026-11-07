@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
-import { entryAt } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
 import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
 import { api } from '../lib/api.js'
@@ -461,7 +460,7 @@ function DayGroup({
   const rows: DayRow[] = []
   if (data) {
     if (variant === 'past') {
-      for (const e of data.done) rows.push({ key: e.uid, time: hhmm(entryAt(e)), node: <DoneRow e={e} pick={pick} onPick={onPick} /> })
+      for (const e of data.done) rows.push({ key: e.uid, time: hhmm(e.at), node: <DoneRow e={e} pick={pick} onPick={onPick} /> })
     } else {
       // below the frame is undone-only: done items live in the snapshot group above,
       // cancelled ones are resolved and belong to neither half

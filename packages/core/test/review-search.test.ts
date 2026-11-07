@@ -44,10 +44,10 @@ test('review reports the day honestly across outcomes', async () => {
   assert.equal(r.report.done.length, 2)
   assert.equal(r.report.done[0].title, 'Dentist')
   assert.equal(r.report.done[0].outcome, 'cancelled')
-  assert.equal(r.report.done[0].cancelledAt, '2026-10-09T08:00')
+  assert.equal(r.report.done[0].at, '2026-10-09T08:00')
   assert.equal(r.report.done[1].title, 'Missed task')
   assert.equal(r.report.done[1].outcome, 'done')
-  assert.equal(r.report.done[1].completedAt, '2026-10-09T17:00')
+  assert.equal(r.report.done[1].at, '2026-10-09T17:00')
 
   // json shape stable
   const j = await run(store, { op: 'review', args: { date: '2026-10-09' } }, makeCtx('2026-10-10T08:00'))

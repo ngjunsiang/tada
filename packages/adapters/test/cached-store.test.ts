@@ -140,7 +140,7 @@ test('snapshot caches are per-day and dropped on append', async () => {
   const inner = await FileStore.open(dir)
   const store = CachedStore.over(inner)
 
-  const entry = (title: string) => ({ uid: newUid(), kind: 'task' as const, title, completedAt: '2026-10-11T10:00', tags: [] as string[] })
+  const entry = (title: string) => ({ uid: newUid(), kind: 'task' as const, title, outcome: 'done' as const, at: '2026-10-11T10:00', tags: [] as string[] })
 
   try {
     await store.appendSnapshotEntries('2026-10-11', [entry('x')], 'Asia/Singapore')

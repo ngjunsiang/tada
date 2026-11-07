@@ -1,5 +1,5 @@
 import type { CommandResult, Item, Occurrence, ReviewReport, SearchHit, SnapshotEntry } from '@tada/core'
-import { entryAt, formatDurationHuman } from '@tada/core'
+import { formatDurationHuman } from '@tada/core'
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR
 const c = (code: string, s: string): string => (useColor ? `\x1b[${code}m${s}\x1b[0m` : s)
@@ -53,9 +53,9 @@ function occurrenceLine(o: Occurrence): string {
 function entryLine(e: SnapshotEntry): string {
   const tags = e.tags.length ? `  ${dim(e.tags.map((t) => `#${t}`).join(' '))}` : ''
   if (e.outcome === 'cancelled') {
-    return `${dim(uid8(e.uid))}  ${red('✗')} ${dim(e.title)}  ${dim(`cancelled ${entryAt(e).replace('T', ' ')}`)}${tags}`
+    return `${dim(uid8(e.uid))}  ${red('✗')} ${dim(e.title)}  ${dim(`cancelled ${e.at.replace('T', ' ')}`)}${tags}`
   }
-  return `${dim(uid8(e.uid))}  ${green('[x]')} ${dim(e.title)}  ${dim(`done ${entryAt(e).replace('T', ' ')}`)}${tags}`
+  return `${dim(uid8(e.uid))}  ${green('[x]')} ${dim(e.title)}  ${dim(`done ${e.at.replace('T', ' ')}`)}${tags}`
 }
 
 function section(title: string, lines: string[]): string[] {

@@ -24,14 +24,14 @@ function entryFields(item: Item) {
 }
 
 export function snapshotEntryFrom(item: Item) {
-  return SnapshotEntrySchema.parse({ ...entryFields(item), completedAt: item.completedAt })
+  return SnapshotEntrySchema.parse({ ...entryFields(item), outcome: 'done' as const, at: item.completedAt })
 }
 
 /** The snapshot entry a cancelled item leaves (§10.57): the don't-do decision
- *  time under `cancelledAt`, never a check-off. Notes ride along — the
- *  decision's reasoning lives there. */
+ *  time under `at`, never a check-off. Notes ride along — the decision's
+ *  reasoning lives there. */
 export function cancelledSnapshotEntryFrom(item: Item, cancelledAt: string) {
-  return SnapshotEntrySchema.parse({ ...entryFields(item), outcome: 'cancelled' as const, cancelledAt })
+  return SnapshotEntrySchema.parse({ ...entryFields(item), outcome: 'cancelled' as const, at: cancelledAt })
 }
 
 export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx: Ctx): Promise<Item> {

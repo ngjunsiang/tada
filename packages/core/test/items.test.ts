@@ -5,15 +5,17 @@ import { SnapshotEntrySchema } from '../src/types.js'
 import { newUid } from '../src/ids.js'
 import { addItem, expectThrows, makeCtx, run, ZONE } from './util.js'
 
-test('snapshot entry carries exactly one of completedAt / cancelledAt (§10.57)', () => {
+test('snapshot entry: outcome + a single `at` (§10.58 collapse)', () => {
   const base = { uid: newUid(), kind: 'task' as const, title: 'x', tags: [] }
-  // legacy + done shape: completedAt only, outcome defaulting to done
-  const done = SnapshotEntrySchema.parse({ ...base, completedAt: '2026-10-10T09:00' })
+  // outcome defaults to done; `at` is required whatever the outcome
+  const done = SnapshotEntrySchema.parse({ ...base, at: '2026-10-10T09:00' })
   assert.equal(done.outcome, 'done')
-  const cancelled = SnapshotEntrySchema.parse({ ...base, outcome: 'cancelled', cancelledAt: '2026-10-10T18:04' })
-  assert.equal(cancelled.cancelledAt, '2026-10-10T18:04')
-  assert.throws(() => SnapshotEntrySchema.parse({ ...base, completedAt: '2026-10-10T09:00', cancelledAt: '2026-10-10T18:04' }))
-  assert.throws(() => SnapshotEntrySchema.parse({ ...base, outcome: 'done' }))
+  const cancelled = SnapshotEntrySchema.parse({ ...base, outcome: 'cancelled', at: '2026-10-10T18:04' })
+  assert.equal(cancelled.at, '2026-10-10T18:04')
+  // no resolution time → invalid; pre-§10.58 two-timestamp rows fail the same
+  // way (unknown keys strip, `at` missing) — hence the §10.58 backfill
+  assert.throws(() => SnapshotEntrySchema.parse({ ...base }))
+  assert.throws(() => SnapshotEntrySchema.parse({ ...base, completedAt: '2026-10-10T09:00' }))
 })
 
 test('add floating task: no start, stacks newest at top of frame', async () => {
@@ -204,8 +206,8 @@ test('cancel writes a snapshot entry carrying the decision notes (§10.57)', asy
   assert.equal(day.day.done.length, 1)
   assert.equal(day.day.done[0].title, 'Deep clean garage')
   assert.equal(day.day.done[0].outcome, 'cancelled')
-  assert.equal(day.day.done[0].cancelledAt, '2026-10-10T18:04')
-  assert.equal(day.day.done[0].completedAt, undefined)
+  assert.equal(day.day.done[0].at, '2026-10-10T18:04')
+  assert.ok(!('completedAt' in day.day.done[0]) && !('cancelledAt' in day.day.done[0]))
   assert.equal(day.day.done[0].notes, 'too hot this week — redo in December')
   assert.deepEqual(day.day.done[0].tags, ['home'])
 
