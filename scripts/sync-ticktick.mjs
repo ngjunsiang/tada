@@ -362,7 +362,7 @@ for (const rec of completedSince) {
           uid: fresh.uid, kind: 'task', title: fresh.title,
           ...(fresh.notes ? { notes: fresh.notes } : {}),
           ...(fresh.start ? { start: fresh.start, duration: DEFAULT_DURATION } : {}),
-          completedAt, tags: fresh.tags,
+          outcome: 'done', at: completedAt, tags: fresh.tags,
         }], JOURNAL_ZONE)
       }
       stats.completedTransition++
@@ -385,7 +385,7 @@ for (const rec of completedSince) {
       uid, kind: 'task', title: item.title,
       ...(item.notes ? { notes: item.notes } : {}),
       ...(item.start ? { start: item.start, duration: DEFAULT_DURATION } : {}),
-      completedAt, tags: item.tags,
+      outcome: 'done', at: completedAt, tags: item.tags,
     }], JOURNAL_ZONE)
   }
   map.completed[key] = uid
