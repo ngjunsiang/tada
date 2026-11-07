@@ -236,11 +236,12 @@ async function occurrencesOf(templateUid) {
   return allItemsCache.filter((i) => i.recurrenceOf === templateUid)
 }
 
+// shape source of truth: SnapshotEntrySchema (§10.58 — outcome + at)
 const snapshotEntryOf = (item) => ({
   uid: item.uid, kind: item.kind, title: item.title,
   ...(item.notes ? { notes: item.notes } : {}),
   ...(item.start ? { start: item.start, duration: item.duration ?? DEFAULT_DURATION } : {}),
-  completedAt: item.completedAt, tags: item.tags,
+  outcome: 'done', at: item.completedAt, tags: item.tags,
 })
 
 async function reconcileSeriesCompletion(rec, key, completedAt) {
