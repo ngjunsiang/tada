@@ -350,6 +350,36 @@ describe('follow-on chain glyphs (§10.32)', () => {
     await screen.findByText('yesterday thing')
     await waitFor(() => expect(screen.getByLabelText('1 follow-on')).toBeDefined())
   })
+
+  it('cancelled entries ride the done rail as decisions: struck, dimmed, marked (§10.57)', async () => {
+    const cancelledEntry = {
+      uid: '0ae3c100-0000-4000-8000-000000000002',
+      kind: 'task' as const,
+      title: 'dropped yesterday thing',
+      outcome: 'cancelled' as const,
+      cancelledAt: `${YDAY}T10:30`,
+      tags: [],
+    }
+    apiMock.listDay.mockImplementation(async (day: string) => ({
+      type: 'day',
+      date: day,
+      day: {
+        date: day,
+        scheduled: [],
+        deferred: [],
+        occurrences: [],
+        done: day === YDAY ? [doneEntry, cancelledEntry] : [],
+      },
+    }))
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('dropped yesterday thing')
+    const card = screen.getByText('dropped yesterday thing').closest('.tl-card')!
+    expect(card.className).toContain('is-cancelled')
+    expect(screen.getByText('cancelled')).toBeDefined()
+    // the done entry beside it stays a plain ✓ row
+    const doneCard = screen.getByText('yesterday thing').closest('.tl-card')!
+    expect(doneCard.className).not.toContain('is-cancelled')
+  })
 })
 
 describe('follow-on pick mode (§10.35)', () => {

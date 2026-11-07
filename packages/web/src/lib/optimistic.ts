@@ -92,6 +92,7 @@ function entryFrom(item: Item, completedAt: string): SnapshotEntry {
     ...(item.notes ? { notes: item.notes } : {}),
     ...(item.start ? { start: item.start } : {}),
     ...(item.duration ? { duration: item.duration } : {}),
+    outcome: 'done',
     completedAt,
     tags: item.tags,
   }

@@ -14,7 +14,10 @@ function Hit({
   onGoDay: (date: string) => void
   onClose?: () => void
 }) {
-  const sourceLabel = hit.source === 'series' ? '↻ series' : hit.source === 'snapshot' ? `✓ ${hit.date}` : '• item'
+  // §10.57: snapshot hits speak for their entry — a cancelled decision gets
+  // the ✗ and says so, never the finished-work ✓
+  const cancelledEntry = hit.entry?.outcome === 'cancelled'
+  const sourceLabel = hit.source === 'series' ? '↻ series' : hit.source === 'snapshot' ? `${cancelledEntry ? '✗' : '✓'} ${hit.date}` : '• item'
   const it = hit.item
   const when = it
     ? it.completedAt
@@ -24,7 +27,7 @@ function Hit({
           ? `from ${it.start.slice(0, 10)}`
           : `${it.start.slice(0, 10)} ${hhmm(it.start)}`
         : it.status === 'cancelled' ? 'cancelled' : 'floating'
-    : (hit.date ?? '')
+    : ((cancelledEntry ? `cancelled ${hit.date}` : hit.date) ?? '')
   const day = (it ? (it.completedAt ?? it.start)?.slice(0, 10) : hit.date) ?? undefined
   return (
     <div className="search-hit">

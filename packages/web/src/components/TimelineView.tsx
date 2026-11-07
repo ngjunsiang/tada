@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useDraggable, useDroppable } from '@dnd-kit/core'
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
+import { entryAt } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
 import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
 import { api } from '../lib/api.js'
@@ -337,15 +338,22 @@ function DoneRow({
   // snapshot entries carry no link fields, so only the follow-on count shows
   const chains = useChains()
   const count = chains.data?.counts[e.uid] ?? 0
+  // §10.57: a cancelled decision rides the same rail — struck title, dimmed
+  // card, empty box, per the established cancelled-card pattern
+  const cancelled = e.outcome === 'cancelled'
   return (
     <Card
       kind="done"
+      cancelled={cancelled}
       className="tl-card clickable"
       onClick={() => (pick && onPick ? onPick(e.uid, e.title) : openDetail(e.uid))}
-      title="click for detail"
+      title={cancelled ? 'cancelled — click for detail' : 'click for detail'}
     >
-      <Check on aria-hidden="true" tabIndex={-1} />
+      <Check on={!cancelled} aria-hidden="true" tabIndex={-1} />
       <span className="ui-card-title">{e.title}</span>
+      {cancelled && (
+        <Chip tone="neutral">cancelled</Chip>
+      )}
       {count > 0 && (
         <span className="chain-mark" title={followLabel(count)} aria-label={followLabel(count)}>
           ⤷{count}
@@ -453,7 +461,7 @@ function DayGroup({
   const rows: DayRow[] = []
   if (data) {
     if (variant === 'past') {
-      for (const e of data.done) rows.push({ key: e.uid, time: hhmm(e.completedAt), node: <DoneRow e={e} pick={pick} onPick={onPick} /> })
+      for (const e of data.done) rows.push({ key: e.uid, time: hhmm(entryAt(e)), node: <DoneRow e={e} pick={pick} onPick={onPick} /> })
     } else {
       // below the frame is undone-only: done items live in the snapshot group above,
       // cancelled ones are resolved and belong to neither half
