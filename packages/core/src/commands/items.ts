@@ -11,17 +11,27 @@ import { resolveAny, resolveEditable, resolveForCompletion } from '../resolve.js
 /** Default duration applied on first scheduling (PRD §11; configurable later). */
 export const DEFAULT_DURATION = 'PT1H'
 
-export function snapshotEntryFrom(item: Item) {
-  return SnapshotEntrySchema.parse({
+function entryFields(item: Item) {
+  return {
     uid: item.uid,
     kind: item.kind,
     title: item.title,
     ...(item.notes !== undefined ? { notes: item.notes } : {}),
     ...(item.start !== undefined ? { start: item.start } : {}),
     ...(item.duration !== undefined ? { duration: item.duration } : {}),
-    completedAt: item.completedAt,
     tags: item.tags,
-  })
+  }
+}
+
+export function snapshotEntryFrom(item: Item) {
+  return SnapshotEntrySchema.parse({ ...entryFields(item), completedAt: item.completedAt })
+}
+
+/** The snapshot entry a cancelled item leaves (§10.57): the don't-do decision
+ *  time under `cancelledAt`, never a check-off. Notes ride along — the
+ *  decision's reasoning lives there. */
+export function cancelledSnapshotEntryFrom(item: Item, cancelledAt: string) {
+  return SnapshotEntrySchema.parse({ ...entryFields(item), outcome: 'cancelled' as const, cancelledAt })
 }
 
 export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx: Ctx): Promise<Item> {
@@ -141,26 +151,34 @@ export async function handleDone(store: Store, cmd: Command & { op: 'done' }, ct
   return { item: updated, snapshotDate, alreadyDone: false, materialized }
 }
 
-export async function handleCancel(store: Store, cmd: Command & { op: 'cancel' }, ctx: Ctx): Promise<Item> {
+export async function handleCancel(
+  store: Store,
+  cmd: Command & { op: 'cancel' },
+  ctx: Ctx,
+): Promise<{ item: Item; snapshotDate?: string }> {
   const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
   // Ending a series (§10.54): the template flips to cancelled — it stops
   // generating occurrences (and its outstanding toasts retract via §10.51)
   // while its materialized history stays frozen. TickTick-derived series are
-  // master-owned there, same rule as imported items.
+  // master-owned there, same rule as imported items. A template is not an
+  // occurrence, so ending a series writes no snapshot entry (§10.57).
   if (isTemplate) {
     if (item.source === 'ticktick') {
       throw conflict(`${item.uid} is imported from TickTick — end the series there and sync`)
     }
-    if (item.status === 'cancelled') return item // idempotent, like done
+    if (item.status === 'cancelled') return { item } // idempotent, like done
     const cancelled: Item = { ...item, status: 'cancelled', updatedAt: ctx.now }
     await store.putTemplate(cancelled)
-    return cancelled
+    return { item: cancelled }
   }
   if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
   if (item.status === 'cancelled') throw conflict(`item ${item.uid} is cancelled and frozen`)
   const updated: Item = { ...item, status: 'cancelled', updatedAt: ctx.now }
   await store.putItem(updated)
-  return updated
+  // §10.57: the don't-do decision enters the day's snapshot like a done does —
+  // deciding not to carry something out is history the same way finishing it is.
+  await store.appendSnapshotEntries(dayOf(ctx.now), [cancelledSnapshotEntryFrom(updated, ctx.now)], ctx.zone)
+  return { item: updated, snapshotDate: dayOf(ctx.now) }
 }
 
 /** Edit title/notes on a live item, or (§10.54) any content field on a

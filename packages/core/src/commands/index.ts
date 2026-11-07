@@ -26,7 +26,7 @@ export type Command =
   | { op: 'tags'; args: Record<string, never> }
 
 export type CommandResult =
-  | { type: 'item'; item: Item; isTemplate?: boolean; /** Set when the item is itself a follow-on; null = dangling link. */ predecessor?: Item | null; followons?: Item[] }
+  | { type: 'item'; item: Item; isTemplate?: boolean; /** Set when the item is itself a follow-on; null = dangling link. */ predecessor?: Item | null; followons?: Item[]; /** Set by cancel on a plain item (§10.57): the day its snapshot entry landed. */ snapshotDate?: string }
   | { type: 'done'; item: Item; snapshotDate: string; alreadyDone: boolean; materialized: boolean }
   | { type: 'items'; items: Item[]; templates?: Item[] }
   | { type: 'floating'; date: string; items: Item[] }
@@ -57,8 +57,10 @@ export async function dispatch(store: Store, cmd: Command, ctx: Ctx): Promise<Co
       const r = await handleDone(store, cmd, ctx)
       return { type: 'done', item: r.item, snapshotDate: r.snapshotDate, alreadyDone: r.alreadyDone, materialized: r.materialized }
     }
-    case 'cancel':
-      return { type: 'item', item: await handleCancel(store, cmd, ctx) }
+    case 'cancel': {
+      const r = await handleCancel(store, cmd, ctx)
+      return { type: 'item', item: r.item, ...(r.snapshotDate !== undefined ? { snapshotDate: r.snapshotDate } : {}) }
+    }
     case 'edit':
       return { type: 'item', item: await handleEdit(store, cmd, ctx) }
     case 'schedule':
