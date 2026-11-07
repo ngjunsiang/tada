@@ -12,7 +12,7 @@ import type {
 } from '../types.js'
 import { CommandError } from '../errors.js'
 import { dayOf } from '../time.js'
-import { entryAt, type LocalDate } from '../types.js'
+import type { LocalDate } from '../types.js'
 import { occurrencesOnDay } from '../recurrence.js'
 import { resolveAny } from '../resolve.js'
 
@@ -63,7 +63,7 @@ export async function dayView(store: Store, day: LocalDate): Promise<ListDayResu
     )
   const occurrences = await occurrencesOnDay(store, day)
   const snap = await store.getSnapshot(day)
-  const done = [...(snap?.entries ?? [])].sort((a, b) => entryAt(a).localeCompare(entryAt(b)))
+  const done = [...(snap?.entries ?? [])].sort((a, b) => a.at.localeCompare(b.at))
   return { date: day, scheduled, deferred, occurrences, done }
 }
 
@@ -196,7 +196,7 @@ export async function handleReview(store: Store, cmd: Command & { op: 'review' }
   }
 
   const snap = await store.getSnapshot(date)
-  const done = [...(snap?.entries ?? [])].sort((a, b) => entryAt(a).localeCompare(entryAt(b)))
+  const done = [...(snap?.entries ?? [])].sort((a, b) => a.at.localeCompare(b.at))
 
   return {
     type: 'review',

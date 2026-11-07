@@ -148,9 +148,9 @@ refreshed via `POST /reload` after each run.
   weren't done auto-float back to the frame with a `recoveries` marker; missed
   events stay on their past day until a review says otherwise (PRD §6.2).
 - **Snapshots are append-only.** `done` and `cancel` (§10.57) each embed a
-  copy of the item into the day's snapshot — `outcome: 'done'` with
-  `completedAt`, or `outcome: 'cancelled'` with `cancelledAt` and the notes
-  carrying the decision's reasoning; done/cancelled items are frozen.
+  copy of the item into the day's snapshot — `outcome: 'done'|'cancelled'`
+  with `at` (the check-off, or the don't-do decision) and the notes carrying
+  the decision's reasoning; done/cancelled items are frozen.
 - **Imported items (`source: 'ticktick'`) are master-owned** for
   title/notes/tags: the CLI `tag` op conflicts on them, there is no `edit`
   command, and the card shows them with a "from ticktick" chip (PRD §10.26).

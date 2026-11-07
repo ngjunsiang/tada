@@ -53,7 +53,8 @@ const doneEntry = {
   uid: '0ae3c100-0000-4000-8000-000000000001',
   kind: 'task' as const,
   title: 'yesterday thing',
-  completedAt: `${YDAY}T18:00`,
+  outcome: 'done' as const,
+  at: `${YDAY}T18:00`,
   tags: [],
 }
 
@@ -357,7 +358,7 @@ describe('follow-on chain glyphs (§10.32)', () => {
       kind: 'task' as const,
       title: 'dropped yesterday thing',
       outcome: 'cancelled' as const,
-      cancelledAt: `${YDAY}T10:30`,
+      at: `${YDAY}T10:30`,
       tags: [],
     }
     apiMock.listDay.mockImplementation(async (day: string) => ({

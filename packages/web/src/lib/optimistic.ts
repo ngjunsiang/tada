@@ -84,7 +84,7 @@ export function applyOptimisticFocus(qc: QueryClient, uid: string, next: boolean
   return rollback
 }
 
-function entryFrom(item: Item, completedAt: string): SnapshotEntry {
+function entryFrom(item: Item, at: string): SnapshotEntry {
   return {
     uid: item.uid,
     kind: item.kind,
@@ -93,7 +93,7 @@ function entryFrom(item: Item, completedAt: string): SnapshotEntry {
     ...(item.start ? { start: item.start } : {}),
     ...(item.duration ? { duration: item.duration } : {}),
     outcome: 'done',
-    completedAt,
+    at,
     tags: item.tags,
   }
 }

@@ -39,7 +39,7 @@ function seededClient(): QueryClient {
       scheduled: [makeItem({ uid: 'cccc5555-slotted-today', start: `${TODAY}T09:00`, title: 'slotted today' })],
       deferred: [],
       occurrences: [],
-      done: [{ uid: 'eeee2222-already-done', kind: 'task', title: 'earlier', completedAt: `${TODAY}T08:00`, tags: [] }],
+      done: [{ uid: 'eeee2222-already-done', kind: 'task', title: 'earlier', outcome: 'done', at: `${TODAY}T08:00`, tags: [] }],
     },
   }
   const other: DayResult = {
@@ -70,7 +70,7 @@ describe('applyOptimisticDone', () => {
     expect(today.day.scheduled.some((i) => i.uid === UID)).toBe(false)
     expect(today.day.done).toHaveLength(2)
     const preview = today.day.done.at(-1)!
-    expect(preview).toMatchObject({ uid: UID, title: makeItem().title, completedAt: NOW })
+    expect(preview).toMatchObject({ uid: UID, title: makeItem().title, at: NOW })
     expect(preview.start).toBeUndefined()
 
     const other = qc.getQueryData<DayResult>(['day', '2026-10-14'])!
@@ -94,7 +94,7 @@ describe('applyOptimisticDone', () => {
     const today = qc.getQueryData<DayResult>(['day', TODAY])!
     expect(today.day.scheduled).toHaveLength(0)
     expect(today.day.done).toHaveLength(1)
-    expect(today.day.done[0]).toMatchObject({ uid: slotUid, start: `${TODAY}T09:00`, duration: 'PT30M', completedAt: NOW })
+    expect(today.day.done[0]).toMatchObject({ uid: slotUid, start: `${TODAY}T09:00`, duration: 'PT30M', at: NOW })
     expect(rollback.map((r) => r.key)).toEqual([['day', TODAY]])
   })
 
@@ -115,7 +115,7 @@ describe('applyOptimisticDone', () => {
         scheduled: [],
         deferred: [],
         occurrences: [],
-        done: [{ uid: UID, kind: 'task', title: makeItem().title, completedAt: NOW, tags: [] }],
+        done: [{ uid: UID, kind: 'task', title: makeItem().title, outcome: 'done', at: NOW, tags: [] }],
       },
     })
     expect(applyOptimisticDone(qc, UID, NOW)).toEqual([])

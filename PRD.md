@@ -148,22 +148,25 @@ One file per local day, written when items resolve (complete, or are cancelled �
   "timeZone": "Asia/Singapore",
   "entries": [
     { "uid": "0192…", "kind": "task", "title": "Draft tada PRD",
-      "start": "2026-10-10T09:00", "duration": "PT1H", "outcome": "done",
-      "completedAt": "2026-10-10T16:45", "tags": ["writing"] }
+      "start": "2026-10-10T09:00", "duration": "PT1H",
+      "outcome": "done", "at": "2026-10-10T16:45", "tags": ["writing"] }
   ]
 }
 ```
 
 - Entries embed a **copy** of the item's fields at resolution time, so snapshots
   are self-contained and immune to later edits of the live item.
-- Every resolved item gets an entry, with `outcome` carrying how its story
-  ended (§10.57): `outcome: "done"` + `completedAt` (check-off time), or
-  `outcome: "cancelled"` + `cancelledAt` (the don't-do decision time) — deciding
-  not to carry something out is history the same way finishing it is, and the
-  item's notes at decision time ride along (the reasoning lives there). Entries
-  are exactly one of the two timestamps; entries written before §10.57 carry no
-  `outcome` and are all done. Series templates ending (§10.54) are not
-  occurrences — a cancelled template writes no entry.
+- Every resolved item gets an entry: `outcome` carries how its story ended —
+  `"done"` = carried out, `"cancelled"` = decided not to — and `at` is the
+  resolution time (the check-off, or the don't-do decision). Deciding not to
+  carry something out is history the same way finishing it is, and the item's
+  notes at decision time ride along (the reasoning lives there). One timestamp,
+  meaning selected by `outcome` (§10.58 collapsed §10.57's original
+  two-timestamp shape while history was one day old; the backfill script
+  migrates older files, and a restored pre-collapse backup needs it re-run).
+  Entries written before §10.57 carry no `outcome` and are all done. Series
+  templates ending (§10.54) are not occurrences — a cancelled template writes
+  no entry.
 
 ### 5.4 Storage layout
 
@@ -794,7 +797,8 @@ uncovered) — track that separately in the sysadmin repo.
 
 | 56 | The item log folds at the card foot | The detail card spent two prime mid-card slots on history the card is almost never opened for — always-open sections between follow-ons and notes: MOVED (every `from → to (moved <timestamp>)` reschedule row) and FLOATED AFTER MIDNIGHT (every `↩ was <missed slot>` recovery row). Both now fold into one collapsed `<details>` at the **foot of the card** — the last section before the uid/copy-link line, below every actionable section — summarized as **`ITEM LOG (N)`** (N = recoveries + reschedules) in the section-heading style with the fold marker as the only affordance, the count keeping the log discoverable without spending the space; the name says what the section is: a log of what happened to the item, not its current state (the schedule section above already shows the current slot). Inside, the two trails merge into one **chronological log, oldest first** — a recovery's timestamp is the missed slot it floated out of, a reschedule's is the move's `at` — and rows keep their exact prior renderings (`↩ was` / `→ … (moved …)`). Native `<details>`/`<summary>`, no state, no render cost when absent (no history of either kind → no fold at all). Shipped as `v2026.11.06` (moved only), same-day `v2026.11.06.1` folded recoveries in and renamed the section. Tests 219→222 web (fold closed by default + opens on summary click + sits at the foot before the uid line + merged rows in chronological order + lone-reschedule fold; no fold without history). |
 
-| 57 | Cancelled items enter the snapshot | Snapshots were "finished work only" — the v0.1 rule (§5.3) left a don't-do decision with no day-anchored record: the cancelled item file kept `status: 'cancelled'` (and stayed reachable via review rows and search's item lane) but nothing appeared in the day's done rail, the review done-section, or search's snapshot lane, so "why did I decide not to do this" lived only in an item file found by explicit lookup. Reversed (user decision 2026-11-07): `cancel` now appends the item's snapshot entry on the decision day, exactly like `done` — `SnapshotEntrySchema` gains `outcome: 'done'|'cancelled'` (default `done` covers every pre-existing entry; no backfill) and the required `completedAt` becomes an exactly-one invariant over `completedAt` (check-off time) / `cancelledAt` (decision time), so a cancelled entry honestly says *when I decided not to*, never *when I completed*; notes ride along either way, since the decision's reasoning lives there. Scope lines: templates ending a series (§10.54) are not occurrences and write no entry; the freeze rules and append-only immutability are untouched (cancel stays frozen-after, so an item can only ever contribute one entry, and `appendSnapshotEntries`' uid dedupe makes a repeat append a no-op); the TickTick sync never cancels tada-side, so `handleCancel` remains the single write path. Consumers gained outcome awareness rather than blind rows: the web day rail and the review done-section render cancelled entries struck-through under the ✗ mark (done keep ✓), the CLI entry line reads `cancelled <time>` instead of `done <time>`, search snapshot hits mark cancelled, and all time sort/display goes through a shared `entryAt` helper (`completedAt ?? cancelledAt`) so done and cancelled interleave by time honestly. |
+| 57 | Cancelled items enter the snapshot | Snapshots were "finished work only" — the v0.1 rule (§5.3) left a don't-do decision with no day-anchored record: the cancelled item file kept `status: 'cancelled'` (and stayed reachable via review rows and search's item lane) but nothing appeared in the day's done rail, the review done-section, or search's snapshot lane, so "why did I decide not to do this" lived only in an item file found by explicit lookup. Reversed (user decision 2026-11-07): `cancel` now appends the item's snapshot entry on the decision day, exactly like `done` — `SnapshotEntrySchema` gains `outcome: 'done'|'cancelled'` (default `done` covers every pre-existing entry; no backfill) and the required `completedAt` becomes an exactly-one invariant over `completedAt` (check-off time) / `cancelledAt` (decision time), so a cancelled entry honestly says *when I decided not to*, never *when I completed*; notes ride along either way, since the decision's reasoning lives there. Scope lines: templates ending a series (§10.54) are not occurrences and write no entry; the freeze rules and append-only immutability are untouched (cancel stays frozen-after, so an item can only ever contribute one entry, and `appendSnapshotEntries`' uid dedupe makes a repeat append a no-op); the TickTick sync never cancels tada-side, so `handleCancel` remains the single write path. Consumers gained outcome awareness rather than blind rows: the web day rail and the review done-section render cancelled entries struck-through under the ✗ mark (done keep ✓), the CLI entry line reads `cancelled <time>` instead of `done <time>`, search snapshot hits mark cancelled, and all time sort/display goes through a shared `entryAt` helper (`completedAt ?? cancelledAt`) so done and cancelled interleave by time honestly. (The two-timestamp shape was collapsed one day later → §10.58.) |
+| 58 | The entry timestamps collapse: `outcome` + `at` | §10.57 shipped a two-timestamp entry (`completedAt` XOR `cancelledAt`, plus `outcome`) — with one day of cancelled-entry history, the user called the relook early on purpose: "collapse now, while the backfill is still cheap; with a long history the decision becomes expensive." Both timestamps named the same fact (when the item resolved) with `outcome` already selecting the meaning, so the entry now carries a single required `at` — check-off time for done, don't-do decision time for cancelled — and the exactly-one invariant dissolved with the fields it guarded; the `entryAt()` bridge helper went with them (consumers read `e.at` directly; a future outcome kind is an enum value, not a schema change). The rename is a one-time data migration: `scripts/backfill-snapshot-at.mjs` rewrites every snapshot file in place (idempotent — entries already carrying `at` are validated and skipped; entries carrying no timestamp fail loudly), run with serve stopped, then serve restarted on the new binary. A pre-collapse backup restored onto the new binary needs the script re-run for those days. Item-level `completedAt` is untouched: a cancelled item's frozen `updatedAt` remains its decision time, and no code path queries an item-level cancel timestamp. |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 

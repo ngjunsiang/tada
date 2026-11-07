@@ -71,35 +71,26 @@ export const ItemSchema = z.object({
 })
 export type Item = z.infer<typeof ItemSchema>
 
-export const SnapshotEntrySchema = z
-  .object({
-    uid: Uid,
-    kind: Kind,
-    title: z.string(),
-    notes: z.string().optional(),
-    start: NaiveDateTime.optional(),
-    duration: IsoDuration.optional(),
-    /** How the item's story ended (§10.57): 'done' = carried out, 'cancelled'
-     *  = decided not to carry it out. Default 'done' covers entries written
-     *  before §10.57 — those are all done. */
-    outcome: z.enum(['done', 'cancelled']).default('done'),
-    /** Check-off time (outcome 'done'). */
-    completedAt: NaiveDateTime.optional(),
-    /** Don't-do decision time (outcome 'cancelled'). */
-    cancelledAt: NaiveDateTime.optional(),
-    tags: z.array(z.string()).default([]),
-  })
-  .refine((e) => (e.completedAt !== undefined) !== (e.cancelledAt !== undefined), {
-    error: 'snapshot entry carries exactly one of completedAt / cancelledAt',
-  })
+export const SnapshotEntrySchema = z.object({
+  uid: Uid,
+  kind: Kind,
+  title: z.string(),
+  notes: z.string().optional(),
+  start: NaiveDateTime.optional(),
+  duration: IsoDuration.optional(),
+  /** How the item's story ended (§10.57): 'done' = carried out, 'cancelled'
+   *  = decided not to carry it out. Default 'done' covers entries written
+   *  before §10.57 — those are all done. A future outcome kind is a new
+   *  enum value, not a new timestamp field (§10.58). */
+  outcome: z.enum(['done', 'cancelled']).default('done'),
+  /** The resolution time: the check-off for done, the don't-do decision for
+   *  cancelled. One field, meaning selected by `outcome` (§10.58 collapse —
+   *  the pre-§10.58 two-timestamp shape is migrated by
+   *  scripts/backfill-snapshot-at.mjs). */
+  at: NaiveDateTime,
+  tags: z.array(z.string()).default([]),
+})
 export type SnapshotEntry = z.infer<typeof SnapshotEntrySchema>
-
-/** The entry's resolution time — completedAt for done, cancelledAt for
- *  cancelled (§10.57); the schema guarantees exactly one exists. Powers every
- *  sort/display so done and cancelled interleave by time honestly. */
-export function entryAt(e: SnapshotEntry): string {
-  return e.completedAt ?? e.cancelledAt!
-}
 
 export const SnapshotSchema = z.object({
   date: LocalDateSchema,
