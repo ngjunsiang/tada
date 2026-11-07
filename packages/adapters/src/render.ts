@@ -1,5 +1,5 @@
-import type { CommandResult, Item, Occurrence, ReviewReport, SearchHit } from '@tada/core'
-import { formatDurationHuman } from '@tada/core'
+import type { CommandResult, Item, Occurrence, ReviewReport, SearchHit, SnapshotEntry } from '@tada/core'
+import { entryAt, formatDurationHuman } from '@tada/core'
 
 const useColor = process.stdout.isTTY === true && !process.env.NO_COLOR
 const c = (code: string, s: string): string => (useColor ? `\x1b[${code}m${s}\x1b[0m` : s)
@@ -50,9 +50,12 @@ function occurrenceLine(o: Occurrence): string {
   return `${dim(`↻ ${uid8(o.templateUid)}`)}  ${o.title}  ${dim(`${o.start.replace('T', ' ')}${dur}`)}`
 }
 
-function entryLine(e: { uid: string; title: string; completedAt: string; tags: string[] }): string {
+function entryLine(e: SnapshotEntry): string {
   const tags = e.tags.length ? `  ${dim(e.tags.map((t) => `#${t}`).join(' '))}` : ''
-  return `${dim(uid8(e.uid))}  ${green('[x]')} ${dim(e.title)}  ${dim(`done ${e.completedAt.replace('T', ' ')}`)}${tags}`
+  if (e.outcome === 'cancelled') {
+    return `${dim(uid8(e.uid))}  ${red('✗')} ${dim(e.title)}  ${dim(`cancelled ${entryAt(e).replace('T', ' ')}`)}${tags}`
+  }
+  return `${dim(uid8(e.uid))}  ${green('[x]')} ${dim(e.title)}  ${dim(`done ${entryAt(e).replace('T', ' ')}`)}${tags}`
 }
 
 function section(title: string, lines: string[]): string[] {
@@ -60,7 +63,7 @@ function section(title: string, lines: string[]): string[] {
   return [bold(title), ...lines.map((l) => `  ${l}`), '']
 }
 
-function renderDayParts(day: { scheduled: Item[]; deferred?: Item[]; occurrences: Occurrence[]; done: { uid: string; title: string; completedAt: string; tags: string[] }[] }, opts: { skipDeferred?: boolean } = {}): string[] {
+function renderDayParts(day: { scheduled: Item[]; deferred?: Item[]; occurrences: Occurrence[]; done: SnapshotEntry[] }, opts: { skipDeferred?: boolean } = {}): string[] {
   const out: string[] = []
   out.push(...section(`scheduled (${day.scheduled.length})`, day.scheduled.map(itemLine)))
   if (day.occurrences.length > 0) {
@@ -118,7 +121,10 @@ function renderReview(report: ReviewReport): string[] {
 function renderSearchHits(hits: SearchHit[]): string[] {
   return hits.map((h) => {
     const where = h.source === 'snapshot' ? `${h.source} ${h.date}` : h.source
-    return `${dim(`[${where}]`)} ${dim(uid8(h.uid))}  ${h.title}`
+    // §10.57: cancelled snapshot hits carry the ✗ so a don't-do decision
+    // doesn't pose as finished work in search results
+    const mark = h.entry?.outcome === 'cancelled' ? `${red('✗')} ` : ''
+    return `${dim(`[${where}]`)} ${dim(uid8(h.uid))}  ${mark}${h.title}`
   })
 }
 
@@ -128,6 +134,7 @@ export function renderResult(result: CommandResult): string {
       const head = result.isTemplate ? bold('series template') : null
       const lines = result.item.notes ? [itemLine(result.item), '', ...result.item.notes.split('\n').map((l) => dim(`  ${l}`))] : [itemLine(result.item)]
       const chain: string[] = []
+      if (result.snapshotDate !== undefined) chain.push(green(`→ snapshot ${result.snapshotDate}`))
       if (result.predecessor === null) {
         chain.push(`${dim('after:')} ${dim('(missing item)')}`)
       } else if (result.predecessor) {

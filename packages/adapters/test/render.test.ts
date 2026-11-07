@@ -39,3 +39,21 @@ test('today render: no deferred section — the frame section already holds them
   // exactly once: the frame listing, not doubled by a day section
   assert.equal(text.split(d.uid.slice(0, 8)).length - 1, 1)
 })
+
+test('day render: cancelled entries read as decisions, not dones (§10.57)', async () => {
+  const store = new InMemoryStore()
+  const t = await add(store, 'Cancel me', { notes: 'no longer needed' })
+  const c = await dispatch(store, { op: 'cancel', args: { ref: t.uid } } as never, ctx)
+  // cancel reports where its entry landed, like done does
+  if (c.type !== 'item') throw new Error('bad type')
+  assert.equal(c.snapshotDate, '2026-10-10')
+  assert.match(renderResult(c), /→ snapshot 2026-10-10/)
+
+  const day = await dispatch(store, { op: 'list', args: { day: '2026-10-10' } } as never, ctx)
+  if (day.type !== 'day') throw new Error('bad type')
+  const text = renderResult(day)
+  assert.match(text, /done \(1\)/)
+  assert.match(text, /✗ Cancel me/)
+  assert.match(text, /cancelled 2026-10-10 21:30/)
+  assert.doesNotMatch(text, /done 2026-10-10 21:30/)
+})

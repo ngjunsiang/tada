@@ -59,6 +59,38 @@ test('snapshot append is idempotent per uid', async () => {
   assert.equal(await store.getSnapshot('2026-10-11'), null)
 })
 
+test('snapshot outcome (§10.57): legacy rows read as done, cancelled rows round-trip', async () => {
+  const { store, dir } = await tmpStore()
+  // a pre-§10.57 file on disk: no outcome key anywhere
+  await fs.mkdir(path.join(dir, 'snapshots'), { recursive: true })
+  const legacyUid = newUid()
+  await fs.writeFile(
+    path.join(dir, 'snapshots', '2026-10-10.json'),
+    JSON.stringify({
+      date: '2026-10-10',
+      timeZone: 'Asia/Singapore',
+      entries: [{ uid: legacyUid, kind: 'task', title: 'Old done', completedAt: '2026-10-10T09:00', tags: [] }],
+    }),
+  )
+  const snap = await store.getSnapshot('2026-10-10')
+  assert.ok(snap)
+  assert.equal(snap.entries[0].outcome, 'done')
+  assert.equal(snap.entries[0].cancelledAt, undefined)
+
+  // a cancelled entry round-trips with outcome + cancelledAt, completedAt absent
+  await store.appendSnapshotEntries(
+    '2026-10-10',
+    [{ uid: newUid(), kind: 'task', title: 'Dropped', outcome: 'cancelled', cancelledAt: '2026-10-10T18:04', tags: [] }],
+    'Asia/Singapore',
+  )
+  const back = await store.getSnapshot('2026-10-10')
+  assert.ok(back)
+  const dropped = back.entries.find((e) => e.title === 'Dropped')
+  assert.equal(dropped?.outcome, 'cancelled')
+  assert.equal(dropped?.cancelledAt, '2026-10-10T18:04')
+  assert.equal(dropped?.completedAt, undefined)
+})
+
 test('files are pretty-printed JSON and no temp files leak', async () => {
   const { store, dir } = await tmpStore()
   await store.putItem(fakeItem())
