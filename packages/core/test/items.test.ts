@@ -176,6 +176,39 @@ test('done on an event is rejected', async () => {
   await expectThrows(() => run(store, { op: 'done', args: { ref: e.uid } }), 'event')
 })
 
+test('cancel writes a snapshot entry carrying the decision notes (§10.57)', async () => {
+  const store = new InMemoryStore()
+  const t = await addItem(store, 'Deep clean garage', {
+    notes: 'too hot this week — redo in December',
+    tags: ['home'],
+  })
+  const r = await run(store, { op: 'cancel', args: { ref: t.uid.slice(0, 8) } }, makeCtx('2026-10-10T18:04'))
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.snapshotDate, '2026-10-10')
+
+  const day = await run(store, { op: 'list', args: { day: '2026-10-10' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.done.length, 1)
+  assert.equal(day.day.done[0].title, 'Deep clean garage')
+  assert.equal(day.day.done[0].outcome, 'cancelled')
+  assert.equal(day.day.done[0].cancelledAt, '2026-10-10T18:04')
+  assert.equal(day.day.done[0].completedAt, undefined)
+  assert.equal(day.day.done[0].notes, 'too hot this week — redo in December')
+  assert.deepEqual(day.day.done[0].tags, ['home'])
+
+  // frozen: one resolved item contributes exactly one entry
+  await expectThrows(() => run(store, { op: 'cancel', args: { ref: t.uid } }), 'frozen')
+})
+
+test('ending a series writes no snapshot entry (§10.57: templates are not occurrences)', async () => {
+  const store = new InMemoryStore()
+  const tpl = await addItem(store, 'Water plants', { rrule: 'FREQ=WEEKLY', start: '2026-10-05T08:00' })
+  await run(store, { op: 'cancel', args: { ref: tpl.uid } })
+  const day = await run(store, { op: 'list', args: { day: '2026-10-10' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.done.length, 0)
+})
+
 test('cancel keeps item in day history and freezes it', async () => {
   const store = new InMemoryStore()
   const e = await addItem(store, 'Dentist', { kind: 'event', start: '2026-10-10T14:00' })

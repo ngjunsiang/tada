@@ -1,9 +1,9 @@
 # tada
 
 A single-user, local-first todo app and journaling calendar. Every item — task
-or event — is a calendar-event record; finished work lands in immutable daily
-snapshots; not-yet-done work floats along with you day by day. See
-[PRD.md](PRD.md) for the full product spec.
+or event — is a calendar-event record; resolved work (done or deliberately
+dropped) lands in immutable daily snapshots; not-yet-done work floats along
+with you day by day. See [PRD.md](PRD.md) for the full product spec.
 
 **Status: v0.2 — core domain + CLI + serve + web/PWA.** Daily-driven since
 2026-10-11 (TickTick import complete, zero drift; the user runs it as an
@@ -68,6 +68,7 @@ tada list --floating | --day YYYY-MM-DD | --all [--tag …] [--json]
 tada schedule <uid> 2026-10-12 09:00          # out of the frame, onto the day
 tada done <uid>                               # task → snapshot entry
 tada done <series-uid>@2026-10-11T09:00       # materializes the occurrence
+tada cancel <uid>                             # task/event → snapshot entry with the don't-do decision (§10.57); a series template → series ends
 tada defer <uid> 2026-11-01                   # hidden until that date
 tada focus <uid>                              # pin to top of the frame
 tada notify <uid> --on                        # web-push reminder at start
@@ -146,8 +147,10 @@ refreshed via `POST /reload` after each run.
 - **Rollover** runs on every command: scheduled tasks from earlier days that
   weren't done auto-float back to the frame with a `recoveries` marker; missed
   events stay on their past day until a review says otherwise (PRD §6.2).
-- **Snapshots are append-only.** `done` embeds a copy of the item into the
-  day's snapshot; done/cancelled items are frozen.
+- **Snapshots are append-only.** `done` and `cancel` (§10.57) each embed a
+  copy of the item into the day's snapshot — `outcome: 'done'` with
+  `completedAt`, or `outcome: 'cancelled'` with `cancelledAt` and the notes
+  carrying the decision's reasoning; done/cancelled items are frozen.
 - **Imported items (`source: 'ticktick'`) are master-owned** for
   title/notes/tags: the CLI `tag` op conflicts on them, there is no `edit`
   command, and the card shows them with a "from ticktick" chip (PRD §10.26).

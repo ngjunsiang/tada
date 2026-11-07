@@ -42,7 +42,7 @@ Replaces the user's TickTick (migration source, see §10.15).
   invisible.
 - Focus flag: item pinned to the top of the floating frame.
 - Daily review: confirm happened / cancel / reschedule events; tasks complete via checkbox.
-- Immutable daily snapshots of finished items.
+- Immutable daily snapshots of resolved items — finished, or deliberately not carried out (§10.57).
 - Recurring items (RRULE) with materialized per-occurrence UUIDs.
 - Full-text search and tags.
 - CLI with JSON output — the scripting and migration surface.
@@ -65,7 +65,7 @@ Replaces the user's TickTick (migration source, see §10.15).
 | **Focus** | Flag on floating items; sorts them to the top of the frame. |
 | **Series** | A template item carrying a `recurrenceRule`. Rendered as upcoming occurrences. |
 | **Review** | Per-day reconciliation pass: confirm, cancel, reschedule, float. |
-| **Snapshot** | Append-only per-day record of items completed that day. |
+| **Snapshot** | Append-only per-day record of items resolved that day — completed or cancelled (§10.57). |
 
 ## 5. Data model
 
@@ -139,7 +139,8 @@ Rules:
 
 ### 5.3 Snapshot record
 
-One file per local day, written when items complete; append-only:
+One file per local day, written when items resolve (complete, or are cancelled —
+§10.57); append-only:
 
 ```json
 {
@@ -147,16 +148,22 @@ One file per local day, written when items complete; append-only:
   "timeZone": "Asia/Singapore",
   "entries": [
     { "uid": "0192…", "kind": "task", "title": "Draft tada PRD",
-      "start": "2026-10-10T09:00", "duration": "PT1H",
+      "start": "2026-10-10T09:00", "duration": "PT1H", "outcome": "done",
       "completedAt": "2026-10-10T16:45", "tags": ["writing"] }
   ]
 }
 ```
 
-- Entries embed a **copy** of the item's fields at completion time, so snapshots
+- Entries embed a **copy** of the item's fields at resolution time, so snapshots
   are self-contained and immune to later edits of the live item.
-- Cancelled events are deliberately *not* snapshot entries (snapshot = finished
-  work only); they remain visible on the day's timeline via their own records.
+- Every resolved item gets an entry, with `outcome` carrying how its story
+  ended (§10.57): `outcome: "done"` + `completedAt` (check-off time), or
+  `outcome: "cancelled"` + `cancelledAt` (the don't-do decision time) — deciding
+  not to carry something out is history the same way finishing it is, and the
+  item's notes at decision time ride along (the reasoning lives there). Entries
+  are exactly one of the two timestamps; entries written before §10.57 carry no
+  `outcome` and are all done. Series templates ending (§10.54) are not
+  occurrences — a cancelled template writes no entry.
 
 ### 5.4 Storage layout
 
@@ -184,7 +191,7 @@ floating ──schedule──▶ scheduled ──done──▶ done (enters snap
    │                      ├─unschedule (manual, tasks)──▶ floating (slot cleared, no marker)
    │                      ├─review: reschedule──▶ scheduled (new slot + log)
    └─defer (appearAfter)─ ▴ off the frame until date, then on that day's rail
-                           └─review: didn't happen (events)──▶ cancelled
+                           └─cancel / review: didn't happen (events)──▶ cancelled (enters snapshot, §10.57)
 ```
 
 ### 6.2 Rollover (day boundary, local midnight)
@@ -202,12 +209,12 @@ Runs on first app/CLI activity after midnight, for the day(s) that passed:
 - Openable manually for today or any past day. Optional configurable evening
   prompt (in-UI banner only).
 - For each event on the day: **happened** (keep, `status: confirmed`) /
-  **didn't happen** (`status: cancelled`, stays in history) / **reschedule**
-  (move, append `reschedules` entry).
+  **didn't happen** (`status: cancelled`, snapshot entry with the decision
+  notes, §10.57) / **reschedule** (move, append `reschedules` entry).
 - For each task: done tasks are already snapshotted at check time; undone ones
   have auto-floated — review shows them for rescheduling or leaving afloat.
-- Floating tasks completed without ever being scheduled appear in the day's
-  "done today" list via their snapshot entry.
+- Floating tasks completed or cancelled without ever being scheduled appear in
+  the day's "done today" list via their snapshot entry.
 
 ### 6.4 Editability
 
@@ -634,7 +641,7 @@ tada done <uid>              # completes a task, writes snapshot entry
 tada done <uid>@<start>      # materializes + completes a series occurrence (§5.2)
 tada edit <uid> [--title …] [--notes …] [--rrule <rule>] [--start …] [--duration …]
                             # items: title/notes only; tada-created series: all fields (§10.54)
-tada cancel <uid>            # items; on a tada-created series template it ends the series (§10.54)
+tada cancel <uid>            # items leave a snapshot entry with the decision (§10.57); on a tada-created series template it ends the series (§10.54)
 tada schedule <uid> <when> [--duration …]
 tada unschedule <uid>         # tasks only: back to the frame, slot silently cleared
 tada defer <uid> <date>
@@ -733,7 +740,7 @@ uncovered) — track that separately in the sysadmin repo.
 | 4 | Recurrence | In v1, materialized per-occurrence UUIDs |
 | 5 | Rollover | Auto-float, marked recovered-from-schedule |
 | 6 | Missed events | `status: cancelled`, kept in history |
-| 7 | Snapshots | Finished items only, immutable |
+| 7 | Snapshots | Resolved items only — done + cancelled (cancelled since §10.57), immutable |
 | 8 | References | Plain links in v1 |
 | 9 | Floating frame | Always visible, anchored at the timeline's center (§7.2) |
 | 10 | Review trigger | Manual, any day + optional configurable evening prompt |
@@ -786,6 +793,8 @@ uncovered) — track that separately in the sysadmin repo.
 | 55 | Make recurring: an item becomes its series' first occurrence | §10.54 left the natural gesture missing — you could only create a series fresh from the day ＋ form, so an already-created item ("Eat grapes") had no path to becoming recurring. The `add` op gained `adopt <ref>` (with `--rrule`, never with follow-ons): the template is written from the op's args as usual, anchored at the adopted item's slot when no explicit start is given, and the item itself is stamped `recurrenceOf` — it keeps its identity, slot, tags, and history, stays fully editable, and its start suppresses the template's virtual twin on that day via the existing `materializedStarts` dedupe (no duplicate row, nothing rewritten, no cancelled husk). A floating adopted item gains the anchor slot so the suppression applies. Guard lines mirror the edit op's freeze rules plus one: templates are not adoptable (already a series), and an item already carrying `recurrenceOf` conflicts — the link is one-way for now (un-adoption = decide-on-live). Web: the detail card of any open tada-created, unlinked item gains **↻ make recurring…** — a form that **shares the schedule section's slot** (anchor day · time · duration are that section's inputs — no duplicate row; events, which have no schedule section, carry the anchor row inside the form) plus the rule picker with preview and `make it repeat`, posting the single adopt op; the toast reads "recurring — this card is now its first occurrence" and the refetch wave lights up the `occurrence of` meta on the same card. CLI: `tada add "title" --rrule … --adopt <ref>`. Tests 67→70 core (adopt happy path with anchor defaulting + no-duplicate-day, floating item gains the slot, ticktick/done/cancelled/linked/template/missing-rrule guards with the plain item untouched) and 213→218 web (affordance + seeded form + full posted args, floating anchor defaults to today, ticktick/linked/done exclusions); live e2e on the deployed build (scheduled item → make recurring weekly → item renders as first occurrence with no duplicate, later days generate, template edit follows) |
 
 | 56 | The item log folds at the card foot | The detail card spent two prime mid-card slots on history the card is almost never opened for — always-open sections between follow-ons and notes: MOVED (every `from → to (moved <timestamp>)` reschedule row) and FLOATED AFTER MIDNIGHT (every `↩ was <missed slot>` recovery row). Both now fold into one collapsed `<details>` at the **foot of the card** — the last section before the uid/copy-link line, below every actionable section — summarized as **`ITEM LOG (N)`** (N = recoveries + reschedules) in the section-heading style with the fold marker as the only affordance, the count keeping the log discoverable without spending the space; the name says what the section is: a log of what happened to the item, not its current state (the schedule section above already shows the current slot). Inside, the two trails merge into one **chronological log, oldest first** — a recovery's timestamp is the missed slot it floated out of, a reschedule's is the move's `at` — and rows keep their exact prior renderings (`↩ was` / `→ … (moved …)`). Native `<details>`/`<summary>`, no state, no render cost when absent (no history of either kind → no fold at all). Shipped as `v2026.11.06` (moved only), same-day `v2026.11.06.1` folded recoveries in and renamed the section. Tests 219→222 web (fold closed by default + opens on summary click + sits at the foot before the uid line + merged rows in chronological order + lone-reschedule fold; no fold without history). |
+
+| 57 | Cancelled items enter the snapshot | Snapshots were "finished work only" — the v0.1 rule (§5.3) left a don't-do decision with no day-anchored record: the cancelled item file kept `status: 'cancelled'` (and stayed reachable via review rows and search's item lane) but nothing appeared in the day's done rail, the review done-section, or search's snapshot lane, so "why did I decide not to do this" lived only in an item file found by explicit lookup. Reversed (user decision 2026-11-07): `cancel` now appends the item's snapshot entry on the decision day, exactly like `done` — `SnapshotEntrySchema` gains `outcome: 'done'|'cancelled'` (default `done` covers every pre-existing entry; no backfill) and the required `completedAt` becomes an exactly-one invariant over `completedAt` (check-off time) / `cancelledAt` (decision time), so a cancelled entry honestly says *when I decided not to*, never *when I completed*; notes ride along either way, since the decision's reasoning lives there. Scope lines: templates ending a series (§10.54) are not occurrences and write no entry; the freeze rules and append-only immutability are untouched (cancel stays frozen-after, so an item can only ever contribute one entry, and `appendSnapshotEntries`' uid dedupe makes a repeat append a no-op); the TickTick sync never cancels tada-side, so `handleCancel` remains the single write path. Consumers gained outcome awareness rather than blind rows: the web day rail and the review done-section render cancelled entries struck-through under the ✗ mark (done keep ✓), the CLI entry line reads `cancelled <time>` instead of `done <time>`, search snapshot hits mark cancelled, and all time sort/display goes through a shared `entryAt` helper (`completedAt ?? cancelledAt`) so done and cancelled interleave by time honestly. |
 
 ## 11. Defaults assumed (not explicitly confirmed)
 

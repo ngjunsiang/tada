@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ReviewEventRow } from '@tada/core'
+import { entryAt } from '@tada/core'
 import { Button, Chip, Input } from './ui/index.js'
 import { useReview, useTadaMutation } from '../hooks.js'
 import { api } from '../lib/api.js'
@@ -104,8 +105,11 @@ export function ReviewView({ date, embedded = false }: { date: string; embedded?
         {done.length === 0 && <div className="empty">nothing recorded</div>}
         {done.map((e) => (
           <div key={e.uid} className="review-row">
-            <span className="review-time">{hhmm(e.completedAt)}</span>
-            <span className="review-title">✓ {e.title}</span>
+            <span className="review-time">{hhmm(entryAt(e))}</span>
+            {/* §10.57: cancelled decisions ride the snapshot too — ✗ + strike, not the done ✓ */}
+            <span className={`review-title ${e.outcome === 'cancelled' ? 'strike' : ''}`}>
+              {e.outcome === 'cancelled' ? '✗' : '✓'} {e.title}
+            </span>
             <span className="done-tags">{e.tags.slice(0, 3).map((t) => (
               <Chip key={t} tag>#{t}</Chip>
             ))}</span>
