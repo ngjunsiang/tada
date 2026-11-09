@@ -21,20 +21,16 @@
 
 /* quiet: the default bordered control (mini in the old css) */
 .ui-btn--quiet { border-color: var(--line); background: var(--panel); color: var(--muted); }
-.ui-btn--quiet:not(:disabled):hover,
 .ui-btn--quiet.is-active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 
 /* primary: the one accent-filled action per surface */
 .ui-btn--primary { border-color: var(--accent); background: var(--accent); color: var(--on-fill); }
-.ui-btn--primary:not(:disabled):hover { filter: brightness(1.08); }
 
 /* danger: destructive intent, outline only until pressed */
 .ui-btn--danger { border-color: var(--bad); color: var(--bad); background: transparent; }
-.ui-btn--danger:not(:disabled):hover { background: var(--bad-soft); }
 
 /* ghost: borderless — icon actions living inside cards */
 .ui-btn--ghost { color: var(--muted); }
-.ui-btn--ghost:not(:disabled):hover { color: var(--accent); background: var(--accent-soft); }
 /* active = selected (rule picker's lit chips/presets) — mirrors the quiet rule;
    without it the picker's ghost buttons carry the class but never show it */
 .ui-btn--ghost.is-active { color: var(--accent); background: var(--accent-soft); }
@@ -46,7 +42,6 @@
 /* focus star: the one gold, stateful icon button (off = faint) */
 .ui-btn.star { color: var(--faint); font-size: var(--fs-base); background: none; }
 .ui-btn.star.on { color: var(--gold); }
-.ui-btn.star:not(:disabled):hover { color: var(--gold); background: transparent; }
 
 /* --- Check (the done checkbox) --- */
 .ui-check {
@@ -56,9 +51,7 @@
   background: var(--panel); color: var(--good);
   font: inherit; font-size: var(--fs-sm); line-height: 1; cursor: pointer;
 }
-.ui-check:hover { border-color: var(--good); }
 .ui-check:disabled { opacity: 0.4; cursor: default; }
-.ui-check:disabled:hover { border-color: var(--muted); }
 .ui-check.is-on { background: var(--good); border-color: var(--good); color: var(--on-fill); }
 
 /* --- Chip --- */
@@ -91,7 +84,7 @@
   color: var(--muted); padding: 0 var(--sp-4); line-height: 1.4; cursor: pointer;
   font: inherit; font-size: var(--fs-sm);
 }
-.ui-tag--add:hover, .ui-tag--add:focus-visible { color: var(--accent); border-color: var(--accent); }
+.ui-tag--add:focus-visible { color: var(--accent); border-color: var(--accent); }
 
 /* inline remove × inside a chip (tag housekeeping in the detail card) */
 .ui-chip-x {
@@ -99,7 +92,7 @@
   color: inherit; font: inherit; font-size: var(--fs-sm); line-height: 1;
   cursor: pointer; opacity: 0.55; border-radius: var(--r-sm);
 }
-.ui-chip-x:hover, .ui-chip-x:focus-visible { opacity: 1; }
+.ui-chip-x:focus-visible { opacity: 1; }
 
 /* --- Card --- */
 .ui-card {
@@ -128,7 +121,6 @@
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ui-card-title.clickable { cursor: pointer; }
-.ui-card-title.clickable:hover { text-decoration: underline; text-decoration-color: var(--line); }
 .ui-card-title.grab { cursor: grab; user-select: none; }
 .ui-card-title.grab:active { cursor: grabbing; }
 .ui-card-title.focused { font-weight: 600; }
@@ -154,5 +146,24 @@ input.ui-field[type='date'] { padding: 0 var(--sp-2); }
   border: none; background: transparent; padding: var(--sp-3) var(--sp-7); border-radius: var(--r-md);
   cursor: pointer; font: inherit; font-size: var(--fs-body); color: var(--muted);
 }
-.ui-tab:hover { color: var(--ink); }
 .ui-tab.is-active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+
+/* --- hover affordances: hover-capable pointers only ---
+   Touch devices apply :hover on an element's FIRST tap and keep it until
+   the next tap, painting a fake state over the truth. On the rule picker's
+   ghost buttons that paint is byte-identical to the active fill, so every
+   toggle looked one press behind (2026-11-09 report). Hover styling exists
+   only where hover does; keyboard users keep :focus-visible. */
+@media (hover: hover) {
+  .ui-btn--quiet:not(:disabled):hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  .ui-btn--primary:not(:disabled):hover { filter: brightness(1.08); }
+  .ui-btn--danger:not(:disabled):hover { background: var(--bad-soft); }
+  .ui-btn--ghost:not(:disabled):hover { color: var(--accent); background: var(--accent-soft); }
+  .ui-btn.star:not(:disabled):hover { color: var(--gold); background: transparent; }
+  .ui-check:hover { border-color: var(--good); }
+  .ui-check:disabled:hover { border-color: var(--muted); }
+  .ui-tag--add:not(:disabled):hover { color: var(--accent); border-color: var(--accent); }
+  .ui-chip-x:hover { opacity: 1; }
+  .ui-card-title.clickable:hover { text-decoration: underline; text-decoration-color: var(--line); }
+  .ui-tab:hover { color: var(--ink); }
+}

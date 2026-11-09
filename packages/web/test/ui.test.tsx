@@ -44,6 +44,29 @@ describe('ui primitives', () => {
     expect(css).toMatch(/\.ui-btn--ghost\.is-active\s*\{[^}]*var\(--accent-soft\)/)
   })
 
+  it('every :hover style lives inside @media (hover: hover) — touch must only ever paint true state', () => {
+    // a touch device applies :hover on an element's FIRST tap and keeps it
+    // until the next tap; painted hover ≡ active fill made the rule picker's
+    // toggles look one press behind (2026-11-09 report). jsdom computes no
+    // CSS, so this is a brace-aware source scan of both stylesheets.
+    const cssOutsideMedia = (file: string) => {
+      const src = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', file), 'utf8')
+        .replace(/\/\*[^]*?\*\//g, '') // comments talk ABOUT hover; scan selectors only
+      let depth = 0
+      let out = ''
+      for (const ch of src) {
+        if (ch === '{') depth++
+        else if (ch === '}') depth--
+        else if (depth === 0) out += ch
+      }
+      return out
+    }
+    for (const file of ['components/ui/ui.css', 'styles.css']) {
+      expect(cssOutsideMedia(file), `${file} has :hover rules outside a media block`).not.toMatch(/:hover/)
+      expect(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', file), 'utf8')).toMatch(/@media \(hover: hover\)/)
+    }
+  })
+
   it('Chip: bordered by default, tones apply, count/tag are alternate shapes', () => {
     const { rerender } = render(<Chip>task</Chip>)
     const chip = screen.getByText('task')

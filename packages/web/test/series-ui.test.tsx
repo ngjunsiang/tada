@@ -226,6 +226,18 @@ describe('SeriesRulePicker', () => {
     expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR')
   })
 
+  it('tapping a lit weekdays fill collapses to the anchor weekday (a lit tap must do something visible)', () => {
+    const onChange = renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR', '2026-10-16')
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=1;BYDAY=FR')
+  })
+
+  it('tapping a lit last-day convenience returns monthly to the anchor day-of-month', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1')
+    fireEvent.click(screen.getByRole('button', { name: 'last day of month' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1')
+  })
+
   it('a work-week rule lights the fill and the weekly cadence, with Mon–Fri chips', () => {
     renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')
     expect(screen.getByRole('button', { name: 'weekdays' }).className).toContain('is-active')
