@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { Button, Card, Check, Chip, Input, Tab } from '../src/components/ui/index.js'
@@ -25,6 +28,20 @@ describe('ui primitives', () => {
     render(<Button variant="primary" disabled onClick={onClick}>add</Button>)
     fireEvent.click(screen.getByRole('button', { name: 'add' }))
     expect(onClick).not.toHaveBeenCalled()
+  })
+
+  it('Button: ghost active carries is-active, and ui.css styles it (jsdom computes no CSS — source-level guard)', () => {
+    render(<Button variant="ghost" active aria-label="Tu">Tu</Button>)
+    expect(screen.getByLabelText('Tu').className).toContain('is-active')
+
+    // the rule picker's chips/presets are ghost buttons whose lit state is the
+    // ONLY signal of what a series edit would save — a missing rule here made
+    // active options indistinguishable from idle ones (2026-11-09 report)
+    const css = readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'components', 'ui', 'ui.css'),
+      'utf8',
+    )
+    expect(css).toMatch(/\.ui-btn--ghost\.is-active\s*\{[^}]*var\(--accent-soft\)/)
   })
 
   it('Chip: bordered by default, tones apply, count/tag are alternate shapes', () => {

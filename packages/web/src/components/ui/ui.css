@@ -35,6 +35,9 @@
 /* ghost: borderless — icon actions living inside cards */
 .ui-btn--ghost { color: var(--muted); }
 .ui-btn--ghost:not(:disabled):hover { color: var(--accent); background: var(--accent-soft); }
+/* active = selected (rule picker's lit chips/presets) — mirrors the quiet rule;
+   without it the picker's ghost buttons carry the class but never show it */
+.ui-btn--ghost.is-active { color: var(--accent); background: var(--accent-soft); }
 
 /* pill shape for floating window pills (↑ older / ↓ later) */
 .ui-btn--pill { border-radius: var(--r-pill); }
