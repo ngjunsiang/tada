@@ -235,6 +235,7 @@ h4 {
 .tl-seriesrow .series-rule { margin-top: 0; gap: var(--sp-3); }
 .series-interval { width: 44px; }
 .series-freq, .series-weekdays { display: flex; align-items: center; gap: var(--sp-1); }
+.series-weekfill { margin-right: var(--sp-2); }
 .series-preview { flex-basis: 100%; margin: 0; color: var(--muted); font-size: var(--fs-sm); }
 .series-rule--custom { margin-top: var(--sp-4); }
 .series-rule--custom code { color: var(--ink); }

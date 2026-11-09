@@ -5,7 +5,7 @@ import type { Item, Occurrence } from '@tada/core'
 import { TimelineView, dayLabel } from '../src/components/TimelineView.js'
 import { ItemDetail } from '../src/components/ItemDetail.js'
 import { SeriesRulePicker } from '../src/components/SeriesRulePicker.js'
-import { weekdayCode, ruleFromPicked, parsePickedRule, nextOccurrences, isEveryWeekday } from '../src/lib/series.js'
+import { weekdayCode, ruleFromPicked, parsePickedRule, nextOccurrences, isWeekdayFill } from '../src/lib/series.js'
 import { addDays, todayLocal } from '../src/lib/time.js'
 import { api } from '../src/lib/api.js'
 
@@ -86,20 +86,22 @@ describe('series rule lib (§10.54)', () => {
       'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR',
       'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR',
       'FREQ=MONTHLY;INTERVAL=1',
+      'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1',
+      'FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1',
     ]
     for (const rule of rules) {
       expect(ruleFromPicked(parsePickedRule(rule)!)).toBe(rule)
     }
   })
 
-  it('isEveryWeekday pins the exact weekdays-preset shape (§10.59)', () => {
-    expect(isEveryWeekday(parsePickedRule('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')!)).toBe(true)
-    // the rule written however else never lights the preset
-    expect(isEveryWeekday(parsePickedRule('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR')!)).toBe(false)
-    expect(isEveryWeekday(parsePickedRule('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR,SA')!)).toBe(false)
-    expect(isEveryWeekday(parsePickedRule('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')!)).toBe(false)
-    expect(isEveryWeekday(parsePickedRule('FREQ=WEEKLY;INTERVAL=1')!)).toBe(false)
-    expect(isEveryWeekday({ freq: 'daily', interval: 1, byday: [] })).toBe(false)
+  it('isWeekdayFill tracks the weekday chips, whatever the interval (§10.60)', () => {
+    expect(isWeekdayFill(parsePickedRule('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')!)).toBe(true)
+    expect(isWeekdayFill(parsePickedRule('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR')!)).toBe(true)
+    // any other chip set never lights the fill
+    expect(isWeekdayFill(parsePickedRule('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR,SA')!)).toBe(false)
+    expect(isWeekdayFill(parsePickedRule('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')!)).toBe(false)
+    expect(isWeekdayFill(parsePickedRule('FREQ=WEEKLY;INTERVAL=1')!)).toBe(false)
+    expect(isWeekdayFill({ freq: 'daily', interval: 1, byday: [] })).toBe(false)
   })
 
   it('rules the presets cannot express parse to null', () => {
@@ -109,8 +111,12 @@ describe('series rule lib (§10.54)', () => {
     expect(parsePickedRule('FREQ=YEARLY')).toBeNull()
     expect(parsePickedRule('FREQ=WEEKLY;INTERVAL=0')).toBeNull()
     expect(parsePickedRule('garbage')).toBeNull()
+    // BYMONTHDAY is monthly-only, and only the last-day form is expressible
+    expect(parsePickedRule('FREQ=MONTHLY;BYMONTHDAY=15')).toBeNull()
+    expect(parsePickedRule('FREQ=WEEKLY;BYMONTHDAY=-1')).toBeNull()
     // a weekly rule without BYDAY is picker-expressible (anchor's weekday)
-    expect(parsePickedRule('FREQ=WEEKLY')).toEqual({ freq: 'weekly', interval: 1, byday: [] })
+    expect(parsePickedRule('FREQ=WEEKLY')).toEqual({ freq: 'weekly', interval: 1, byday: [], last: false })
+    expect(parsePickedRule('FREQ=MONTHLY;BYMONTHDAY=-1')).toEqual({ freq: 'monthly', interval: 1, byday: [], last: true })
   })
 
   it('daily preview steps by the interval', () => {
@@ -151,6 +157,24 @@ describe('series rule lib (§10.54)', () => {
       '2026-12-13',
     ])
   })
+
+  it('monthly-last preview takes each month-end, leap months included', () => {
+    expect(nextOccurrences({ freq: 'monthly', interval: 1, byday: [], last: true }, '2026-11-09', 3)).toEqual([
+      '2026-11-30',
+      '2026-12-31',
+      '2027-01-31',
+    ])
+    expect(nextOccurrences({ freq: 'monthly', interval: 1, byday: [], last: true }, '2027-12-15', 3)).toEqual([
+      '2027-12-31',
+      '2028-01-31',
+      '2028-02-29',
+    ])
+    expect(nextOccurrences({ freq: 'monthly', interval: 2, byday: [], last: true }, '2027-01-20', 3)).toEqual([
+      '2027-01-31',
+      '2027-03-31',
+      '2027-05-31',
+    ])
+  })
 })
 
 describe('SeriesRulePicker', () => {
@@ -178,16 +202,34 @@ describe('SeriesRulePicker', () => {
     expect(screen.getByRole('button', { name: 'Friday' }).className).toContain('is-active')
   })
 
-  it('the weekdays preset writes the work-week rule (§10.59)', () => {
-    const onChange = renderPicker('FREQ=DAILY;INTERVAL=1')
-    fireEvent.click(screen.getByRole('button', { name: 'repeats on weekdays' }))
-    expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')
+  it('the weekdays fill shows only in the weekly chip row (§10.60)', () => {
+    renderPicker('FREQ=DAILY;INTERVAL=1')
+    expect(screen.queryByRole('button', { name: 'weekdays' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'last day of month' })).toBeNull()
   })
 
-  it('a work-week rule lights the weekdays preset, not weekly, with Mon–Fri chips', () => {
+  it('monthly gains the last-day-of-month convenience (§10.60)', () => {
+    renderPicker('FREQ=MONTHLY;INTERVAL=1')
+    expect(screen.queryByRole('button', { name: 'weekdays' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'last day of month' })).toBeDefined()
+  })
+
+  it('the weekdays fill writes the work-week chips, keeping the interval', () => {
+    const weekly = renderPicker('FREQ=WEEKLY;INTERVAL=1', '2026-10-16')
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
+    expect(weekly).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')
+  })
+
+  it('the fill at interval 2 keeps every-N-weeks', () => {
+    const onChange = renderPicker('FREQ=WEEKLY;INTERVAL=2;BYDAY=FR')
+    fireEvent.click(screen.getByRole('button', { name: 'weekdays' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR')
+  })
+
+  it('a work-week rule lights the fill and the weekly cadence, with Mon–Fri chips', () => {
     renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')
-    expect(screen.getByRole('button', { name: 'repeats on weekdays' }).className).toContain('is-active')
-    expect(screen.getByRole('button', { name: 'repeats weekly' }).className).not.toContain('is-active')
+    expect(screen.getByRole('button', { name: 'weekdays' }).className).toContain('is-active')
+    expect(screen.getByRole('button', { name: 'repeats weekly' }).className).toContain('is-active')
     for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']) {
       expect(screen.getByRole('button', { name: day }).className).toContain('is-active')
     }
@@ -196,28 +238,39 @@ describe('SeriesRulePicker', () => {
     expect(screen.getByLabelText('upcoming occurrences preview').textContent).toContain('Tue 13 · Wed 14 · Thu 15')
   })
 
-  it('adding a weekend day drifts off the preset without breaking the rule', () => {
+  it('the fill tracks the chips, not the interval', () => {
+    renderPicker('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR')
+    expect(screen.getByRole('button', { name: 'weekdays' }).className).toContain('is-active')
+  })
+
+  it('adding a weekend day drifts off the fill without breaking the rule', () => {
     const onChange = renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')
     fireEvent.click(screen.getByRole('button', { name: 'Saturday' }))
     expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR,SA')
   })
 
-  it('dropping a weekday drifts off the preset without breaking the rule', () => {
+  it('dropping a weekday drifts off the fill likewise', () => {
     const onChange = renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')
     fireEvent.click(screen.getByRole('button', { name: 'Friday' }))
     expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH')
   })
 
-  it('bumping the interval drifts off the preset, chips kept', () => {
-    const onChange = renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR')
-    fireEvent.change(screen.getByLabelText('repeat interval'), { target: { value: '2' } })
-    expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU,WE,TH,FR')
+  it('the last-day convenience writes BYMONTHDAY=-1, interval kept', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1')
+    fireEvent.click(screen.getByRole('button', { name: 'last day of month' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1')
   })
 
-  it('tapping weekly while weekdays is lit collapses to the anchor weekday', () => {
-    const onChange = renderPicker('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,WE,TH,FR', '2026-10-16')
-    fireEvent.click(screen.getByRole('button', { name: 'repeats weekly' }))
-    expect(onChange).toHaveBeenCalledWith('FREQ=WEEKLY;INTERVAL=1;BYDAY=FR')
+  it('a BYMONTHDAY=-1 rule lights the convenience and previews month ends', () => {
+    renderPicker('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1', '2026-11-09')
+    expect(screen.getByRole('button', { name: 'last day of month' }).className).toContain('is-active')
+    expect(screen.getByLabelText('upcoming occurrences preview').textContent).toContain('Mon 30 · Thu 31 · Sun 31')
+  })
+
+  it('switching cadence resets the last-day flag back to the anchor day', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1')
+    fireEvent.click(screen.getByRole('button', { name: 'repeats monthly' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1')
   })
 
   it('an inexpressible rule renders read-only, no picker controls', () => {
@@ -225,6 +278,12 @@ describe('SeriesRulePicker', () => {
     expect(screen.getByText(/custom rule/)).toBeDefined()
     expect(screen.queryByLabelText('repeat interval')).toBeNull()
     expect(screen.queryByRole('button', { name: 'repeats weekly' })).toBeNull()
+  })
+
+  it('an inexpressible monthday still renders read-only', () => {
+    renderPicker('FREQ=MONTHLY;BYMONTHDAY=15')
+    expect(screen.getByText(/custom rule/)).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'last day of month' })).toBeNull()
   })
 })
 
