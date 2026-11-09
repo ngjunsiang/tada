@@ -81,7 +81,12 @@ export function SeriesRulePicker({
             variant="ghost"
             className="series-weekfill"
             active={isWeekdayFill(view)}
-            onClick={() => set({ ...view, byday: [...WORK_WEEK] })}
+            // a lit fill collapses to the anchor's single weekday — a tap on an
+            // already-lit control must do something visible (§10.59's collapse,
+            // lost when the preset became a fill in §10.60)
+            onClick={() =>
+              set(isWeekdayFill(view) ? { ...view, byday: [weekdayCode(anchorDay)] } : { ...view, byday: [...WORK_WEEK] })
+            }
           >
             weekdays
           </Button>
@@ -94,7 +99,12 @@ export function SeriesRulePicker({
       )}
       {view.freq === 'monthly' && (
         <span className="series-weekdays" role="group" aria-label="monthly options">
-          <Button size="xs" variant="ghost" active={view.last} onClick={() => set({ ...view, byday: [], last: true })}>
+          <Button
+            size="xs"
+            variant="ghost"
+            active={view.last}
+            onClick={() => set(view.last ? { ...view, last: false } : { ...view, byday: [], last: true })}
+          >
             last day of month
           </Button>
         </span>

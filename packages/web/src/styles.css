@@ -25,18 +25,15 @@ body {
 .zone { color: var(--muted); font-weight: 400; font-size: var(--fs-md); }
 .strike { text-decoration: line-through; color: var(--muted); }
 .clickable { cursor: pointer; }
-.clickable:hover { text-decoration: underline; text-decoration-color: var(--line); }
 .notes-ico { color: var(--accent); font-size: var(--fs-base); flex: none; line-height: 1; }
 .tt-mark { color: var(--muted); font-size: var(--fs-sm); flex: none; line-height: 1; }
 /* follow-on chain glyphs on timeline rows (§10.32) */
 .chain-mark { color: var(--muted); font-size: var(--fs-sm); flex: none; line-height: 1; }
 /* follow-on link editing (§10.35) */
 .follows-x { margin-left: var(--sp-4); background: none; border: none; padding: 0 var(--sp-2); color: var(--muted); font-size: var(--fs-md); line-height: 1; cursor: pointer; border-radius: var(--r-sm); }
-.follows-x:hover { color: var(--bad); }
 /* insert between (§10.53): same row-quiet styling as the detach ×, but the
    accent hover marks it as a creating action (the × removes) */
 .follows-insert { margin-left: var(--sp-4); background: none; border: none; padding: 0 var(--sp-2); color: var(--muted); font-size: var(--fs-md); line-height: 1.4; cursor: pointer; border-radius: var(--r-sm); text-decoration: underline dashed; text-underline-offset: 3px; }
-.follows-insert:hover { color: var(--accent); }
 .chain-linknone { text-decoration-style: dashed; }
 .detail-followbtns { display: inline-flex; gap: var(--sp-4); flex-wrap: wrap; }
 /* pick mode: a loud, persistent mode banner pinned below the topbar — the
@@ -168,7 +165,7 @@ h4 {
   font: inherit; font-size: var(--fs-md); color: var(--ink);
   padding: var(--sp-3) var(--sp-4); border-radius: var(--r-sm);
 }
-.tagadd-opt:hover, .tagadd-opt.is-hi { background: var(--bg); }
+.tagadd-opt.is-hi { background: var(--bg); }
 .tagadd-hint { font-size: var(--fs-sm); color: var(--muted); padding: var(--sp-3) var(--sp-4); }
 .detail-tags-note { font-size: var(--fs-sm); color: var(--muted); align-self: center; }
 .detail-meta { border-top: 1px solid var(--line); padding-top: var(--sp-3); }
@@ -178,7 +175,6 @@ h4 {
 .meta-value code { font-size: var(--fs-sm); background: var(--bg); padding: 1px var(--sp-2); border-radius: var(--r-sm); }
 /* follow-on chain links inside the detail card (§10.32) */
 .meta-link { background: none; border: none; padding: 0; font: inherit; color: var(--ink); text-decoration: underline; text-decoration-color: var(--line); cursor: pointer; text-align: left; overflow-wrap: anywhere; }
-.meta-link:hover { text-decoration-color: var(--ink); }
 .chain-state { color: var(--muted); font-size: var(--fs-sm); }
 .chain-missing { color: var(--muted); font-style: italic; }
 .detail-followadd { display: flex; gap: var(--sp-4); margin-top: var(--sp-3); align-items: center; }
@@ -276,7 +272,6 @@ h4 {
   text-align: left; cursor: pointer; color: var(--muted); font-size: var(--fs-md);
   display: flex; align-items: baseline; gap: var(--sp-2); white-space: nowrap;
 }
-.tl-daylabel:hover { color: var(--accent); }
 .tl-daycaret { font-size: 9px; }
 .tl-dayname { font-weight: 600; }
 /* weekend headers carry their own hue (§10.46, --weekend); today stays
@@ -332,7 +327,6 @@ h4 {
   color: var(--accent); font-size: var(--fs-md); font-weight: 600;
   padding: var(--sp-2) var(--sp-7); cursor: pointer; box-shadow: var(--shadow-2);
 }
-.tl-nowpill:hover { background: var(--accent-soft); }
 .tl-nowpill.top { top: var(--sp-5); }
 .tl-nowpill.bottom { bottom: var(--sp-8); }
 
@@ -468,4 +462,18 @@ h4 {
   .tl-more { padding: var(--sp-3) 20px; }
   .tl-addform .ui-field--sm[type='time'] { padding: 0 var(--sp-1); font-size: var(--fs-md); }
   .review-row { padding-left: var(--sp-6); padding-right: var(--sp-6); }
+}
+
+/* --- hover affordances: hover-capable pointers only ---
+   Touch applies :hover on first tap and keeps it there, painting a fake
+   state over the truth (the rule picker's toggles looked one press
+   behind); see ui.css for the full note. */
+@media (hover: hover) {
+  .clickable:hover { text-decoration: underline; text-decoration-color: var(--line); }
+  .follows-x:hover { color: var(--bad); }
+  .follows-insert:hover { color: var(--accent); }
+  .tagadd-opt:hover { background: var(--bg); }
+  .meta-link:hover { text-decoration-color: var(--ink); }
+  .tl-daylabel:hover { color: var(--accent); }
+  .tl-nowpill:hover { background: var(--accent-soft); }
 }
