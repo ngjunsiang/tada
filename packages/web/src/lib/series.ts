@@ -1,6 +1,6 @@
 import { addDays, diffDays } from './time.js'
 
-/** The three picker presets and their RRULE serialization (§10.54). Pure
+/** The picker presets and their RRULE serialization (§10.54, §10.59). Pure
  *  string/date math, local-only: the web bundle never pulls the rrule lib,
  *  and the preview shows exactly what the generated rule will expand to. */
 
@@ -14,6 +14,16 @@ export interface PickedRule {
 }
 
 export const WEEKDAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] as const
+
+/** The work-week codes, MO..FR — the "weekdays" preset's day set (§10.59). */
+export const WORK_WEEK = ['MO', 'TU', 'WE', 'TH', 'FR'] as const
+
+/** True when a picked rule is exactly the weekdays preset — weekly, interval
+ *  1, each of MO..FR and nothing else: the shape the picker's weekdays
+ *  button writes and the only state it lights up on. */
+export function isEveryWeekday(p: PickedRule): boolean {
+  return p.freq === 'weekly' && p.interval === 1 && p.byday.length === WORK_WEEK.length && WORK_WEEK.every((d) => p.byday.includes(d))
+}
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
