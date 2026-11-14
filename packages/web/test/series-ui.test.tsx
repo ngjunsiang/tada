@@ -521,3 +521,38 @@ describe('make recurring (§10.55)', () => {
     expect(screen.queryByRole('button', { name: 'make recurring' })).toBeNull()
   })
 })
+
+describe('occurrence history fold (§10.62)', () => {
+  async function renderTemplateWith(item: Item, occurrences: Item[]) {
+    apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate: true, followons: [], occurrences })
+    render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
+    await screen.findByText(item.title)
+  }
+
+  it('materialized occurrences fold at the card foot: collapsed count, oldest-first, done marked', async () => {
+    const t = makeItem({ recurrenceRule: 'FREQ=DAILY', start: `${DAY}T09:00` })
+    await renderTemplateWith(t, [
+      makeItem({ uid: 'aaaa1111-1111-4111-8111-111111111111', recurrenceOf: t.uid, start: '2026-10-11T09:00', completedAt: '2026-10-11T09:47' }),
+      makeItem({ uid: 'aaaa1111-2222-4222-8222-222222222222', recurrenceOf: t.uid, start: '2026-10-12T09:00' }),
+    ])
+    const fold = screen.getByText('occurrences (2)').closest('details')!
+    expect(fold.open).toBe(false)
+    fireEvent.click(fold.querySelector('summary')!)
+    expect(fold.open).toBe(true)
+    // start order regardless of check order; the done row carries its check-off
+    const values = [...fold.querySelectorAll('.meta-value')].map((el) => el.textContent)
+    expect(values).toEqual(['Sun 11 09:00 ✓ 09:47', 'Mon 12 09:00'])
+  })
+
+  it('no fold while the series has no materialized occurrences', async () => {
+    await renderTemplateWith(makeItem({ recurrenceRule: 'FREQ=DAILY', start: `${DAY}T09:00` }), [])
+    expect(screen.queryByText((_, el) => el?.tagName === 'SUMMARY')).toBeNull()
+  })
+
+  it('plain items never grow an occurrences fold', async () => {
+    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false, followons: [] })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    expect(screen.queryByText(/occurrences \(/)).toBeNull()
+  })
+})

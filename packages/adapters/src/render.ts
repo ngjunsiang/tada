@@ -144,6 +144,12 @@ export function renderResult(result: CommandResult): string {
         const state = f.completedAt ? dim(' (done)') : f.status === 'cancelled' ? dim(' (cancelled)') : ''
         chain.push(`${dim('↳')} ${f.title}${state}  ${dim(uid8(f.uid))}`)
       }
+      for (const o of result.occurrences ?? []) {
+        const day = o.start?.slice(0, 10) ?? ''
+        const time = o.start?.slice(11, 16) ?? ''
+        const state = o.completedAt ? dim(` ✓ ${o.completedAt.slice(11, 16)}`) : o.status === 'cancelled' ? dim(' (cancelled)') : ''
+        chain.push(`${dim('↻')} ${day} ${time}${state}  ${dim(uid8(o.uid))}`)
+      }
       return (head ? [head, ''] : []).concat(lines, chain.length ? ['', ...chain] : []).join('\n')
     }
     case 'done': {

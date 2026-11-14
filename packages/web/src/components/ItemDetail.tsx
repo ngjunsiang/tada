@@ -247,6 +247,8 @@ export function ItemDetail({
   const canFollowon = Boolean(item && !isTemplate)
   // only the show op enriches with chain data; other item results carry none
   const followons = q.data?.followons ?? []
+  // only the show op enriches a template with occurrence history (§10.62)
+  const occurrences = q.data?.occurrences ?? []
   // tag picker (§10.34): suggestions come from the store's tag→count scan,
   // fetched only while the picker is open
   const tagsQ = useTags(addingTag)
@@ -726,6 +728,30 @@ export function ItemDetail({
                 </Button>
               </div>
             </div>
+          )}
+
+          {/* the occurrence history (§10.62): materialized occurrences fold
+              like the item log — reference at the card foot, oldest-first;
+              done rows carry their check-off time, open rows stay bare.
+              Hidden while the series has no materialized occurrences yet —
+              upcoming ones stay on the day views. */}
+          {isTemplate && occurrences.length > 0 && (
+            <details className="detail-fold">
+              <summary>occurrences ({occurrences.length})</summary>
+              {occurrences.map((o) => (
+                <div className="meta-row" key={o.uid}>
+                  <span className="meta-label">↻</span>
+                  <span className="meta-value">
+                    {o.start ? `${labelDateShort(o.start.slice(0, 10))} ${hhmm(o.start)}` : labelDateShort(o.createdAt.slice(0, 10))}
+                    {o.completedAt ? (
+                      <span className="zone"> ✓ {hhmm(o.completedAt)}</span>
+                    ) : o.status === 'cancelled' ? (
+                      <span className="zone"> cancelled</span>
+                    ) : null}
+                  </span>
+                </div>
+              ))}
+            </details>
           )}
 
           {/* the item log (§10.56): recovery + reschedule history is

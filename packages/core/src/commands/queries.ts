@@ -113,16 +113,28 @@ export async function handleShow(store: Store, cmd: Command & { op: 'show' }) {
   // Chain enrichment (PRD §10.32): follow-ons in creation order; the
   // predecessor resolved when this item is itself a follow-on (null =
   // dangling, e.g. a sync removal deleted it).
-  const followons = (await store.listItems())
+  const items = await store.listItems()
+  const followons = items
     .filter((i) => i.followedFrom === item.uid)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uid.localeCompare(b.uid))
   const predecessor =
     item.followedFrom !== undefined ? ((await store.getItem(item.followedFrom)) ?? null) : undefined
+  // Occurrence history (PRD §10.62): on a template, the materialized
+  // occurrences — the items carrying `recurrenceOf` → this uid — in start
+  // order, oldest first. The same single scan as the followons above; done
+  // occurrences stay live items, so the history is complete without
+  // touching snapshots. Absent on plain items.
+  const occurrences = isTemplate
+    ? items
+        .filter((i) => i.recurrenceOf === item.uid)
+        .sort((a, b) => (a.start ?? '').localeCompare(b.start ?? '') || a.createdAt.localeCompare(b.createdAt))
+    : undefined
   return {
     type: 'item' as const,
     item,
     isTemplate,
     followons,
+    ...(occurrences !== undefined ? { occurrences } : {}),
     ...(item.followedFrom !== undefined ? { predecessor } : {}),
   }
 }

@@ -57,3 +57,19 @@ test('day render: cancelled entries read as decisions, not dones (§10.57)', asy
   assert.match(text, /cancelled 2026-10-10 21:30/)
   assert.doesNotMatch(text, /done 2026-10-10 21:30/)
 })
+
+test('show render: a template lists its occurrence history in start order (§10.62)', async () => {
+  const store = new InMemoryStore()
+  const series = await add(store, 'Water plants', { rrule: 'FREQ=DAILY;INTERVAL=2', start: '2026-10-01T09:00' })
+  // checked out of order; the lines must still read oldest-first
+  await dispatch(store, { op: 'done', args: { ref: `${series.uid}@2026-10-03T09:00` } } as never, ctx)
+  await dispatch(store, { op: 'done', args: { ref: `${series.uid}@2026-10-01T09:00` } } as never, ctx)
+
+  const r = await dispatch(store, { op: 'show', args: { ref: series.uid } } as never, ctx)
+  if (r.type !== 'item') throw new Error('bad type')
+  const text = renderResult(r)
+  assert.match(text, /series template/)
+  assert.match(text, /↻ 2026-10-01 09:00 ✓ 21:30/)
+  assert.match(text, /↻ 2026-10-03 09:00/)
+  assert.ok(text.indexOf('2026-10-01 09:00') < text.indexOf('2026-10-03 09:00'))
+})
