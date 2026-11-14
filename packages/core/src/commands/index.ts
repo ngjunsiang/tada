@@ -26,7 +26,7 @@ export type Command =
   | { op: 'tags'; args: Record<string, never> }
 
 export type CommandResult =
-  | { type: 'item'; item: Item; isTemplate?: boolean; /** Set when the item is itself a follow-on; null = dangling link. */ predecessor?: Item | null; followons?: Item[]; /** Set by cancel on a plain item (§10.57): the day its snapshot entry landed. */ snapshotDate?: string }
+  | { type: 'item'; item: Item; isTemplate?: boolean; /** Set when the item is itself a follow-on; null = dangling link. */ predecessor?: Item | null; followons?: Item[]; /** Set on series templates (§10.62): materialized occurrences — the items carrying `recurrenceOf` → this template — in start order. Done ones stay live items, so no snapshot walk is needed. */ occurrences?: Item[]; /** Set by cancel on a plain item (§10.57): the day its snapshot entry landed. */ snapshotDate?: string }
   | { type: 'done'; item: Item; snapshotDate: string; alreadyDone: boolean; materialized: boolean }
   | { type: 'items'; items: Item[]; templates?: Item[] }
   | { type: 'floating'; date: string; items: Item[] }

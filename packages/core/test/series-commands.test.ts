@@ -263,3 +263,45 @@ test('adopt is guarded: ticktick, done, cancelled, linked, template, missing rru
   // plain survives every rejected attempt
   assert.equal((await store.getItem(plain.uid))?.recurrenceOf, undefined)
 })
+
+test('show on a template lists its materialized occurrences in start order (§10.62)', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  // checked out of chronological order — the history still reads in start order
+  await run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-03T09:00` } })
+  await run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-01T09:00` } })
+
+  const r = await run(store, { op: 'show', args: { ref: series.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  const occs = r.occurrences ?? []
+  assert.deepEqual(occs.map((o) => o.start), ['2026-10-01T09:00', '2026-10-03T09:00'])
+  for (const o of occs) {
+    assert.equal(o.recurrenceOf, series.uid)
+    assert.ok(o.completedAt)
+  }
+})
+
+test('an adopted first occurrence rides the same history, still open', async () => {
+  const store = new InMemoryStore()
+  // slots ahead of ctx.now (2026-10-10): a stale slot would be floated by the
+  // rollover sweep before the adoption anchors on it
+  const first = await addItem(store, 'Stretch', { start: '2026-10-11T07:00' })
+  const series = await addItem(store, 'Stretch', { rrule: 'FREQ=DAILY', adopt: first.uid })
+  await run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-13T07:00` } })
+
+  const r = await run(store, { op: 'show', args: { ref: series.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  const occs = r.occurrences ?? []
+  assert.deepEqual(occs.map((o) => o.start), ['2026-10-11T07:00', '2026-10-13T07:00'])
+  assert.equal(occs[0].completedAt, undefined)
+  assert.ok(occs[1].completedAt)
+})
+
+test('show on a plain item carries no occurrences field', async () => {
+  const store = new InMemoryStore()
+  const item = await addItem(store, 'One-off')
+  await addItem(store, 'series', { rrule: 'FREQ=DAILY', start: '2026-10-01T09:00' })
+  const r = await run(store, { op: 'show', args: { ref: item.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal('occurrences' in r, false)
+})
