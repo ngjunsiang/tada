@@ -742,7 +742,11 @@ export function ItemDetail({
                 <div className="meta-row" key={o.uid}>
                   <span className="meta-label">↻</span>
                   <span className="meta-value">
-                    {o.start ? `${labelDateShort(o.start.slice(0, 10))} ${hhmm(o.start)}` : labelDateShort(o.createdAt.slice(0, 10))}
+                    {o.start ? (
+                      `${labelDateShort(o.start.slice(0, 10))} ${hhmm(o.start)}`
+                    ) : (
+                      <span className="zone">no slot</span>
+                    )}
                     {o.completedAt ? (
                       <span className="zone"> ✓ {hhmm(o.completedAt)}</span>
                     ) : o.status === 'cancelled' ? (
