@@ -73,3 +73,12 @@ test('show render: a template lists its occurrence history in start order (§10.
   assert.match(text, /↻ 2026-10-03 09:00/)
   assert.ok(text.indexOf('2026-10-01 09:00') < text.indexOf('2026-10-03 09:00'))
 })
+
+test('show render: a start-less occurrence renders as a bare ↻ line (live-data corner)', async () => {
+  const store = new InMemoryStore()
+  const series = await add(store, 'Odd series', { rrule: 'FREQ=DAILY', start: '2026-10-01T09:00' })
+  const r = await dispatch(store, { op: 'show', args: { ref: series.uid } } as never, ctx)
+  if (r.type !== 'item') throw new Error('bad type')
+  const text = renderResult({ ...r, occurrences: [{ ...r.item, uid: '01a1bdd2aaaa4aaa8aaa111111111111', recurrenceOf: r.item.uid, start: undefined }] })
+  assert.match(text, /^↻  01a1bdd2$/m)
+})

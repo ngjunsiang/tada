@@ -147,8 +147,9 @@ export function renderResult(result: CommandResult): string {
       for (const o of result.occurrences ?? []) {
         const day = o.start?.slice(0, 10) ?? ''
         const time = o.start?.slice(11, 16) ?? ''
+        const slot = [day, time].filter(Boolean).join(' ')
         const state = o.completedAt ? dim(` ✓ ${o.completedAt.slice(11, 16)}`) : o.status === 'cancelled' ? dim(' (cancelled)') : ''
-        chain.push(`${dim('↻')} ${day} ${time}${state}  ${dim(uid8(o.uid))}`)
+        chain.push(`${dim('↻')}${slot ? ` ${slot}` : ''}${state}  ${dim(uid8(o.uid))}`)
       }
       return (head ? [head, ''] : []).concat(lines, chain.length ? ['', ...chain] : []).join('\n')
     }
