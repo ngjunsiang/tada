@@ -52,7 +52,7 @@ export interface SyncCounts {
 /** The dispatcher's switch is exhaustive over Command, but the wire is not —
  *  reject unknown ops at the bridge with a 400 instead of dispatching undefined. */
 const KNOWN_OPS = new Set([
-  'add', 'list', 'show', 'done', 'cancel', 'edit', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'review', 'search', 'chains', 'tags', 'followon',
+  'add', 'list', 'show', 'done', 'cancel', 'edit', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'review', 'search', 'chains', 'tags', 'followon', 'inventory',
 ])
 
 const MIME: Record<string, string> = {
