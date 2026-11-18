@@ -3,7 +3,7 @@ import type { Ctx } from '../ctx.js'
 import type { Item, ListDayResult, ReviewReport, SearchHit, SnapshotEntry } from '../types.js'
 import { rolloverSweep } from '../rollover.js'
 import { handleAdd, handleCancel, handleDefer, handleDone, handleEdit, handleFollowon, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
-import { handleList, handleChains, handleTags, handleReview, handleSearch, handleShow } from './queries.js'
+import { handleList, handleChains, handleTags, handleReview, handleSearch, handleShow, handleInventory } from './queries.js'
 
 export type Command =
   | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean; followsFrom?: string; adopt?: string } }
@@ -24,6 +24,7 @@ export type Command =
   | { op: 'chains'; args: Record<string, never> }
   | { op: 'followon'; args: { ref: string; after?: string; detach?: boolean; insert?: string; tags?: string[] } }
   | { op: 'tags'; args: Record<string, never> }
+  | { op: 'inventory'; args: { resolvedWithin?: number } }
 
 export type CommandResult =
   | { type: 'item'; item: Item; isTemplate?: boolean; /** Set when the item is itself a follow-on; null = dangling link. */ predecessor?: Item | null; followons?: Item[]; /** Set on series templates (§10.62): materialized occurrences — the items carrying `recurrenceOf` → this template — in start order. Done ones stay live items, so no snapshot walk is needed. */ occurrences?: Item[]; /** Set by cancel on a plain item (§10.57): the day its snapshot entry landed. */ snapshotDate?: string }
@@ -87,5 +88,7 @@ export async function dispatch(store: Store, cmd: Command, ctx: Ctx): Promise<Co
       return { type: 'item', item: await handleFollowon(store, cmd, ctx) }
     case 'tags':
       return await handleTags(store)
+    case 'inventory':
+      return await handleInventory(store, cmd, ctx)
   }
 }

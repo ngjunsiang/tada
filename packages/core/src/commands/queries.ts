@@ -246,3 +246,30 @@ export async function handleSearch(store: Store, cmd: Command & { op: 'search' }
   }
   return { type: 'search', hits: hits.slice(0, 100) }
 }
+
+/**
+ * Read-only drain surface for the memogarden lane: open items plus items
+ * resolved within a trailing window, and every series template. The window
+ * re-observes completions so the memogarden-side conversion lane can land
+ * them same-day; the importer's snapshot day-walk remains the outage
+ * backstop (resolved_within misses items resolved during an outage longer
+ * than the window). Read-only by design — memogarden drains tada, never
+ * the reverse.
+ */
+export async function handleInventory(store: Store, cmd: Command & { op: 'inventory' }, ctx: Ctx) {
+  const a = cmd.args
+  const resolvedWithin = a.resolvedWithin ?? 2
+  if (!Number.isFinite(resolvedWithin) || resolvedWithin < 1 || resolvedWithin > 365) {
+    throw new CommandError('resolvedWithin must be a number between 1 and 365')
+  }
+  // Naive local wall times compared as local Dates — consistent with the
+  // store zone (serve passes the process zone; the importer reads it from
+  // /health).
+  const cutoff = new Date(`${ctx.now}:00`).getTime() - resolvedWithin * 86_400_000
+  const items = (await store.listItems())
+    .filter((i) => !i.completedAt || new Date(`${i.completedAt}:00`).getTime() >= cutoff)
+    .sort((x, y) => y.updatedAt.localeCompare(x.updatedAt))
+  const templates = (await store.listTemplates())
+    .sort((x, y) => y.createdAt.localeCompare(x.createdAt))
+  return { type: 'items' as const, items, templates }
+}
