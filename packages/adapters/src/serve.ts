@@ -12,6 +12,7 @@ import {
   type Ctx,
 } from '@tada/core'
 import { FileStore } from './file-store.js'
+import { DrainTrigger } from './trigger.js'
 import { CachedStore } from './cached-store.js'
 import {
   ensureVapid,
@@ -54,6 +55,20 @@ export interface SyncCounts {
 const KNOWN_OPS = new Set([
   'add', 'list', 'show', 'done', 'cancel', 'edit', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'review', 'search', 'chains', 'tags', 'followon', 'inventory',
 ])
+
+// Ops that mutate memogarden-mirrored state (items + templates) — a
+// successful one schedules the drain trigger. Queries are excluded (the
+// rollover sweep's incidental float-mutations ride the next real mutation
+// or the hourly heartbeat).
+const MUTATING_OPS = new Set([
+  'add', 'done', 'cancel', 'edit', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'followon',
+])
+
+// Phase-2 drain trigger (RFC-013 register D-2): memogarden's tada provider
+// pokes THIS server for its drain; after a mutating command we poke BACK
+// for a near-instant drain instead of waiting for the hourly heartbeat.
+// Best-effort: failures are logged, the heartbeat remains the guarantee.
+const DEFAULT_DRAIN_URL = 'http://127.0.0.1:8600'
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -136,7 +151,7 @@ function parseSyncCounts(stdout: string): SyncCounts | null {
  * landed; until 2026-11-07 forensics could pin it only via the template's
  * updatedAt.
  */
-async function runTickTickSync(res: ServerResponse, script: string, serverPort: number): Promise<void> {
+async function runTickTickSync(res: ServerResponse, script: string, serverPort: number, drainTrigger: DrainTrigger): Promise<void> {
   const t0 = Date.now()
   const child = spawn(process.execPath, [script], {
     cwd: path.dirname(script),
@@ -166,6 +181,10 @@ async function runTickTickSync(res: ServerResponse, script: string, serverPort: 
       .split('\n')
       .filter((l) => l.startsWith('warning: '))
       .map((l) => l.slice('warning: '.length).trim())
+    // A pull mutates mirrored state (completions, dedupes, new items) —
+    // schedule the drain so memogarden sees TickTick-side changes without
+    // waiting for the hourly heartbeat.
+    drainTrigger.schedule()
     return json(res, 200, {
       ok: true,
       counts,
@@ -196,6 +215,13 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
   const syncScript =
     opts.syncScript ??
     path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'scripts', 'sync-ticktick.mjs')
+
+  const drainTrigger = new DrainTrigger(
+    process.env.MEMOGARDEN_URL ?? DEFAULT_DRAIN_URL,
+    process.env.MEMOGARDEN_TRIGGER_KEY,
+    30_000,
+    (line) => console.log(line),
+  )
 
   const server = createServer(async (req, res) => {
     try {
@@ -229,7 +255,7 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
         }
         syncRunning = true
         const bound = (server.address() as { port: number }).port
-        runTickTickSync(res, syncScript, bound)
+        runTickTickSync(res, syncScript, bound, drainTrigger)
           .catch(() => json(res, 500, { ok: false, error: 'sync runner crashed', code: 'internal' }))
           .finally(() => {
             syncRunning = false
@@ -323,6 +349,7 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
         try {
           const result = await dispatch(store, cmd, ctx)
           console.log(`cmd ${cmd.op} 200 ${Date.now() - t0}ms`)
+          if (MUTATING_OPS.has(cmd.op)) drainTrigger.schedule()
           return json(res, 200, { ok: true, result })
         } catch (e) {
           const status = statusForError(e)
