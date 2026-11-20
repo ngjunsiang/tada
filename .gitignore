@@ -6,3 +6,6 @@ dist/
 
 # local project notes — internal reference, never committed
 /.notes/
+
+# runtime sqlite DB — machine-local state, never commit
+/soil.db
