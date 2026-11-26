@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- monochrome silhouette of icon.svg's check, sized for the notification
+       small icon / status bar (Android renders only the alpha channel) -->
+  <g transform="translate(50 50) scale(1.35) translate(-50 -50)">
+    <path d="M28 52 L44 68 L74 34" stroke="white" stroke-width="11" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
