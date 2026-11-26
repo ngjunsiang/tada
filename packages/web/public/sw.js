@@ -84,8 +84,19 @@
  * round-trip completes natively. (The completion hop also moved:
  * /cdn-cgi/access/set_authorized now 404s, /cdn-cgi/access/authorized
  * exists — the prefix pass-through covers either.) VERSION bump so
- * installed profiles drop the looping URL. */
-const VERSION = 'v9'
+ * installed profiles drop the looping URL.
+ *
+ * v10 fixes the notification small icon (§10.64, 2026-11-27): Android
+ * renders the small icon through its alpha channel only, tinted white —
+ * and the only icons the manifest shipped were opaque color squares, whose
+ * alpha silhouette is a blank rounded rectangle (the white box on every
+ * reminder toast). The manifest gains purpose:"monochrome" entries (the
+ * check glyph, white on transparent — icons/monochrome-*.png), which the
+ * WebAPK mint bakes as the notification/status-bar small icon; the push
+ * badge now points at the monochrome glyph too. Precache carries the new
+ * icons per Rule 2; VERSION bump so installed profiles re-read the
+ * manifest. */
+const VERSION = 'v10'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -96,6 +107,8 @@ const SHELL = [
   '/icons/icon-512.png',
   '/icons/maskable-192.png',
   '/icons/maskable-512.png',
+  '/icons/monochrome-192.png',
+  '/icons/monochrome-512.png',
 ]
 const PASS_THROUGH = new Set(['/cmd', '/health', '/reload'])
 
@@ -269,7 +282,7 @@ self.addEventListener('push', (event) => {
       body: data.body ?? '',
       tag: data.tag,
       icon: '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
+      badge: '/icons/monochrome-192.png',
       actions: data.ref ? DONE_ACTION : undefined,
       data: { url: '/', ref: data.ref },
     }),

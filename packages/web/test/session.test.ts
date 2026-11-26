@@ -78,7 +78,7 @@ describe('ACCESS_LOGIN_URL (§10.36 v3)', () => {
   })
 
   it('sw answers the auth signature with a synthetic redirect, not a throw', () => {
-    expect(sw).toMatch(/const VERSION = 'v9'/)
+    expect(sw).toMatch(/const VERSION = 'v10'/)
     expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
     expect(sw).not.toContain("throw new Error('auth-required')")
   })
@@ -111,6 +111,47 @@ describe('manifest share_target (§10.43)', () => {
 
   it('keeps the launcher shortcut pointed at /add alongside it', () => {
     expect(manifest.shortcuts[0].url).toBe('/add')
+  })
+})
+
+describe('monochrome notification icon (§10.64)', () => {
+  // Android renders the notification/status-bar small icon through its alpha
+  // channel only (tinted white) — a color icon's silhouette is a blank box.
+  // The manifest's purpose:"monochrome" entries are what the WebAPK mint
+  // bakes as the small icon; the push badge carries the same glyph for
+  // contexts that honor badge.
+  const sw = readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'sw.js'),
+    'utf8',
+  )
+  const manifest = JSON.parse(
+    readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'manifest.webmanifest'), 'utf8'),
+  )
+  const manifestIcons: Array<{ src: string; sizes: string; purpose?: string }> = manifest.icons
+  const mono = manifestIcons.filter((i) => i.purpose === 'monochrome')
+
+  it('manifest declares monochrome icons at both sizes', () => {
+    expect(mono.map((i) => `${i.src} ${i.sizes}`).sort()).toEqual([
+      '/icons/monochrome-192.png 192x192',
+      '/icons/monochrome-512.png 512x512',
+    ])
+  })
+
+  it('the declared monochrome files exist on disk (a mint 404 is a silent white box)', () => {
+    for (const i of mono) {
+      const p = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', i.src)
+      expect(readFileSync(p).byteLength).toBeGreaterThan(200)
+    }
+  })
+
+  it('the push badge is the monochrome glyph; the large icon stays the color mark', () => {
+    expect(sw).toContain("badge: '/icons/monochrome-192.png'")
+    expect(sw).toContain("icon: '/icons/icon-192.png'")
+  })
+
+  it('the precache carries the new icons (Rule 2 rides the VERSION bump)', () => {
+    expect(sw).toContain("'/icons/monochrome-192.png'")
+    expect(sw).toContain("'/icons/monochrome-512.png'")
   })
 })
 
