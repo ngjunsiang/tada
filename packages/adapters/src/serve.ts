@@ -220,6 +220,7 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
     process.env.MEMOGARDEN_URL ?? DEFAULT_DRAIN_URL,
     process.env.MEMOGARDEN_TRIGGER_KEY,
     30_000,
+    process.env.MEMOGARDEN_APP_ID, // undefined → trigger's "tada" default
     (line) => console.log(line),
   )
 

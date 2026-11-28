@@ -13,6 +13,10 @@
  * `minIntervalMs`. Disabled unless a credential is configured
  * (MEMOGARDEN_TRIGGER_KEY) — minting is operator-gated JWT with the
  * `provider_run` capability (RFC-013 E3 restricted key class).
+ *
+ * Each fire self-identifies via `X-External-App-Id` (default "tada",
+ * MEMOGARDEN_APP_ID override) so memogarden's provider-run history
+ * records tada's pushes as external-app, not manual.
  */
 
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -34,6 +38,7 @@ export class DrainTrigger {
     private readonly url: string,
     private readonly key: string | undefined,
     private readonly minIntervalMs: number,
+    private readonly appId: string = "tada",
     private readonly log: (line: string) => void,
     private readonly deps: DrainTriggerDeps = {},
   ) {
@@ -82,7 +87,10 @@ export class DrainTrigger {
         `${this.url}/api/v1/providers/tada/run`,
         {
           method: "POST",
-          headers: { "X-API-Key": this.key ?? "" },
+          headers: {
+            "X-API-Key": this.key ?? "",
+            "X-External-App-Id": this.appId,
+          },
           signal: AbortSignal.timeout(10_000),
         },
       )

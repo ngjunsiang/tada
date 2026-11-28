@@ -10,12 +10,13 @@ import { DrainTrigger } from '../src/trigger.js'
 function harness(opts: {
   key?: string
   minIntervalMs?: number
+  appId?: string
   status?: number
   failFetch?: boolean
 } = {}) {
   const logs: string[] = []
   const timers: { fn: () => void; ms: number }[] = []
-  const calls: { url: string; apiKey: string | undefined }[] = []
+  const calls: { url: string; apiKey: string | undefined; appId: string | undefined }[] = []
   let now = 1_000_000
   let status = opts.status ?? 202
   let failFetch = opts.failFetch ?? false
@@ -26,12 +27,14 @@ function harness(opts: {
     "http://mg.test",
     "key" in opts ? opts.key : "sk-test",
     opts.minIntervalMs ?? 30_000,
+    opts.appId,
     (line) => logs.push(line),
     {
       fetchImpl: async (url, init) => {
         calls.push({
           url: String(url),
           apiKey: (init?.headers as Record<string, string>)?.["X-API-Key"],
+          appId: (init?.headers as Record<string, string>)?.["X-External-App-Id"],
         })
         if (failFetch) throw new Error("mg unreachable")
         inFlightCount++
@@ -89,6 +92,20 @@ test("first schedule fires immediately with the credential", () => {
   assert.equal(h.inFlightCount, 1)
   assert.equal(h.calls[0].url, RUN_URL)
   assert.equal(h.calls[0].apiKey, "sk-test")
+  assert.equal(h.calls[0].appId, "tada") // X-External-App-Id default
+  h.complete()
+})
+
+test("appId override rides every fired request (issue #1)", async () => {
+  const h = harness({ appId: "tada/rollover-sweep" })
+  h.t.schedule()
+  h.complete()
+  await new Promise((r) => setTimeout(r, 0))
+  h.t.schedule() // inside the throttle window -> timer
+  h.tick(30_000)
+  assert.equal(h.calls.length, 2)
+  assert.equal(h.calls[0].appId, "tada/rollover-sweep")
+  assert.equal(h.calls[1].appId, "tada/rollover-sweep")
   h.complete()
 })
 
