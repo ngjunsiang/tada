@@ -334,6 +334,35 @@ describe('unified item detail card', () => {
     expect(screen.queryByText('item log (0)')).toBeNull()
     expect(screen.queryByText((_, el) => el?.tagName === 'SUMMARY')).toBeNull()
   })
+
+  it('urls in the title render as links (§10.67) — https only, rows untouched', async () => {
+    // manual render: renderDetail waits on the plain title text, which the
+    // anchor now splits across elements
+    apiMock.show.mockResolvedValue({
+      type: 'item',
+      item: makeItem({ title: 'file https://example.com/t/1 by Friday.' }),
+      isTemplate: false,
+      followons: [],
+    })
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    const a = await screen.findByRole('link', { name: 'https://example.com/t/1' })
+    expect(a.getAttribute('href')).toBe('https://example.com/t/1')
+    expect(a.getAttribute('target')).toBe('_blank')
+    expect(a.getAttribute('rel')).toContain('noreferrer')
+    // the trailing period stays outside the link, as text
+    expect(a.textContent).toBe('https://example.com/t/1')
+    const title = document.querySelector('.detail-title')
+    expect(title?.textContent).toBe('file https://example.com/t/1 by Friday.')
+    expect(title?.querySelectorAll('a')).toHaveLength(1)
+  })
+
+  it('notes linkify too; http:// stays plain text', async () => {
+    await renderDetail(makeItem({ notes: 'ref https://docs.example.com/a and http://old.example.com' }))
+    expect(screen.getByRole('link', { name: 'https://docs.example.com/a' })).toBeDefined()
+    // http:// is deliberately not a link — it only appears as plain text
+    expect(screen.queryByRole('link', { name: /^http:\/\/old/ })).toBeNull()
+    expect(screen.getByText((_, el) => el?.className === 'notes' && el.textContent?.includes('http://old.example.com'))).toBeDefined()
+  })
 })
 
 describe('no-past schedule/defer (§10.66)', () => {
