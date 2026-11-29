@@ -216,6 +216,27 @@ describe('unified item detail card', () => {
     expect(screen.queryByRole('button', { name: 'end series' })).toBeNull()
   })
 
+  it('card done: the check lives left of the title — row-style, not a foot button (user tweak 2026-11-29)', async () => {
+    await renderDetail(makeItem())
+    const check = screen.getByRole('button', { name: 'mark done' })
+    // same home as the rows: inside the titleline, before the title
+    expect(check.closest('.detail-titleline')).not.toBeNull()
+    expect((check as HTMLElement).previousElementSibling).toBeNull()
+    expect(check.className).toContain('ui-check')
+    // the foot's action span carries remove only — no ✓ done button remains there
+    const foot = document.querySelector('.detail-actions')
+    expect(foot?.textContent).not.toContain('done')
+  })
+
+  it('card done: a done item keeps the check as a filled, inert decoration', async () => {
+    await renderDetail(makeItem({ completedAt: '2026-10-13T07:18' }))
+    expect(screen.queryByRole('button', { name: 'mark done' })).toBeNull()
+    const deco = document.querySelector('.detail-titleline .ui-check.is-on') as HTMLElement | null
+    expect(deco).not.toBeNull()
+    expect(deco?.getAttribute('aria-hidden')).toBe('true')
+    expect(deco?.textContent).toBe('✓')
+  })
+
   it('tada-created item: edit opens the inline form, prefilled, and saves', async () => {
     await renderDetail(makeItem({ notes: 'original note' }))
     fireEvent.click(screen.getByRole('button', { name: 'edit title and notes' }))

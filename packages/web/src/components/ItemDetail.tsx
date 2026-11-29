@@ -296,6 +296,14 @@ export function ItemDetail({
             </div>
           ) : (
             <div className="detail-titleline">
+              {/* the done check lives left of the title (user tweak 2026-11-29) —
+                  the same primitive and look as the timeline rows' check:
+                  interactive while completable, a filled decoration once done */}
+              {canDone ? (
+                <Check aria-label="mark done" onClick={() => done.mutate(item.uid)} />
+              ) : (
+                item.completedAt && <Check on aria-hidden="true" tabIndex={-1} />
+              )}
               <h2 className="detail-title">{item.title}</h2>
               {canEdit && (
                 <Button
@@ -818,30 +826,24 @@ export function ItemDetail({
             <Button size="sm" aria-label="copy link to this item" title="copy the /i/ link to this item" onClick={() => void copyLink(item.uid)}>
               copy link
             </Button>
-            {(canDone || canRemove) && (
+            {canRemove && (
               <span className="detail-actions">
-                {canDone && (
-                  <Button variant="primary" size="sm" aria-label="mark done" onClick={() => done.mutate(item.uid)}>
-                    ✓ done
+                {confirmRemove ? (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      if (isTemplate) endSeries.mutate(item.uid)
+                      else cancel.mutate(item.uid)
+                      setConfirmRemove(false)
+                    }}
+                  >
+                    {isTemplate ? 'really end series' : 'really remove'}
+                  </Button>
+                ) : (
+                  <Button size="sm" onClick={() => setConfirmRemove(true)}>
+                    {isTemplate ? 'end series' : 'remove from frame'}
                   </Button>
                 )}
-                {canRemove &&
-                  (confirmRemove ? (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        if (isTemplate) endSeries.mutate(item.uid)
-                        else cancel.mutate(item.uid)
-                        setConfirmRemove(false)
-                      }}
-                    >
-                      {isTemplate ? 'really end series' : 'really remove'}
-                    </Button>
-                  ) : (
-                    <Button size="sm" onClick={() => setConfirmRemove(true)}>
-                      {isTemplate ? 'end series' : 'remove from frame'}
-                    </Button>
-                  ))}
               </span>
             )}
           </div>
