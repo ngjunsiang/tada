@@ -152,6 +152,7 @@ describe('unified item detail card', () => {
   it('done item: no actions, keep the done chip', async () => {
     await renderDetail(makeItem({ completedAt: '2026-10-13T07:18' }))
     expect(screen.queryByLabelText('time')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'mark done' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'remove from frame' })).toBeNull()
     expect(screen.getByText('done')).toBeDefined()
   })
@@ -178,6 +179,41 @@ describe('unified item detail card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'remove from frame' }))
     fireEvent.click(screen.getByRole('button', { name: 'really remove' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
+  })
+
+  it('card done (§10.65): one tap, no confirm — calls done and the card stays open', async () => {
+    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false })
+    const onClose = vi.fn()
+    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={onClose} />))
+    await screen.findByText('Finish EOY P1 Q3 marking')
+    fireEvent.click(screen.getByRole('button', { name: 'mark done' }))
+    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+    // unlike cancel, done is not leaving the item — the done chip confirms in place
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('card done: events have none — they reconcile in review', async () => {
+    await renderDetail(makeItem({ kind: 'event', start: `${DAY}T14:00` }))
+    expect(screen.queryByRole('button', { name: 'mark done' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'remove from frame' })).toBeDefined()
+  })
+
+  it('card done: series templates have none — their occurrences complete individually', async () => {
+    await renderDetail(makeItem({ recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO', start: `${DAY}T09:00` }), true)
+    expect(screen.queryByRole('button', { name: 'mark done' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'end series' })).toBeDefined()
+  })
+
+  it('card done: imported tasks keep the button — remove stays available too', async () => {
+    await renderDetail(makeItem({ source: 'ticktick' }))
+    expect(screen.getByRole('button', { name: 'mark done' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'remove from frame' })).toBeDefined()
+  })
+
+  it('card done: imported series template has neither done nor end series', async () => {
+    await renderDetail(makeItem({ source: 'ticktick', recurrenceRule: 'FREQ=WEEKLY;BYDAY=MO', start: `${DAY}T09:00` }), true)
+    expect(screen.queryByRole('button', { name: 'mark done' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'end series' })).toBeNull()
   })
 
   it('tada-created item: edit opens the inline form, prefilled, and saves', async () => {
