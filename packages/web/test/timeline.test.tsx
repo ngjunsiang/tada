@@ -87,10 +87,21 @@ beforeEach(() => {
 
 describe('dayLabel', () => {
   it('date first, relative names bracketed on the near days', () => {
+    // ( \w{3})? — a near day across a month boundary legitimately gains the
+    // month token; the explicit boundary cases are pinned in the next test
     expect(dayLabel(TODAY)).toMatch(/^\w{3} \d{1,2} \(Today\)$/)
-    expect(dayLabel(addDays(TODAY, 1))).toMatch(/^\w{3} \d{1,2} \(Tomorrow\)$/)
-    expect(dayLabel(addDays(TODAY, -1))).toMatch(/^\w{3} \d{1,2} \(Yesterday\)$/)
+    expect(dayLabel(addDays(TODAY, 1))).toMatch(/^\w{3} \d{1,2}( \w{3})? \(Tomorrow\)$/)
+    expect(dayLabel(addDays(TODAY, -1))).toMatch(/^\w{3} \d{1,2}( \w{3})? \(Yesterday\)$/)
     expect(dayLabel(addDays(TODAY, 5))).toMatch(/^\w{3} \d{1,2}( \w{3})?$/)
+  })
+
+  it('month boundaries: a near day in another month gains the month token — the once-a-month red, now pinned', () => {
+    expect(dayLabel('2026-11-30', '2026-12-01')).toBe('Mon 30 Nov (Yesterday)')
+    expect(dayLabel('2026-12-01', '2026-12-01')).toBe('Tue 1 (Today)') // same month — no token
+    expect(dayLabel('2026-12-02', '2026-12-01')).toBe('Wed 2 (Tomorrow)') // same month as today — no token
+    expect(dayLabel('2026-10-31', '2026-11-01')).toBe('Sat 31 Oct (Yesterday)')
+    // same-month near days never carry the token
+    expect(dayLabel('2026-11-29', '2026-11-29')).toBe('Sun 29 (Today)')
   })
 })
 

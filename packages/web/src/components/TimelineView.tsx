@@ -46,9 +46,10 @@ export function isWeekend(date: string): boolean {
   return d === 0 || d === 6
 }
 
-/** Gutter label — date first; Today/Tomorrow/Yesterday bracketed on the near days. */
-export function dayLabel(date: string): string {
-  const today = todayLocal()
+/** Gutter label — date first; Today/Tomorrow/Yesterday bracketed on the near days.
+ *  A near day in another month gains the month token (Nov 30 on Dec 1 reads
+ *  "Mon 30 Nov (Yesterday)") — `today` injectable for boundary tests. */
+export function dayLabel(date: string, today: string = todayLocal()): string {
   const dom = Number(date.slice(8, 10))
   const sameMonth = date.slice(0, 7) === today.slice(0, 7)
   const base = sameMonth

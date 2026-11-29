@@ -1,0 +1,20 @@
+#!/bin/sh
+# dev-serve-stop <port> — stop the dev-serve started by scripts/dev-serve.
+# Kills exactly the recorded pid (never a pattern match), removes the pidfile.
+set -e
+port="${1:?usage: dev-serve-stop <port>}"
+pidfile="/tmp/tada-dev-${port}.pid"
+
+if [ ! -f "$pidfile" ]; then
+  echo "dev-serve-stop: no pidfile for port ${port} (never started, or already stopped)" >&2
+  exit 1
+fi
+
+pid="$(cat "$pidfile")"
+if kill -0 "$pid" 2>/dev/null; then
+  kill "$pid"
+  echo "dev-serve-stop: stopped pid ${pid} (port ${port})"
+else
+  echo "dev-serve-stop: pid ${pid} not running — cleaning up stale pidfile"
+fi
+rm -f "$pidfile"
