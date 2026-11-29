@@ -22,11 +22,20 @@ export class CachedStore implements Store {
   private snapshots = new Map<LocalDate, Snapshot | null>()
   private snapshotDates: LocalDate[] | null = null
   private snapshotDatesScan: Promise<LocalDate[]> | null = null
+  /** Every cache-writing mutation — the SSE live-sync's change signal (§10.68):
+   *  serve compares this before/after each request and broadcasts on a bump. */
+  private writeCount = 0
 
   private constructor(private readonly inner: Store) {}
 
   static over(inner: Store): CachedStore {
     return inner instanceof CachedStore ? inner : new CachedStore(inner)
+  }
+
+  /** Monotonic count of writes through this store (also bumped by
+   *  invalidateAll, since /reload stands in for out-of-band file writes). */
+  get writes(): number {
+    return this.writeCount
   }
 
   async getItem(uid: string): Promise<Item | null> {
@@ -35,6 +44,7 @@ export class CachedStore implements Store {
 
   async putItem(item: Item): Promise<void> {
     await this.inner.putItem(item)
+    this.writeCount++
     if (this.items) upsert(this.items, item)
     else if (this.itemsScan) await upsertWhenLanded(this.itemsScan, item)
   }
@@ -59,6 +69,7 @@ export class CachedStore implements Store {
 
   async putTemplate(item: Item): Promise<void> {
     await this.inner.putTemplate(item)
+    this.writeCount++
     if (this.templates) upsert(this.templates, item)
     else if (this.templatesScan) await upsertWhenLanded(this.templatesScan, item)
   }
@@ -84,6 +95,7 @@ export class CachedStore implements Store {
 
   async appendSnapshotEntries(date: LocalDate, entries: SnapshotEntry[], timeZone: string): Promise<void> {
     await this.inner.appendSnapshotEntries(date, entries, timeZone)
+    this.writeCount++
     this.snapshots.delete(date)
     // Same patch-not-drop contract as putItem: a date appended during an
     // in-flight dates scan must still be in the cached list afterwards.
@@ -118,6 +130,7 @@ export class CachedStore implements Store {
     this.templates = null
     this.snapshots.clear()
     this.snapshotDates = null
+    this.writeCount++
   }
 }
 

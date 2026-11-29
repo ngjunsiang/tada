@@ -26,6 +26,7 @@ import { setAddHandler, wireLaunches } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
 import { initTheme } from './lib/theme.js'
+import { watchStoreEvents } from './lib/live.js'
 import { watchTray } from './lib/tray.js'
 import { reloadIntoUpdate, setUpdateHandler, watchForAppUpdates } from './lib/update.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
@@ -102,9 +103,11 @@ function Shell() {
     wireLaunches()
     const stopTray = watchTray()
     const stopUpdates = watchForAppUpdates()
+    const stopLive = watchStoreEvents(qc)
     return () => {
       stopTray()
       stopUpdates()
+      stopLive()
     }
   }, [])
 
