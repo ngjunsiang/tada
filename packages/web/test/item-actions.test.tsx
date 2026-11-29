@@ -71,7 +71,10 @@ function withClient(ui: React.ReactElement) {
 async function renderDetail(item: Item, isTemplate = false) {
   apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate, followons: [] })
   render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
-  await screen.findByText(item.title)
+  // await the card itself, NOT the title — any future feature that renders
+  // rich nodes inside the title (e.g. §10.67 linkify) splits the plain-text
+  // match; the × close button exists on every card, every state
+  await screen.findByRole('button', { name: 'close' })
 }
 
 beforeEach(() => {
@@ -336,16 +339,8 @@ describe('unified item detail card', () => {
   })
 
   it('urls in the title render as links (§10.67) — https only, rows untouched', async () => {
-    // manual render: renderDetail waits on the plain title text, which the
-    // anchor now splits across elements
-    apiMock.show.mockResolvedValue({
-      type: 'item',
-      item: makeItem({ title: 'file https://example.com/t/1 by Friday.' }),
-      isTemplate: false,
-      followons: [],
-    })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
-    const a = await screen.findByRole('link', { name: 'https://example.com/t/1' })
+    await renderDetail(makeItem({ title: 'file https://example.com/t/1 by Friday.' }))
+    const a = screen.getByRole('link', { name: 'https://example.com/t/1' })
     expect(a.getAttribute('href')).toBe('https://example.com/t/1')
     expect(a.getAttribute('target')).toBe('_blank')
     expect(a.getAttribute('rel')).toContain('noreferrer')

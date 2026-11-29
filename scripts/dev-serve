@@ -1,0 +1,25 @@
+#!/bin/sh
+# dev-serve <port> [serve-args...] — run `tada serve` from this checkout with a
+# pidfile, so stopping is `dev-serve-stop <port>` — never pkill -f (which has
+# twice matched the invoking shell's own command line and killed the chain).
+# Refuses to double-bind a port; refuses to run from a worktree whose
+# adapters are unbuilt (run `npm run build` first).
+set -e
+port="${1:?usage: dev-serve <port> [serve-args...]}"
+shift || true
+root="$(cd "$(dirname "$0")/.." && pwd)"
+pidfile="/tmp/tada-dev-${port}.pid"
+
+if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+  echo "dev-serve: port ${port} already running (pid $(cat "$pidfile")) — ${root}/scripts/dev-serve-stop ${port} first" >&2
+  exit 1
+fi
+
+if [ ! -f "$root/packages/adapters/dist/bin/tada.js" ]; then
+  echo "dev-serve: adapters unbuilt — run: npm run build" >&2
+  exit 1
+fi
+
+echo $$ > "$pidfile"
+cd "$root"
+exec node packages/adapters/dist/bin/tada.js serve --port "$port" "$@"
