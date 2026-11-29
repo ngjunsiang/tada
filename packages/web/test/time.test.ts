@@ -22,7 +22,7 @@ describe('relDay — the day input relative-day caption', () => {
   })
 })
 
-describe('no-past guards (§10.65)', () => {
+describe('no-past guards (§10.66)', () => {
   it('isPastStart: minute-granularity compare on the wire format', () => {
     expect(isPastStart('2026-11-29T13:59', '2026-11-29T14:00')).toBe(true)
     // the current minute itself is never past

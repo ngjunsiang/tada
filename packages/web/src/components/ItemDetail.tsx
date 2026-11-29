@@ -3,7 +3,7 @@ import type { Item } from '@tada/core'
 import { Button, Check, Chip, Input } from './ui/index.js'
 import { SeriesRulePicker } from './SeriesRulePicker.js'
 import { ruleFromPicked, weekdayCode } from '../lib/series.js'
-import { useShow, useTadaMutation, useTags } from '../hooks.js'
+import { useDoneMutation, useShow, useTadaMutation, useTags } from '../hooks.js'
 import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { itemHref } from '../lib/launch.js'
@@ -117,6 +117,10 @@ export function ItemDetail({
   const [makingRecurring, setMakingRecurring] = useState(false)
   const [mrRule, setMrRule] = useState('FREQ=WEEKLY;INTERVAL=1')
 
+  // done from the card (§10.65): one tap, same optimistic op the row check
+  // uses — the done chip lights up in place and the card stays open (unlike
+  // cancel, done isn't leaving the item; you can keep acting on the card)
+  const done = useDoneMutation()
   const cancel = useTadaMutation((ref: string) => api.cancel(ref), 'removed from frame — kept in history as cancelled')
   // ending a series (§10.54) hits the same op, but the story it tells differs
   const endSeries = useTadaMutation((ref: string) => api.cancel(ref), 'series ended — future occurrences stop, history stays')
@@ -234,6 +238,15 @@ export function ItemDetail({
   const isTemplate = q.data?.isTemplate
   // the unified action hub: editable, non-series tasks only (events reconcile in review)
   const canSchedule = Boolean(item && !isTemplate && item.kind === 'task' && !item.completedAt && item.status !== 'cancelled')
+  // done (§10.65): the card's mirror of the row check — open non-template
+  // tasks only (events reconcile in review; a template never "happens", its
+  // occurrences complete individually). No source gate: imported tasks
+  // complete like any other, the row check doesn't gate on source either.
+  const canDone = Boolean(item && !isTemplate && item.kind === 'task' && !item.completedAt && item.status !== 'cancelled')
+  // remove/end-series keeps its provenance-aware freeze: imported series
+  // templates have no tada-side end (their series is mastered in TickTick —
+  // plain imported items still cancel), done/cancelled are frozen outright
+  const canRemove = Boolean(item && !item.completedAt && item.status !== 'cancelled' && (!isTemplate || item.source !== 'ticktick'))
   // tada-created open items and series templates (§10.54) are editable;
   // TickTick-imported ones are frozen — their content is master-owned in
   // TickTick and the sync mirror would overwrite any tada-side change
@@ -242,7 +255,7 @@ export function ItemDetail({
   // already part of a series — frozen and linked items are excluded
   const canRecur = Boolean(item && !isTemplate && canEdit && item.recurrenceOf === undefined)
   const hasStart = Boolean(item?.start)
-  // no-past floors (§10.65): the day boundary is the card's reactive today
+  // no-past floors (§10.66): the day boundary is the card's reactive today
   // (dates prop, midnight-tick) and the minutes come off the real clock —
   // both the input min attributes and the button guards read these
   const today = dates?.[0] ?? todayLocal()
@@ -652,7 +665,7 @@ export function ItemDetail({
                   onClick={() => {
                     const start = `${schedDate}T${when || '09:00'}`
                     // the min attributes keep the pickers honest; this guard
-                    // catches typed/out-of-range/stale-picker paths (§10.65)
+                    // catches typed/out-of-range/stale-picker paths (§10.66)
                     if (isPastStart(start, now)) {
                       reportError(
                         new Error(
@@ -805,24 +818,30 @@ export function ItemDetail({
             <Button size="sm" aria-label="copy link to this item" title="copy the /i/ link to this item" onClick={() => void copyLink(item.uid)}>
               copy link
             </Button>
-            {!item.completedAt && item.status !== 'cancelled' && (!isTemplate || item.source !== 'ticktick') && (
+            {(canDone || canRemove) && (
               <span className="detail-actions">
-                {confirmRemove ? (
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      if (isTemplate) endSeries.mutate(item.uid)
-                      else cancel.mutate(item.uid)
-                      setConfirmRemove(false)
-                    }}
-                  >
-                    {isTemplate ? 'really end series' : 'really remove'}
-                  </Button>
-                ) : (
-                  <Button size="sm" onClick={() => setConfirmRemove(true)}>
-                    {isTemplate ? 'end series' : 'remove from frame'}
+                {canDone && (
+                  <Button variant="primary" size="sm" aria-label="mark done" onClick={() => done.mutate(item.uid)}>
+                    ✓ done
                   </Button>
                 )}
+                {canRemove &&
+                  (confirmRemove ? (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        if (isTemplate) endSeries.mutate(item.uid)
+                        else cancel.mutate(item.uid)
+                        setConfirmRemove(false)
+                      }}
+                    >
+                      {isTemplate ? 'really end series' : 'really remove'}
+                    </Button>
+                  ) : (
+                    <Button size="sm" onClick={() => setConfirmRemove(true)}>
+                      {isTemplate ? 'end series' : 'remove from frame'}
+                    </Button>
+                  ))}
               </span>
             )}
           </div>
