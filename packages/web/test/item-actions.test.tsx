@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
@@ -276,6 +276,91 @@ describe('unified item detail card', () => {
     await renderDetail(makeItem())
     expect(screen.queryByText('item log (0)')).toBeNull()
     expect(screen.queryByText((_, el) => el?.tagName === 'SUMMARY')).toBeNull()
+  })
+})
+
+describe('no-past schedule/defer (§10.65)', () => {
+  function captureToasts() {
+    const toasts: string[] = []
+    setToastHandler((m) => toasts.push(m))
+    return toasts
+  }
+
+  afterEach(() => vi.useRealTimers())
+
+  it('the day picker floors at the card today; the time floor lifts off today', async () => {
+    await renderDetail(makeItem())
+    expect(screen.getByLabelText('day').getAttribute('min')).toBe(DAY)
+    expect(screen.getByLabelText('time').getAttribute('min')).toMatch(/^\d{2}:\d{2}$/)
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
+    expect(screen.getByLabelText('time').getAttribute('min')).toBeNull()
+  })
+
+  it('scheduling onto a past day is blocked with a toast, no op issued', async () => {
+    const toasts = captureToasts()
+    await renderDetail(makeItem())
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-12' } })
+    fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
+    expect(apiMock.schedule).not.toHaveBeenCalled()
+    expect(toasts).toContain("can't schedule into the past — pick today or later")
+  })
+
+  it('scheduling onto today before the clock is blocked — the minute floor (§10.65)', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 13, 14, 0)) // 2026-10-13 14:00 local — the pinned card-today
+    const toasts = captureToasts()
+    await renderDetail(makeItem())
+    expect(screen.getByLabelText('time').getAttribute('min')).toBe('14:00')
+    fireEvent.change(screen.getByLabelText('time'), { target: { value: '13:30' } })
+    fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
+    expect(apiMock.schedule).not.toHaveBeenCalled()
+    expect(toasts).toContain("can't schedule into the past — pick a time later today")
+  })
+
+  it('the floor minute itself stays legal — now is never past', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 9, 13, 14, 0))
+    await renderDetail(makeItem())
+    fireEvent.change(screen.getByLabelText('time'), { target: { value: '14:00' } })
+    fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
+    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-13T14:00', '1h'))
+  })
+
+  it('a future day keeps any time legal — the minute floor does not bind across days', async () => {
+    await renderDetail(makeItem())
+    fireEvent.change(screen.getByLabelText('time'), { target: { value: '00:00' } })
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
+    fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
+    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-15T00:00', '1h'))
+  })
+
+  it('deferring to a past day is blocked with a toast, no op issued', async () => {
+    const toasts = captureToasts()
+    await renderDetail(makeItem())
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-12' } })
+    fireEvent.click(screen.getByRole('button', { name: 'defer' }))
+    expect(apiMock.defer).not.toHaveBeenCalled()
+    expect(toasts).toContain("can't defer into the past — pick today or later")
+  })
+
+  it('deferring to today is legal — today itself is never past (§10.65)', async () => {
+    await renderDetail(makeItem())
+    fireEvent.click(screen.getByRole('button', { name: 'defer' }))
+    await waitFor(() => expect(apiMock.defer).toHaveBeenCalledWith('abcd1234-test-item-uid', DAY))
+  })
+
+  it('a prefilled past slot still renders; rescheduling it as-is is blocked until moved forward', async () => {
+    const toasts = captureToasts()
+    await renderDetail(makeItem({ start: '2026-10-12T09:00', duration: 'PT1H' }))
+    // the min floor never clamps the displayed prefill — the past slot survives
+    expect((screen.getByLabelText('day') as HTMLInputElement).value).toBe('2026-10-12')
+    expect(screen.getByRole('button', { name: 'reschedule' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: 'reschedule' }))
+    expect(apiMock.schedule).not.toHaveBeenCalled()
+    expect(toasts).toContain("can't schedule into the past — pick today or later")
+    fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
+    fireEvent.click(screen.getByRole('button', { name: 'reschedule' }))
+    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-15T09:00', '1h'))
   })
 })
 

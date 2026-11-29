@@ -80,3 +80,16 @@ export function relDay(date: string, today: string = todayLocal()): string {
   if (n === -1) return 'yesterday'
   return n > 0 ? `${n} days after` : `${-n} days before`
 }
+
+/** No-past guard (§10.65): true when a naive start lies before `now` —
+ *  plain string compare, both sides share the wire format. The current
+ *  minute itself is never past. */
+export function isPastStart(when: string, now: string = nowLocal()): boolean {
+  return when < now
+}
+
+/** No-past guard (§10.65): true when a day is strictly before `today` —
+ *  defer is day-granular, so today itself is never past. */
+export function isPastDay(date: string, today: string = todayLocal()): boolean {
+  return date < today
+}
