@@ -203,6 +203,9 @@ h4 {
   padding: var(--sp-5) var(--sp-6); font-size: var(--fs-base); line-height: 1.5;
   max-height: 40vh; overflow-y: auto;
 }
+/* §10.67: https:// URLs in the card's title/notes link out (accent keeps the
+   app's one action hue; underline is the affordance — no hover rule, §10.61) */
+.detail-title a, .notes a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .detail-uid { margin-top: var(--sp-5); display: flex; align-items: center; gap: var(--sp-5); }
 .detail-uid code { font-size: var(--fs-xs); color: var(--muted); }
 .detail-actions { margin-left: auto; display: flex; gap: var(--sp-3); }

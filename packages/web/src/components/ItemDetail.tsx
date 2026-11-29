@@ -9,6 +9,7 @@ import { openDetail } from '../lib/detail.js'
 import { itemHref } from '../lib/launch.js'
 import { openPick } from '../lib/pick.js'
 import { reportError, reportInfo } from '../lib/toast.js'
+import { linkify } from '../lib/links.js'
 import { hhmm, isPastDay, isPastStart, labelDate, labelDateShort, nowLocal, relDay, todayLocal } from '../lib/time.js'
 import { parseTagTokens, suggestTags } from '../lib/tags.js'
 
@@ -21,6 +22,24 @@ function Meta({ label, children }: { label: string; children: React.ReactNode })
       <span className="meta-label">{label}</span>
       <span className="meta-value">{children}</span>
     </div>
+  )
+}
+
+/** Free text with its https:// URLs turned into links (§10.67) — the detail
+ *  card's title and notes; rows stay plain (their tap opens this card). */
+function LinkText({ text }: { text: string }) {
+  return (
+    <>
+      {linkify(text).map((p, i) =>
+        typeof p === 'string' ? (
+          p
+        ) : (
+          <a key={i} href={p.url} target="_blank" rel="noopener noreferrer">
+            {p.url}
+          </a>
+        ),
+      )}
+    </>
   )
 }
 
@@ -304,7 +323,9 @@ export function ItemDetail({
               ) : (
                 item.completedAt && <Check on aria-hidden="true" tabIndex={-1} />
               )}
-              <h2 className="detail-title">{item.title}</h2>
+              <h2 className="detail-title">
+                <LinkText text={item.title} />
+              </h2>
               {canEdit && (
                 <Button
                   size="sm"
@@ -646,7 +667,9 @@ export function ItemDetail({
           ) : item.notes ? (
             <div className="detail-section">
               <h4>notes</h4>
-              <div className="notes">{item.notes}</div>
+              <div className="notes">
+                <LinkText text={item.notes} />
+              </div>
             </div>
           ) : (
             <div className="detail-section">
