@@ -323,4 +323,60 @@ test('POST /notify/stale answers which tray tags no longer name a live reminder'
   assert.deepEqual(await diag.json(), { ok: true, stale: [] })
 })
 
+test('SSE live-sync (§10.68): /events anchors the rev, a write through /cmd broadcasts a bump', async () => {
+  const res = await fetch(`${base}/events`)
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/)
+  assert.match(res.headers.get('cache-control') ?? '', /no-cache/)
+
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  const readRev = async () => {
+    while (true) {
+      const m = buf.match(/data: (\d+)\n\n/)
+      if (m) {
+        buf = buf.slice((m.index ?? 0) + m[0].length)
+        return Number(m[1])
+      }
+      const { value, done } = await reader.read()
+      if (done) throw new Error('event stream ended early')
+      buf += decoder.decode(value, { stream: true })
+    }
+  }
+  const anchor = await readRev()
+  assert.ok(Number.isInteger(anchor))
+
+  // a write through the dispatcher broadcasts a strictly higher revision
+  const added = await post('add', { title: 'sse bump probe' })
+  assert.equal(added.status, 200)
+  const bump = await readRev()
+  assert.ok(bump > anchor, `bump ${bump} must exceed anchor ${anchor}`)
+  await reader.cancel()
+})
+
+test('SSE live-sync: POST /reload broadcasts too — CLI/file writes ride it', async () => {
+  const res = await fetch(`${base}/events`)
+  const reader = res.body!.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  const readRev = async () => {
+    while (true) {
+      const m = buf.match(/data: (\d+)\n\n/)
+      if (m) {
+        buf = buf.slice((m.index ?? 0) + m[0].length)
+        return Number(m[1])
+      }
+      const { value, done } = await reader.read()
+      if (done) throw new Error('event stream ended early')
+      buf += decoder.decode(value, { stream: true })
+    }
+  }
+  const anchor = await readRev()
+  await fetch(`${base}/reload`, { method: 'POST' })
+  const bump = await readRev()
+  assert.ok(bump > anchor, `reload bump ${bump} must exceed anchor ${anchor}`)
+  await reader.cancel()
+})
+
 after(() => Promise.all([syncSrv.close(), failSrv.close(), missSrv.close()]))

@@ -164,3 +164,25 @@ test('CachedStore.over is idempotent', () => {
   const once = CachedStore.over(inner)
   assert.equal(CachedStore.over(once), once)
 })
+
+test('writes counts every mutation plus reload-invalidates — the SSE rev signal (§10.68)', async () => {
+  const inner = new InMemoryStore()
+  const store = CachedStore.over(inner)
+  assert.equal(store.writes, 0)
+
+  await store.putItem(fakeItem('a'))
+  await store.putItem(fakeItem('b'))
+  assert.equal(store.writes, 2)
+
+  await store.putTemplate(fakeItem('t'))
+  assert.equal(store.writes, 3)
+
+  // reads never bump — only request paths that actually wrote produce an event
+  await store.getItem(fakeItem('a').uid)
+  await store.listItems()
+  assert.equal(store.writes, 3)
+
+  // /reload stands in for out-of-band file writes: invalidateAll bumps too
+  store.invalidateAll()
+  assert.equal(store.writes, 4)
+})

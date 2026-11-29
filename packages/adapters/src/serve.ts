@@ -31,6 +31,10 @@ export const DEFAULT_PORT = 7427
 /** Reminder sweep cadence (PRD §6.1): minute-granularity starts, well under it. */
 const SWEEP_INTERVAL_MS = 20_000
 
+/** SSE live-sync keepalive (§10.68): a comment ping per open stream — well
+ *  under Cloudflare's ~100s idle timeout, so tunnel streams never stall. */
+const SSE_HEARTBEAT_MS = 30_000
+
 const MAX_BODY_BYTES = 1_000_000
 
 /**
@@ -224,6 +228,39 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
     (line) => console.log(line),
   )
 
+  // --- SSE live-sync (§10.68): connected pages hear every store write ---
+  // The stream carries revision lines, not payloads — the page answers a bump
+  // with its own invalidate+refetch, so there is nothing to replay and no auth
+  // beyond Access's cookie (same as every route here). A 30s comment ping
+  // keeps the Cloudflare tunnel from idling the stream out (~100s limit).
+  const sseClients = new Set<ServerResponse>()
+  let lastBroadcastRev = -1
+  const broadcastRev = () => {
+    lastBroadcastRev = store.writes
+    for (const client of sseClients) {
+      try {
+        client.write(`data: ${lastBroadcastRev}\n\n`)
+      } catch {
+        sseClients.delete(client)
+      }
+    }
+  }
+  // Compare-then-broadcast after each request — reads never bump the counter,
+  // so only request paths that actually wrote produce an event.
+  const maybeBroadcast = () => {
+    if (store.writes !== lastBroadcastRev) broadcastRev()
+  }
+  const sseHeartbeat = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(': ping\n\n')
+      } catch {
+        sseClients.delete(client)
+      }
+    }
+  }, SSE_HEARTBEAT_MS)
+  sseHeartbeat.unref()
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://localhost')
@@ -232,10 +269,28 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
         return json(res, 200, { ok: true, tada: true, version: VERSION, root: fileStore.root, zone: defaultZone() })
       }
 
+      // SSE live-sync stream (§10.68): one line per store-write wave. The
+      // current revision rides the initial bytes so a fresh subscriber is
+      // anchored immediately; the request-close handler drops the client.
+      if (req.method === 'GET' && url.pathname === '/events') {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
+        })
+        res.write('retry: 3000\n\n')
+        res.write(`data: ${store.writes}\n\n`)
+        sseClients.add(res)
+        res.on('close', () => sseClients.delete(res))
+        return
+      }
+
       // Out-of-band store changes (e.g. scripts/sync-ticktick.mjs) drop the
       // read cache so the next dispatch sees fresh files. Local-only bind.
       if (req.method === 'POST' && url.pathname === '/reload') {
         store.invalidateAll()
+        maybeBroadcast()
         return json(res, 200, { ok: true, reloaded: true })
       }
 
@@ -351,6 +406,7 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
           const result = await dispatch(store, cmd, ctx)
           console.log(`cmd ${cmd.op} 200 ${Date.now() - t0}ms`)
           if (MUTATING_OPS.has(cmd.op)) drainTrigger.schedule()
+          maybeBroadcast()
           return json(res, 200, { ok: true, result })
         } catch (e) {
           const status = statusForError(e)

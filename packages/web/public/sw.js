@@ -95,8 +95,15 @@
  * WebAPK mint bakes as the notification/status-bar small icon; the push
  * badge now points at the monochrome glyph too. Precache carries the new
  * icons per Rule 2; VERSION bump so installed profiles re-read the
- * manifest. */
-const VERSION = 'v10'
+ * manifest.
+ *
+ * v11 adds the SSE live-sync stream to the pass-through (§10.68,
+ * 2026-11-29): GET /events is a long-lived text/event-stream from the serve
+ * — the page's EventSource must talk to the network directly, never the
+ * cache, or a stale worker could swallow/buffer the stream. No strategy or
+ * shell change otherwise; VERSION bump so every installed profile picks up
+ * the new pass-through. */
+const VERSION = 'v11'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -110,7 +117,7 @@ const SHELL = [
   '/icons/monochrome-192.png',
   '/icons/monochrome-512.png',
 ]
-const PASS_THROUGH = new Set(['/cmd', '/health', '/reload'])
+const PASS_THROUGH = new Set(['/cmd', '/health', '/reload', '/events'])
 
 /** Cloudflare Access login for this deployment (§10.36; §10.52 re-bake).
  *  APP-domain form: /cdn-cgi/access/login/<host> renders the login page
