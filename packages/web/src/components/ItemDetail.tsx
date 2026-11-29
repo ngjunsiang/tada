@@ -9,7 +9,7 @@ import { openDetail } from '../lib/detail.js'
 import { itemHref } from '../lib/launch.js'
 import { openPick } from '../lib/pick.js'
 import { reportError, reportInfo } from '../lib/toast.js'
-import { hhmm, labelDate, labelDateShort, relDay, todayLocal } from '../lib/time.js'
+import { hhmm, isPastDay, isPastStart, labelDate, labelDateShort, nowLocal, relDay, todayLocal } from '../lib/time.js'
 import { parseTagTokens, suggestTags } from '../lib/tags.js'
 
 /** Naive "2026-10-13T09:16" → "Tue 2026-10-13 · 09:16". */
@@ -255,6 +255,11 @@ export function ItemDetail({
   // already part of a series — frozen and linked items are excluded
   const canRecur = Boolean(item && !isTemplate && canEdit && item.recurrenceOf === undefined)
   const hasStart = Boolean(item?.start)
+  // no-past floors (§10.66): the day boundary is the card's reactive today
+  // (dates prop, midnight-tick) and the minutes come off the real clock —
+  // both the input min attributes and the button guards read these
+  const today = dates?.[0] ?? todayLocal()
+  const now = `${today}T${nowLocal().slice(11)}`
   // follow-ons attach to items of any status — series templates are excluded
   // (they never "happen"; the chain is between concrete events)
   const canFollowon = Boolean(item && !isTemplate)
@@ -645,18 +650,34 @@ export function ItemDetail({
             <div className="detail-section">
               <h4>schedule</h4>
               <div className="act-line">
-                <Input type="time" value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
+                {/* the time floors at the current minute only while the picked day IS today — a static floor would bind to future days too */}
+                <Input type="time" min={schedDate === today ? now.slice(11) : undefined} value={when} onChange={(e) => setWhen(e.target.value)} aria-label="time" />
                 <Input type="text" className="dur" value={dur} onChange={(e) => setDur(e.target.value)} title="duration, e.g. 1h, 45m" aria-label="duration" />
               </div>
               <div className="act-line act-line--top">
                 <div className="day-col">
-                  <Input type="date" value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
+                  <Input type="date" min={today} value={schedDate} onChange={(e) => e.target.value && setSchedDate(e.target.value)} aria-label="day" />
                   <span className="day-hint">{relDay(schedDate)}</span>
                 </div>
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={() => schedule.mutate({ ref: item.uid, when: `${schedDate}T${when || '09:00'}`, duration: dur || undefined })}
+                  onClick={() => {
+                    const start = `${schedDate}T${when || '09:00'}`
+                    // the min attributes keep the pickers honest; this guard
+                    // catches typed/out-of-range/stale-picker paths (§10.66)
+                    if (isPastStart(start, now)) {
+                      reportError(
+                        new Error(
+                          isPastDay(schedDate, today)
+                            ? "can't schedule into the past — pick today or later"
+                            : "can't schedule into the past — pick a time later today",
+                        ),
+                      )
+                      return
+                    }
+                    schedule.mutate({ ref: item.uid, when: start, duration: dur || undefined })
+                  }}
                 >
                   {hasStart ? 'reschedule' : 'schedule'}
                 </Button>
@@ -670,7 +691,16 @@ export function ItemDetail({
                     unschedule ↩
                   </Button>
                 ) : (
-                  <Button size="sm" onClick={() => defer.mutate({ ref: item.uid, date: schedDate })}>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      if (isPastDay(schedDate, today)) {
+                        reportError(new Error("can't defer into the past — pick today or later"))
+                        return
+                      }
+                      defer.mutate({ ref: item.uid, date: schedDate })
+                    }}
+                  >
                     defer
                   </Button>
                 )}
