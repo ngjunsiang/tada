@@ -1,5 +1,15 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useDraggable, useDroppable } from '@dnd-kit/core'
+import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core'
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
 import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
@@ -608,6 +618,75 @@ function DayGroup({
 
 /* --- the view --- */
 
+/** The afloat frame: its droppable lives in this child (§10.70) because a
+ *  component cannot consume the DndContext it renders itself — only
+ *  descendants can. */
+function FrameSection({
+  items,
+  loading,
+  error,
+  pick,
+  onPick,
+}: {
+  items: Item[]
+  loading: boolean
+  error: unknown
+  pick?: PickRequest | null
+  onPick?: (uid: string, title: string) => void
+}) {
+  const frameDrop = useDroppable({ id: 'frame-zone' })
+  const frameRef = useRef<HTMLElement | null>(null)
+  // "#tag" tokens ride along on the title — the add form parses them out
+  const add = useTadaMutation((input: { title: string; tags: string[] }) => api.add({ title: input.title, tags: input.tags }))
+  const [newTitle, setNewTitle] = useState('')
+
+  return (
+    <section
+      className={`tl-frame ${frameDrop.isOver ? 'drop-in' : ''}`}
+      ref={(n) => {
+        frameRef.current = n
+        frameDrop.setNodeRef(n)
+      }}
+    >
+      <div className="tl-frame-head">
+        <span className="tl-frame-name">afloat</span>
+        <Chip count>{items.length}</Chip>
+        {frameDrop.isOver && <span className="tl-frame-hint">drop to pull back afloat ↩</span>}
+      </div>
+      <form
+        className="add-form"
+        onSubmit={(e) => {
+          e.preventDefault()
+          const { title, tags } = parseTagTokens(newTitle)
+          if (!title) return
+          add.mutate({ title, tags })
+          setNewTitle('')
+        }}
+      >
+        <Input
+          type="text"
+          size="md"
+          placeholder="add a floating item…"
+          value={newTitle}
+          onChange={(e) => setNewTitle(e.target.value)}
+        />
+        <Button variant="primary" type="submit" disabled={!parseTagTokens(newTitle).title.trim()}>
+          add
+        </Button>
+      </form>
+      <div className="tl-frame-list">
+        {loading && <div className="loading">loading…</div>}
+        {error ? <div className="error-line">{String(error)}</div> : null}
+        {items.length === 0 && !loading && <div className="empty">frame is clear ✓</div>}
+        {items.map((it) => (
+          <FloatingCard key={it.uid} item={it} pick={pick} onPick={onPick} />
+        ))}
+      </div>
+      <div className="tl-frame-hintbar">drag a title onto a day to schedule · drag a scheduled item back here to unschedule</div>
+    </section>
+  )
+}
+
 export function TimelineView({
   goDay,
   pick,
@@ -622,7 +701,6 @@ export function TimelineView({
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const nowRef = useRef<HTMLDivElement>(null)
-  const frameRef = useRef<HTMLElement | null>(null)
   const interactedRef = useRef(false)
   const [centered, setCentered] = useState(false)
   const [pendingScroll, setPendingScroll] = useState<string | null>(null)
@@ -632,10 +710,32 @@ export function TimelineView({
   const [nowPill, setNowPill] = useState<'top' | 'bottom' | null>(null)
 
   const floating = useFloating()
-  // "#tag" tokens ride along on the title — the add form parses them out
-  const add = useTadaMutation((input: { title: string; tags: string[] }) => api.add({ title: input.title, tags: input.tags }))
-  const [newTitle, setNewTitle] = useState('')
-  const frameDrop = useDroppable({ id: 'frame-zone' })
+
+  // drag-to-schedule (§10.70: lives with the timeline, its only origin — out
+  // of the entry chunk so /add and /i/ landings don't parse dnd-kit)
+  const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
+  const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
+  const [dragging, setDragging] = useState<{ title: string } | null>(null)
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
+
+  const onDragStart = (e: DragStartEvent) => {
+    const data = e.active.data.current as { title?: string } | undefined
+    if (data?.title) setDragging({ title: data.title })
+  }
+  const onDragEnd = (e: DragEndEvent) => {
+    setDragging(null)
+    const a = e.active.data.current as { uid?: string; floating?: boolean; time?: string } | undefined
+    if (!a?.uid) return
+    if (e.over?.id === 'frame-zone') {
+      if (!a.floating) unschedule.mutate(a.uid)
+      return
+    }
+    const overId = e.over?.id
+    if (typeof overId === 'string' && overId.startsWith('day-')) {
+      const date = overId.slice(4)
+      schedule.mutate({ ref: a.uid, when: `${date}T${a.time ?? '09:00'}` })
+    }
+  }
 
   const today = useToday()
   // past = days before today (done only); today renders on BOTH sides of the
@@ -775,7 +875,7 @@ export function TimelineView({
   const items = floating.data?.items ?? []
 
   return (
-    <>
+    <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
       <div className="tl-scroll" ref={scrollerRef}>
         <div className="tl-col">
         {pastDays < PAST_MAX && (
@@ -793,49 +893,7 @@ export function TimelineView({
           <span className="tl-now-label">now</span>
         </div>
 
-        <section
-          className={`tl-frame ${frameDrop.isOver ? 'drop-in' : ''}`}
-          ref={(n) => {
-            frameRef.current = n
-            frameDrop.setNodeRef(n)
-          }}
-        >
-          <div className="tl-frame-head">
-            <span className="tl-frame-name">afloat</span>
-            <Chip count>{items.length}</Chip>
-            {frameDrop.isOver && <span className="tl-frame-hint">drop to pull back afloat ↩</span>}
-          </div>
-          <form
-            className="add-form"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const { title, tags } = parseTagTokens(newTitle)
-              if (!title) return
-              add.mutate({ title, tags })
-              setNewTitle('')
-            }}
-          >
-            <Input
-              type="text"
-              size="md"
-              placeholder="add a floating item…"
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-            />
-            <Button variant="primary" type="submit" disabled={!parseTagTokens(newTitle).title.trim()}>
-              add
-            </Button>
-          </form>
-          <div className="tl-frame-list">
-            {floating.isLoading && <div className="loading">loading…</div>}
-            {floating.isError && <div className="error-line">{String(floating.error)}</div>}
-            {items.length === 0 && !floating.isLoading && <div className="empty">frame is clear ✓</div>}
-            {items.map((it) => (
-              <FloatingCard key={it.uid} item={it} pick={pick} onPick={onPick} />
-            ))}
-          </div>
-          <div className="tl-frame-hintbar">drag a title onto a day to schedule · drag a scheduled item back here to unschedule</div>
-        </section>
+        <FrameSection items={items} loading={floating.isLoading} error={floating.error} pick={pick} onPick={onPick} />
 
         {futureDates.map((d) => (
           <DayGroup key={`future-${d}`} date={d} variant="future" pick={pick} onPick={onPick} />
@@ -859,6 +917,10 @@ export function TimelineView({
           {nowPill === 'top' ? '▲ now' : '▼ now'}
         </button>
       )}
-    </>
+
+      <DragOverlay dropAnimation={null}>
+        {dragging && <span className="drag-ghost">{dragging.title}</span>}
+      </DragOverlay>
+    </DndContext>
   )
 }
