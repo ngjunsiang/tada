@@ -102,8 +102,19 @@
  * — the page's EventSource must talk to the network directly, never the
  * cache, or a stale worker could swallow/buffer the stream. No strategy or
  * shell change otherwise; VERSION bump so every installed profile picks up
- * the new pass-through. */
-const VERSION = 'v11'
+ * the new pass-through.
+ *
+ * v12 races navigations against the cached shell (§10.70, 2026-11-30): the
+ * launcher's /add cold start paid the full tunnel round trip before any
+ * HTML — the entry bar sat 1-2s away, most of it network wait. Now the
+ * cached shell answers after NAV_RACE_MS whenever the edge hasn't: same
+ * bytes as the previous launch, §10.44's focus/visibility check still
+ * catches a mid-deploy build for the banner, and a dead Access session
+ * still classifies to the synthetic login redirect when the signature
+ * arrives inside the window. When it doesn't (slow edge), the page's
+ * watchForAuthDeath — §10.52's baked login — owns the bounce. The
+ * not-yet-cached first run keeps the plain network-first path. */
+const VERSION = 'v12'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -164,7 +175,7 @@ self.addEventListener('fetch', (event) => {
     // net::ERR_FAILED; v3 answers the auth signature with a synthetic
     // redirect instead (§10.36).
     if (event.passThroughOnException) event.passThroughOnException()
-    event.respondWith(networkFirstNavigation(req))
+    event.respondWith(navigationRace(req))
     return
   }
   if (
@@ -226,6 +237,52 @@ async function networkFirstNavigation(req) {
     status: 503,
     headers: { 'content-type': 'text/plain; charset=utf-8' },
   })
+}
+
+/** §10.70 navigations: race the fresh shell against the cached one (the
+ *  launcher's /add cold start paid the full tunnel round trip before any
+ *  HTML). Inside NAV_RACE_MS this is exactly network-first: fresh shell
+ *  served and cached, dead sessions classify to the synthetic login
+ *  redirect. Past the window the cached shell paints immediately while the
+ *  fresh fetch still maintains the cache in the background; a dead session
+ *  that classified too late is owned by the page's watchForAuthDeath
+ *  (§10.52's baked login). */
+const NAV_RACE_MS = 300
+
+async function navigationRace(req) {
+  const cache = await caches.open(SHELL_CACHE)
+  const cached = (await cache.match(SHELL_URL)) ?? (await caches.match(SHELL_URL))
+  if (!cached) return networkFirstNavigation(req)
+  const fresh = fetch(req).catch(() => null)
+  const verdict = await Promise.race([
+    fresh.then((res) => (res ? 'fresh' : 'failed')),
+    new Promise((resolve) => setTimeout(() => resolve('slow'), NAV_RACE_MS)),
+  ])
+  if (verdict === 'slow') {
+    // slow edge / offline: paint the cached shell now; the fresh copy still
+    // maintains the cache for the next launch.
+    void fresh
+      .then(async (res) => {
+        if (res && res.ok) await cache.put(SHELL_URL, res.clone())
+      })
+      .catch(() => {})
+    return cached
+  }
+  const res = await fresh
+  if (res && res.ok) {
+    await cache.put(SHELL_URL, res.clone())
+    return res
+  }
+  if (!res) return cached // network error inside the window — cached now, no probe needed
+  if (res.type !== 'opaque' && res.type !== 'opaqueredirect' && res.status !== 0) return res
+  // dead-session signature inside the window: keep the clean login bounce (§10.36 v3)
+  try {
+    const probe = await fetch(req, { redirect: 'manual', cache: 'no-store' })
+    if (isAuthRedirect(probe)) return loginRedirect(req)
+  } catch {
+    /* offline — cached shell below */
+  }
+  return cached
 }
 
 /** Cache-first with a background refresh so updates land on the next load.

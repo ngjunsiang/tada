@@ -70,15 +70,19 @@ export function itemHref(ref: string): string {
  *  location check covers plain navigations the queue never sees (item links
  *  always arrive this way — only manifest shortcuts use the queue). The URL
  *  is sent back to `/` after handling so back and reload never re-trigger
- *  the view. */
-export function wireLaunches(): void {
+ *  the view. With `preConsumed` (§10.70) the app already applied the location
+ *  action in its initial state (card at first paint), so only launchQueue
+ *  registration and the URL rewrite happen here. */
+export function wireLaunches(preConsumed = false): void {
   window.launchQueue?.setConsumer((params) => {
     const action = launchAction(params.targetURL ?? '')
     if (action?.view === 'add-floating') openAddFloating(action.text)
   })
-  const action = launchAction(window.location.href)
-  if (!action) return
-  if (action.view === 'add-floating') openAddFloating(action.text)
-  else openDetail(action.ref)
+  if (!preConsumed) {
+    const action = launchAction(window.location.href)
+    if (!action) return
+    if (action.view === 'add-floating') openAddFloating(action.text)
+    else openDetail(action.ref)
+  }
   window.history.replaceState(null, '', '/')
 }

@@ -59,6 +59,7 @@ const dialog = () => screen.queryByRole('dialog', { name: 'add floating item' })
 beforeEach(() => {
   vi.clearAllMocks()
   history.replaceState(null, '', '/')
+  localStorage.clear() // drafts persist (§10.70) — keep tests isolated
   apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
   apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
   apiMock.listDay.mockImplementation(async (date: string) => ({
@@ -146,7 +147,9 @@ describe('item deep links (§10.41)', () => {
     })
     history.replaceState(null, '', `/i/${UID}`)
     render(withClient(<App />))
-    await screen.findByText('linked item')
+    // §10.70: the detail card is lazy now — give the chunk boundary room
+    // under full-suite parallel load
+    await screen.findByText('linked item', {}, { timeout: 5000 })
     expect(apiMock.show).toHaveBeenCalledWith(UID)
     expect(window.location.pathname).toBe('/')
   })
@@ -226,5 +229,57 @@ describe('the add-floating view (§10.39)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'close add view' }))
     await waitFor(() => expect(dialog()).toBeNull())
     expect(apiMock.add).not.toHaveBeenCalled()
+  })
+})
+
+describe('quick-add launch speed + keyboard (§10.70)', () => {
+  it('a pre-consumed launch renders the card with no /add URL present — first-commit, not wireLaunches', () => {
+    render(withClient(<App initialLaunch={{ view: 'add-floating' }} />))
+    // synchronous assertion: the card exists right after render, and the URL
+    // never carried the launch (it arrives as a prop from main.tsx)
+    expect(screen.getByRole('dialog', { name: 'add floating item' })).not.toBeNull()
+    expect(window.location.pathname + window.location.search).toBe('/')
+  })
+
+  it('the pre-consumed share payload seeds the card and the URL still gets rewritten', async () => {
+    history.replaceState(null, '', '/add?text=shared')
+    render(withClient(<App initialLaunch={{ view: 'add-floating', text: 'shared' }} />))
+    expect((screen.getByLabelText('new floating item') as HTMLInputElement).value).toBe('shared')
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/'))
+  })
+
+  it('the first tap anywhere focuses the input (the Android keyboard gesture)', async () => {
+    history.replaceState(null, '', '/add')
+    render(withClient(<App />))
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    const input = screen.getByLabelText('new floating item')
+    input.blur() // autoFocus landed it; clear the board before the tap
+    expect(document.activeElement).not.toBe(input)
+    fireEvent.click(document.body)
+    expect(document.activeElement).toBe(input)
+  })
+
+  it('the draft survives an unmount/remount — the reload lane restores it on a bare open', async () => {
+    const { unmount } = render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'survives reloads' } })
+    unmount() // a reload, not a close: no discard intent
+    render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    expect((screen.getByLabelText('new floating item') as HTMLInputElement).value).toBe('survives reloads')
+  })
+
+  it('an explicit close discards the draft', async () => {
+    render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'to be discarded' } })
+    fireEvent.click(screen.getByRole('button', { name: 'close add view' }))
+    await waitFor(() => expect(dialog()).toBeNull())
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    expect((screen.getByLabelText('new floating item') as HTMLInputElement).value).toBe('')
   })
 })

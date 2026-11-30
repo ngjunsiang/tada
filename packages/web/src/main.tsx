@@ -1,7 +1,13 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.js'
+import { launchAction } from './lib/launch.js'
 import './styles.css'
+
+// §10.70: consume the deep-link launch before the first render so the card is
+// in the initial commit — no second-commit pop-in after paint. App's wiring
+// effect still registers launchQueue and rewrites the URL (preConsumed).
+const initialLaunch = launchAction(window.location.href)
 
 // PWA installability (Firefox requires a live service worker) + offline shell.
 // Best-effort: the app is fully functional without it.
@@ -13,6 +19,6 @@ if (import.meta.env.PROD && 'serviceWorker' in navigator) {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <App initialLaunch={initialLaunch} />
   </StrictMode>,
 )

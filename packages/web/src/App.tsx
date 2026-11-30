@@ -1,28 +1,17 @@
-import { useEffect, useRef, useState } from 'react'
-import {
-  DndContext,
-  DragOverlay,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-  type DragStartEvent,
-} from '@dnd-kit/core'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Button, Tab } from './components/ui/index.js'
 import { AddFloating } from './components/AddFloating.js'
-import { ItemDetail } from './components/ItemDetail.js'
 import { MenuButton } from './components/MenuButton.js'
 import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
 import { SyncButton } from './components/SyncButton.js'
 import { ThemeToggle } from './components/ThemeToggle.js'
-import { TimelineView } from './components/TimelineView.js'
-import { useMediaQuery, useTadaMutation, useToday } from './hooks.js'
+import { useMediaQuery, useToday } from './hooks.js'
 import { api } from './lib/api.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
-import { setAddHandler, wireLaunches } from './lib/launch.js'
+import { setAddHandler, wireLaunches, type LaunchAction } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
 import { initTheme } from './lib/theme.js'
@@ -33,16 +22,30 @@ import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
 const queryClient = new QueryClient()
 
+/** §10.70 code-split: the timeline (+ its dnd-kit drag machinery) is the only
+ *  heavy, non-capture surface — an /add or /i/<ref> landing parses just the
+ *  shell around its card and streams the timeline in behind it. */
+const TimelineView = lazy(() => import('./components/TimelineView.js').then((m) => ({ default: m.TimelineView })))
+const ItemDetail = lazy(() => import('./components/ItemDetail.js').then((m) => ({ default: m.ItemDetail })))
+
 /** The right side panel is a small stack: review can sit under a detail card. */
 type Panel = { type: 'review' } | { type: 'detail'; uid: string } | { type: 'add'; seed?: string }
 
 /** Below this width the side panel becomes a full-screen overlay instead. */
 const PANEL_QUERY = '(min-width: 901px)'
 
-function Shell() {
-  const [stack, setStack] = useState<Panel[]>([])
+/** §10.70: the deep-link launch is consumed before the first render (main.tsx
+ *  passes it in) so the card is in the initial commit — no second-commit
+ *  pop-in after paint. */
+function panelsFromLaunch(a: LaunchAction | null): Panel[] {
+  if (!a) return []
+  if (a.view === 'add-floating') return [{ type: 'add', seed: a.text }]
+  return [{ type: 'detail', uid: a.ref }]
+}
+
+function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
+  const [stack, setStack] = useState<Panel[]>(() => panelsFromLaunch(initialLaunch))
   const [toast, setToast] = useState<string | null>(null)
-  const [dragging, setDragging] = useState<{ title: string } | null>(null)
   const [goDay, setGoDay] = useState<{ date: string; nonce: number } | null>(null)
   /** follow-on pick mode (§10.35): non-null = timeline title-clicks pick the
    *  link's other end; the panel stack is cleared so the timeline is the view */
@@ -100,7 +103,7 @@ function Shell() {
       }),
     )
     setUpdateHandler(() => setUpdateReady(true))
-    wireLaunches()
+    wireLaunches(initialLaunch !== null)
     const stopTray = watchTray()
     const stopUpdates = watchForAppUpdates()
     const stopLive = watchStoreEvents(qc)
@@ -110,9 +113,6 @@ function Shell() {
       stopLive()
     }
   }, [])
-
-  const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
-  const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
 
   // a pick lands the link (core rejects self/cycle/replace with a conflict —
   // reported as a toast, pick mode stays off) and reopens the initiating card
@@ -135,27 +135,6 @@ function Shell() {
       openDetail(succ)
     } catch (e) {
       reportError(e)
-    }
-  }
-
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
-
-  const onDragStart = (e: DragStartEvent) => {
-    const data = e.active.data.current as { title?: string } | undefined
-    if (data?.title) setDragging({ title: data.title })
-  }
-  const onDragEnd = (e: DragEndEvent) => {
-    setDragging(null)
-    const a = e.active.data.current as { uid?: string; floating?: boolean; time?: string } | undefined
-    if (!a?.uid) return
-    if (e.over?.id === 'frame-zone') {
-      if (!a.floating) unschedule.mutate(a.uid)
-      return
-    }
-    const overId = e.over?.id
-    if (typeof overId === 'string' && overId.startsWith('day-')) {
-      const date = overId.slice(4)
-      schedule.mutate({ ref: a.uid, when: `${date}T${a.time ?? '09:00'}` })
     }
   }
 
@@ -199,14 +178,16 @@ function Shell() {
         </div>
       )}
       {panel?.type === 'detail' && (
-        <ItemDetail uid={panel.uid} variant="panel" dates={[today]} onClose={closePanel} />
+        <Suspense fallback={null}>
+          <ItemDetail uid={panel.uid} variant="panel" dates={[today]} onClose={closePanel} />
+        </Suspense>
       )}
       {panel?.type === 'add' && <AddFloating variant="panel" seed={panel.seed} onClose={closePanel} />}
     </>
   )
 
   return (
-    <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={() => setDragging(null)}>
+    <>
       <header className="topbar" ref={topbarRef}>
         <div className="topbar-left">
           <span className="brand">tada</span>
@@ -227,7 +208,9 @@ function Shell() {
 
       <div className="tl-layout">
         <div className="tl-main">
-          <TimelineView goDay={goDay} pick={pick} onPick={onPick} />
+          <Suspense fallback={<div className="loading">loading…</div>}>
+            <TimelineView goDay={goDay} pick={pick} onPick={onPick} />
+          </Suspense>
         </div>
         {stack.length > 0 && wide && (
           <aside className="tl-side" aria-label="detail panel">
@@ -237,7 +220,9 @@ function Shell() {
       </div>
 
       {stack.length > 0 && !wide && panel?.type === 'detail' && (
-        <ItemDetail uid={panel.uid} dates={[today]} onClose={closePanel} />
+        <Suspense fallback={null}>
+          <ItemDetail uid={panel.uid} dates={[today]} onClose={closePanel} />
+        </Suspense>
       )}
 
       {stack.length > 0 && !wide && panel?.type === 'add' && (
@@ -255,10 +240,6 @@ function Shell() {
           <ReviewView date={today} embedded />
         </div>
       )}
-
-      <DragOverlay dropAnimation={null}>
-        {dragging && <span className="drag-ghost">{dragging.title}</span>}
-      </DragOverlay>
 
       {pick && (
         <div className="pick-banner" role="status">
@@ -295,14 +276,14 @@ function Shell() {
       )}
 
       {toast && <div className="toast">{toast}</div>}
-    </DndContext>
+    </>
   )
 }
 
-export default function App() {
+export default function App({ initialLaunch = null }: { initialLaunch?: LaunchAction | null }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <Shell />
+      <Shell initialLaunch={initialLaunch} />
     </QueryClientProvider>
   )
 }
