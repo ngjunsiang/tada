@@ -26,6 +26,28 @@ test('series renders virtual occurrences on the right days', async () => {
   assert.equal(off.day.occurrences.length, 0)
 })
 
+test('monthly last-weekday rules expand to each month-end weekday (§10.71)', async () => {
+  const store = new InMemoryStore()
+  const series = await addItem(store, 'Pay rent', {
+    rrule: 'FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH',
+    start: '2026-12-01T18:00',
+  })
+  assert.equal(series.recurrenceRule, 'FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH')
+
+  const on = await run(store, { op: 'list', args: { day: '2026-12-31' } })
+  if (on.type !== 'day') throw new Error('bad type')
+  assert.deepEqual(on.day.occurrences.map((o) => o.start), ['2026-12-31T18:00'])
+
+  const next = await run(store, { op: 'list', args: { day: '2027-01-28' } })
+  if (next.type !== 'day') throw new Error('bad type')
+  assert.deepEqual(next.day.occurrences.map((o) => o.start), ['2027-01-28T18:00'])
+
+  // the rrule lib back-counts from month end; nothing fires on plain days
+  const before = await run(store, { op: 'list', args: { day: '2026-12-24' } })
+  if (before.type !== 'day') throw new Error('bad type')
+  assert.equal(before.day.occurrences.length, 0)
+})
+
 test('completing an occurrence materializes it; template stays clean', async () => {
   const store = new InMemoryStore()
   const series = await weekly(store)

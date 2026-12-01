@@ -1,6 +1,6 @@
 import { addDays, diffDays } from './time.js'
 
-/** The picker presets and their RRULE serialization (§10.54, §10.59, §10.60).
+/** The picker presets and their RRULE serialization (§10.54, §10.59, §10.60, §10.71).
  *  Pure string/date math, local-only: the web bundle never pulls the rrule
  *  lib, and the preview shows exactly what the generated rule will expand to. */
 
@@ -14,6 +14,10 @@ export interface PickedRule {
   /** monthly only: recur on the month's last day (BYMONTHDAY=-1) instead of
    *  the anchor's day-of-month (§10.60). */
   last?: boolean
+  /** monthly only: recur on each month's last <weekday> (BYDAY=-1<WD>, §10.71)
+   *  instead of the anchor's day-of-month. Canonical MO..SU order; omitted
+   *  when empty, and mutually exclusive with `last`. */
+  lastByday?: string[]
 }
 
 export const WEEKDAYS = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'] as const
@@ -44,12 +48,16 @@ export function ruleFromPicked(p: PickedRule): string {
   if (p.freq === 'monthly' && p.last) {
     return `FREQ=MONTHLY;INTERVAL=${p.interval};BYMONTHDAY=-1`
   }
+  if (p.freq === 'monthly' && p.lastByday?.length) {
+    const byday = WEEKDAYS.filter((d) => p.lastByday!.includes(d)).map((d) => `-1${d}`)
+    return `FREQ=MONTHLY;INTERVAL=${p.interval};BYDAY=${byday.join(',')}`
+  }
   return `FREQ=${p.freq.toUpperCase()};INTERVAL=${p.interval}`
 }
 
 /** Reverse-map a rule into the picker. Returns null for anything the presets
- *  cannot express (BYSETPOS, COUNT, monthly BYDAY=2MO, …) — the UI then shows
- *  the raw rule read-only instead of silently misrepresenting it. */
+ *  cannot express (BYSETPOS, COUNT, monthly BYDAY other than the -1<WD> ordinals, …)
+ *  — the UI then shows the raw rule read-only instead of silently misrepresenting it. */
 export function parsePickedRule(rule: string | undefined): PickedRule | null {
   if (!rule) return null
   const parts = new Map<string, string>()
@@ -62,7 +70,7 @@ export function parsePickedRule(rule: string | undefined): PickedRule | null {
   const freq = freqRaw === 'DAILY' ? ('daily' as const) : freqRaw === 'WEEKLY' ? ('weekly' as const) : freqRaw === 'MONTHLY' ? ('monthly' as const) : null
   if (!freq) return null
   for (const key of parts.keys()) {
-    if (key !== 'FREQ' && key !== 'INTERVAL' && !(key === 'BYDAY' && freq === 'weekly') && !(key === 'BYMONTHDAY' && freq === 'monthly')) return null
+    if (key !== 'FREQ' && key !== 'INTERVAL' && !(key === 'BYDAY' && (freq === 'weekly' || freq === 'monthly')) && !(key === 'BYMONTHDAY' && freq === 'monthly')) return null
   }
   const interval = parts.has('INTERVAL') ? Number(parts.get('INTERVAL')) : 1
   if (!Number.isInteger(interval) || interval < 1 || interval > 999) return null
@@ -72,16 +80,33 @@ export function parsePickedRule(rule: string | undefined): PickedRule | null {
     if (byday.length === 0) return null
     for (const d of byday) if (!(WEEKDAYS as readonly string[]).includes(d)) return null
   }
+  // monthly BYDAY speaks only the last-weekday ordinal form (§10.71)
+  let lastByday: string[] = []
+  if (freq === 'monthly' && parts.has('BYDAY')) {
+    lastByday = (parts.get('BYDAY') ?? '').split(',').filter(Boolean)
+    if (lastByday.length === 0) return null
+    for (const d of lastByday) if (!/^-1(MO|TU|WE|TH|FR|SA|SU)$/.test(d)) return null
+    lastByday = lastByday.map((d) => d.slice(2))
+  }
   const last = freq === 'monthly' && parts.has('BYMONTHDAY')
   if (last && parts.get('BYMONTHDAY') !== '-1') return null
-  return { freq, interval, byday: [...byday].sort((a, b) => WEEKDAYS.indexOf(a as (typeof WEEKDAYS)[number]) - WEEKDAYS.indexOf(b as (typeof WEEKDAYS)[number])), last }
+  if (last && lastByday.length) return null // BYMONTHDAY=-1 and BYDAY=-1<WD> intersect — not expressible
+  return {
+    freq,
+    interval,
+    byday: [...byday].sort((a, b) => WEEKDAYS.indexOf(a as (typeof WEEKDAYS)[number]) - WEEKDAYS.indexOf(b as (typeof WEEKDAYS)[number])),
+    last,
+    ...(lastByday.length ? { lastByday: lastByday.sort((a, b) => WEEKDAYS.indexOf(a as (typeof WEEKDAYS)[number]) - WEEKDAYS.indexOf(b as (typeof WEEKDAYS)[number])) } : {}),
+  }
 }
 
 /** The next `count` occurrence dates at/after the anchor — same semantics as
  *  the generated rules: weekly intervals advance in MO-anchored week blocks
  *  (rrule's default WKST), monthly keeps the anchor's day-of-month and skips
- *  months that lack it (Jan 31 → no Feb date), and monthly-last takes each
- *  month's final day (BYMONTHDAY=-1), leap months included. */
+ *  months that lack it (Jan 31 → no Feb date), monthly-last takes each
+ *  month's final day (BYMONTHDAY=-1), leap months included, and monthly
+ *  last-weekday (§10.71) takes each month's final <weekday>s — dates inside
+ *  one month come out chronological even though canonical chip order isn't. */
 export function nextOccurrences(p: PickedRule, anchorDay: string, count: number): string[] {
   const out: string[] = []
   if (p.freq === 'daily') {
@@ -113,6 +138,22 @@ export function nextOccurrences(p: PickedRule, anchorDay: string, count: number)
     if (p.last) {
       out.push(`${year}-${pad(month + 1)}-${pad(dim)}`)
       if (++seen >= count) break
+      continue
+    }
+    if (p.lastByday?.length) {
+      // each chip's month-end weekday; sorted so a month's dates stay in day
+      // order (MO..SU canonical order is not chronological within a month)
+      const lastDow = new Date(Date.UTC(year, month + 1, 0)).getUTCDay()
+      const dates = p.lastByday
+        .map((code) => dim - ((lastDow - ((WEEKDAYS.indexOf(code as (typeof WEEKDAYS)[number]) + 1) % 7) + 7) % 7))
+        .sort((a, b) => a - b)
+      for (const d of dates) {
+        const iso = `${year}-${pad(month + 1)}-${pad(d)}`
+        if (iso < anchorDay) continue // the anchor month's slot may already be gone
+        out.push(iso)
+        if (++seen >= count) break
+      }
+      if (seen >= count) break
       continue
     }
     if (dom <= dim) {

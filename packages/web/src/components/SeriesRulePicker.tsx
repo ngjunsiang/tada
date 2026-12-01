@@ -6,14 +6,17 @@ const WD_SHORT: Record<string, string> = { MO: 'Mo', TU: 'Tu', WE: 'We', TH: 'Th
 const WD_LONG: Record<string, string> = { MO: 'Monday', TU: 'Tuesday', WE: 'Wednesday', TH: 'Thursday', FR: 'Friday', SA: 'Saturday', SU: 'Sunday' }
 const FREQ_NOUN: Record<PickedRule['freq'], [string, string]> = { daily: ['day', 'days'], weekly: ['week', 'weeks'], monthly: ['month', 'months'] }
 
-/** The recurrence-rule picker (§10.54, §10.59, §10.60): three cadence presets
- *  — every N days / weeks / months on the anchor's date — plus one convenience
- *  per cadence row: weekly gains a **weekdays** fill in the chip row (writes
- *  MO..FR in one tap, lights whenever the chips are exactly that set), monthly
- *  gains **last day of month** (BYMONTHDAY=-1). Both are fills, not modes —
- *  switching cadence resets them. Controlled: the parent owns the rule string.
- *  A rule the presets cannot express renders read-only rather than being
- *  misrepresented. The preview line is the same math the server will expand. */
+/** The recurrence-rule picker (§10.54, §10.59, §10.60, §10.71): three cadence
+ *  presets — every N days / weeks / months on the anchor's date — plus one
+ *  convenience row per cadence: weekly gains a **weekdays** fill in the chip
+ *  row (writes MO..FR in one tap, lights whenever the chips are exactly that
+ *  set), monthly gains a shared-lead **last** row — last-<weekday> chips
+ *  (BYDAY=-1<WD>) plus **day of month** (BYMONTHDAY=-1). All are fills, not
+ *  modes — switching cadence resets them, the two monthly fills are mutually
+ *  exclusive, and a lit-only chip tap collapses to the anchor's day-of-month.
+ *  Controlled: the parent owns the rule string. A rule the presets cannot
+ *  express renders read-only rather than being misrepresented. The preview
+ *  line is the same math the server will expand. */
 export function SeriesRulePicker({
   rule,
   onChange,
@@ -41,6 +44,18 @@ export function SeriesRulePicker({
       set({ ...view, byday: view.byday.filter((d) => d !== code) })
     } else {
       set({ ...view, byday: [...view.byday, code] })
+    }
+  }
+
+  const toggleLastDay = (code: string) => {
+    const cur = view.lastByday ?? []
+    if (cur.includes(code)) {
+      // tapping the only lit chip collapses to the anchor's day-of-month — a
+      // tap on an already-lit control must do something visible (§10.61)
+      if (cur.length === 1) set({ ...view, byday: [], last: false, lastByday: [] })
+      else set({ ...view, lastByday: cur.filter((d) => d !== code) })
+    } else {
+      set({ ...view, byday: [], last: false, lastByday: [...cur, code] })
     }
   }
 
@@ -99,13 +114,19 @@ export function SeriesRulePicker({
       )}
       {view.freq === 'monthly' && (
         <span className="series-weekdays" role="group" aria-label="monthly options">
+          <span className="series-rule-lead">last</span>
+          {WEEKDAYS.map((code) => (
+            <Button key={code} size="xs" variant="ghost" active={(view.lastByday ?? []).includes(code)} aria-label={WD_LONG[code]} onClick={() => toggleLastDay(code)}>
+              {WD_SHORT[code]}
+            </Button>
+          ))}
           <Button
             size="xs"
             variant="ghost"
             active={view.last}
-            onClick={() => set(view.last ? { ...view, last: false } : { ...view, byday: [], last: true })}
+            onClick={() => set(view.last ? { ...view, byday: [], last: false, lastByday: [] } : { ...view, byday: [], lastByday: [], last: true })}
           >
-            last day of month
+            day of month
           </Button>
         </span>
       )}

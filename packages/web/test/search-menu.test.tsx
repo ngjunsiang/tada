@@ -121,12 +121,12 @@ describe('search lives in the ☰ menu on phone, in the bar above 720px', () => 
     const input = within(menuSheet()!).getByLabelText('search')
     fireEvent.change(input, { target: { value: 'nsole' } })
 
-    // debounced (250ms) live search lands in the flowing results — no dropdown
-    await waitFor(() => expect(apiMock.search).toHaveBeenCalledWith('nsole'))
+    // debounced (250ms) live search lands in the flowing results — no dropdown.
+    // wait for the rendered row, not just the api call: the state update lags
+    // the fetch, and a slow worker loses that race (flake seen 2026-12-01)
+    await waitFor(() => expect(within(menuSheet()!).getByText('console cleanup')).not.toBeNull())
     const sheet = menuSheet()
     expect(document.querySelector('.menu-sheet .search-drop--sheet')).not.toBeNull()
-    const row = within(sheet!).getByText('console cleanup')
-    expect(row).not.toBeNull()
     fireEvent.click(within(sheet!).getByRole('button', { name: 'view day' }))
 
     expect(menuSheet()).toBeNull()
