@@ -140,6 +140,12 @@ export function renderResult(result: CommandResult): string {
       } else if (result.predecessor) {
         chain.push(`${dim('after:')} ${result.predecessor.title}  ${dim(uid8(result.predecessor.uid))}`)
       }
+      if (result.series === null) {
+        chain.push(`${dim('series:')} ${dim('(missing series)')}`)
+      } else if (result.series) {
+        const state = result.series.status === 'cancelled' ? dim(' (ended)') : ''
+        chain.push(`${dim('series:')} ${result.series.title}${state}  ${dim(uid8(result.series.uid))}`)
+      }
       for (const f of result.followons ?? []) {
         const state = f.completedAt ? dim(' (done)') : f.status === 'cancelled' ? dim(' (cancelled)') : ''
         chain.push(`${dim('↳')} ${f.title}${state}  ${dim(uid8(f.uid))}`)
