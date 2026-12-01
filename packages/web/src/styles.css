@@ -235,6 +235,11 @@ h4 {
 .series-interval { width: 44px; }
 .series-freq, .series-weekdays { display: flex; align-items: center; gap: var(--sp-1); }
 .series-weekfill { margin-right: var(--sp-2); }
+/* a lead inside a chip row adopts the chip label metrics — bare row-font
+   text centered by box reads ~1px high next to fixed-height xs buttons —
+   and carries the fill-lead gap so `last [Mo]` groups wider than `[Mo] [Tu]`
+   (§10.71 operator review) */
+.series-weekdays .series-rule-lead { display: inline-flex; align-items: center; height: var(--ctl-h-xs); font-size: var(--fs-sm); line-height: 1; margin-right: var(--sp-2); }
 .series-preview { flex-basis: 100%; margin: 0; color: var(--muted); font-size: var(--fs-sm); }
 .series-rule--custom { margin-top: var(--sp-4); }
 .series-rule--custom code { color: var(--ink); }
