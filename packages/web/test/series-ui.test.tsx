@@ -88,6 +88,8 @@ describe('series rule lib (§10.54)', () => {
       'FREQ=MONTHLY;INTERVAL=1',
       'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1',
       'FREQ=MONTHLY;INTERVAL=2;BYMONTHDAY=-1',
+      'FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH',
+      'FREQ=MONTHLY;INTERVAL=2;BYDAY=-1MO,-1SU',
     ]
     for (const rule of rules) {
       expect(ruleFromPicked(parsePickedRule(rule)!)).toBe(rule)
@@ -175,6 +177,44 @@ describe('series rule lib (§10.54)', () => {
       '2027-05-31',
     ])
   })
+
+  it('monthly last-weekday rules parse strict and round-trip (§10.71)', () => {
+    expect(parsePickedRule('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH')).toEqual({ freq: 'monthly', interval: 1, byday: [], last: false, lastByday: ['TH'] })
+    expect(parsePickedRule('FREQ=MONTHLY;INTERVAL=2;BYDAY=-1SU,-1MO')).toEqual({ freq: 'monthly', interval: 2, byday: [], last: false, lastByday: ['MO', 'SU'] })
+    // only the last-weekday ordinal form is expressible
+    expect(parsePickedRule('FREQ=MONTHLY;INTERVAL=1;BYDAY=TH')).toBeNull()
+    expect(parsePickedRule('FREQ=MONTHLY;INTERVAL=1;BYDAY=TH;BYSETPOS=-1')).toBeNull()
+    // BYMONTHDAY and BYDAY intersect — not expressible together
+    expect(parsePickedRule('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1;BYDAY=-1TH')).toBeNull()
+    expect(parsePickedRule('FREQ=MONTHLY;INTERVAL=1;BYDAY=')).toBeNull()
+  })
+
+  it('monthly last-weekday preview takes each month-end weekday (§10.71)', () => {
+    // Dec 2026's last Thursday is the 31st, then Jan 28 / Feb 25
+    expect(nextOccurrences({ freq: 'monthly', interval: 1, byday: [], lastByday: ['TH'] }, '2026-12-01', 3)).toEqual([
+      '2026-12-31',
+      '2027-01-28',
+      '2027-02-25',
+    ])
+    expect(nextOccurrences({ freq: 'monthly', interval: 2, byday: [], lastByday: ['FR'] }, '2026-12-01', 3)).toEqual([
+      '2026-12-25',
+      '2027-02-26',
+      '2027-04-30',
+    ])
+    // canonical chip order is not chronological within a month — a month
+    // ending Monday puts its last Sunday (29th) before its last Monday (30th)
+    expect(nextOccurrences({ freq: 'monthly', interval: 1, byday: [], lastByday: ['MO', 'SU'] }, '2026-11-15', 4)).toEqual([
+      '2026-11-29',
+      '2026-11-30',
+      '2026-12-27',
+      '2026-12-28',
+    ])
+    // an anchor past its month's slot skips to the next month
+    expect(nextOccurrences({ freq: 'monthly', interval: 1, byday: [], lastByday: ['TH'] }, '2027-01-29', 2)).toEqual([
+      '2027-02-25',
+      '2027-03-25',
+    ])
+  })
 })
 
 describe('SeriesRulePicker', () => {
@@ -205,13 +245,13 @@ describe('SeriesRulePicker', () => {
   it('the weekdays fill shows only in the weekly chip row (§10.60)', () => {
     renderPicker('FREQ=DAILY;INTERVAL=1')
     expect(screen.queryByRole('button', { name: 'weekdays' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'last day of month' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'day of month' })).toBeNull()
   })
 
   it('monthly gains the last-day-of-month convenience (§10.60)', () => {
     renderPicker('FREQ=MONTHLY;INTERVAL=1')
     expect(screen.queryByRole('button', { name: 'weekdays' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'last day of month' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'day of month' })).toBeDefined()
   })
 
   it('the weekdays fill writes the work-week chips, keeping the interval', () => {
@@ -234,7 +274,7 @@ describe('SeriesRulePicker', () => {
 
   it('tapping a lit last-day convenience returns monthly to the anchor day-of-month', () => {
     const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1')
-    fireEvent.click(screen.getByRole('button', { name: 'last day of month' }))
+    fireEvent.click(screen.getByRole('button', { name: 'day of month' }))
     expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1')
   })
 
@@ -269,18 +309,66 @@ describe('SeriesRulePicker', () => {
 
   it('the last-day convenience writes BYMONTHDAY=-1, interval kept', () => {
     const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1')
-    fireEvent.click(screen.getByRole('button', { name: 'last day of month' }))
+    fireEvent.click(screen.getByRole('button', { name: 'day of month' }))
     expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1')
   })
 
   it('a BYMONTHDAY=-1 rule lights the convenience and previews month ends', () => {
     renderPicker('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1', '2026-11-09')
-    expect(screen.getByRole('button', { name: 'last day of month' }).className).toContain('is-active')
+    expect(screen.getByRole('button', { name: 'day of month' }).className).toContain('is-active')
     expect(screen.getByLabelText('upcoming occurrences preview').textContent).toContain('Mon 30 · Thu 31 · Sun 31')
   })
 
   it('switching cadence resets the last-day flag back to the anchor day', () => {
     const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1')
+    fireEvent.click(screen.getByRole('button', { name: 'repeats monthly' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1')
+  })
+
+  it('monthly gains the shared-lead last row: chips + day of month (§10.71)', () => {
+    renderPicker('FREQ=MONTHLY;INTERVAL=1')
+    expect(screen.getByRole('group', { name: 'monthly options' }).textContent).toContain('last')
+    for (const day of ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']) {
+      expect(screen.getByRole('button', { name: day }).className).not.toContain('is-active')
+    }
+    expect(screen.getByRole('button', { name: 'day of month' }).className).not.toContain('is-active')
+  })
+
+  it('a last-weekday chip writes BYDAY=-1WD, interval kept (§10.71)', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1')
+    fireEvent.click(screen.getByRole('button', { name: 'Thursday' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH')
+  })
+
+  it('a BYDAY=-1TH rule lights its chip and previews month-end Thursdays', () => {
+    renderPicker('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH', '2026-12-01')
+    expect(screen.getByRole('button', { name: 'Thursday' }).className).toContain('is-active')
+    expect(screen.getByRole('button', { name: 'day of month' }).className).not.toContain('is-active')
+    expect(screen.getByLabelText('upcoming occurrences preview').textContent).toContain('Thu 31 · Thu 28 · Thu 25')
+  })
+
+  it('multi-chip lights each chip; tapping a lit one drops just that day', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1MO,-1SU')
+    expect(screen.getByRole('button', { name: 'Monday' }).className).toContain('is-active')
+    expect(screen.getByRole('button', { name: 'Sunday' }).className).toContain('is-active')
+    fireEvent.click(screen.getByRole('button', { name: 'Sunday' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1MO')
+  })
+
+  it('tapping the only lit last-weekday chip collapses to the anchor day-of-month', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH')
+    fireEvent.click(screen.getByRole('button', { name: 'Thursday' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1')
+  })
+
+  it('a chip tap while the day-of-month fill is lit flips to the chip', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=-1')
+    fireEvent.click(screen.getByRole('button', { name: 'Thursday' }))
+    expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH')
+  })
+
+  it('switching cadence resets the last-weekday chips likewise', () => {
+    const onChange = renderPicker('FREQ=MONTHLY;INTERVAL=1;BYDAY=-1TH')
     fireEvent.click(screen.getByRole('button', { name: 'repeats monthly' }))
     expect(onChange).toHaveBeenCalledWith('FREQ=MONTHLY;INTERVAL=1')
   })
@@ -295,7 +383,7 @@ describe('SeriesRulePicker', () => {
   it('an inexpressible monthday still renders read-only', () => {
     renderPicker('FREQ=MONTHLY;BYMONTHDAY=15')
     expect(screen.getByText(/custom rule/)).toBeDefined()
-    expect(screen.queryByRole('button', { name: 'last day of month' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'day of month' })).toBeNull()
   })
 })
 
