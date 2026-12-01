@@ -644,3 +644,57 @@ describe('occurrence history fold (§10.62)', () => {
     expect(screen.queryByText(/occurrences \(/)).toBeNull()
   })
 })
+
+describe('occurrence-of series link (§10.72)', () => {
+  it('links to the resolved series template and opens its detail card on click', async () => {
+    const template = makeItem({
+      uid: '01a12762-f488-7349-bf73-feef576261d8',
+      title: 'Yuzu deworming',
+      recurrenceRule: 'FREQ=DAILY;INTERVAL=31',
+    })
+    const occ = makeItem({
+      uid: '01a21a2f-1674-7555-a339-97f2351fe53b',
+      title: 'Yuzu deworming',
+      recurrenceOf: template.uid,
+      completedAt: '2026-10-11T07:27',
+    })
+    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [], series: template })
+    render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
+    const link = await screen.findByRole('button', { name: '↻ Yuzu deworming' })
+    fireEvent.click(link)
+    expect(openDetailMock).toHaveBeenCalledWith(template.uid)
+  })
+
+  it('marks an ended series template while keeping the link clickable', async () => {
+    const template = makeItem({
+      uid: '01a12762-f488-7349-bf73-feef576261d8',
+      title: 'Yuzu deworming',
+      recurrenceRule: 'FREQ=DAILY;INTERVAL=31',
+      status: 'cancelled',
+    })
+    const occ = makeItem({ title: 'Yuzu deworming', recurrenceOf: template.uid })
+    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [], series: template })
+    render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
+    const link = await screen.findByRole('button', { name: '↻ Yuzu deworming' })
+    expect(link.parentElement?.textContent).toContain('ended')
+    fireEvent.click(link)
+    expect(openDetailMock).toHaveBeenCalledWith(template.uid)
+  })
+
+  it('renders a dangling recurrenceOf (series: null) as missing without a dead link', async () => {
+    const occ = makeItem({ recurrenceOf: '01a12762-f488-7349-bf73-feef576261d8' })
+    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [], series: null })
+    render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
+    expect(await screen.findByText('(missing series)')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /01a12762/ })).toBeNull()
+  })
+
+  it('falls back to a clickable id link when series enrichment is absent', async () => {
+    const occ = makeItem({ recurrenceOf: '01a12762-f488-7349-bf73-feef576261d8' })
+    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [] })
+    render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
+    const link = await screen.findByRole('button', { name: '01a12762-f488-7349-bf73-feef576261d8' })
+    fireEvent.click(link)
+    expect(openDetailMock).toHaveBeenCalledWith('01a12762-f488-7349-bf73-feef576261d8')
+  })
+})

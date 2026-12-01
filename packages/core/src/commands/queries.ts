@@ -119,6 +119,11 @@ export async function handleShow(store: Store, cmd: Command & { op: 'show' }) {
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.uid.localeCompare(b.uid))
   const predecessor =
     item.followedFrom !== undefined ? ((await store.getItem(item.followedFrom)) ?? null) : undefined
+  // Series link (PRD §10.72): on an occurrence, resolve the parent template
+  // (null = dangling, e.g. a sync removal deleted the template). Absent on
+  // plain items and templates.
+  const series =
+    item.recurrenceOf !== undefined ? ((await store.getTemplate(item.recurrenceOf)) ?? null) : undefined
   // Occurrence history (PRD §10.62): on a template, the materialized
   // occurrences — the items carrying `recurrenceOf` → this uid — in start
   // order, oldest first. The same single scan as the followons above; done
@@ -136,6 +141,7 @@ export async function handleShow(store: Store, cmd: Command & { op: 'show' }) {
     followons,
     ...(occurrences !== undefined ? { occurrences } : {}),
     ...(item.followedFrom !== undefined ? { predecessor } : {}),
+    ...(item.recurrenceOf !== undefined ? { series } : {}),
   }
 }
 

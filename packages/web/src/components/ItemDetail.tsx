@@ -43,14 +43,35 @@ function LinkText({ text }: { text: string }) {
   )
 }
 
-function detailMeta(item: Item) {
+function detailMeta(item: Item, series?: Item | null) {
   const rows: [string, React.ReactNode][] = []
   if (item.recurrenceRule) rows.push(['repeats', <code key="rr">{item.recurrenceRule}</code>])
   if (item.start)
     rows.push(['scheduled', `${labelDate(item.start.slice(0, 10))} ${hhmm(item.start)} · ${item.duration ?? 'PT1H'}`])
   if (item.completedAt) rows.push(['completed', stamp(item.completedAt)])
   if (item.appearAfter) rows.push(['hidden until', item.appearAfter])
-  if (item.recurrenceOf) rows.push(['occurrence of', <code key="ro">{item.recurrenceOf}</code>])
+  if (item.recurrenceOf) {
+    rows.push([
+      'occurrence of',
+      series === null ? (
+        <span key="ro" className="chain-missing" title={item.recurrenceOf}>
+          (missing series)
+        </span>
+      ) : (
+        <span key="ro">
+          <button
+            type="button"
+            className="meta-link"
+            title="open the series template"
+            onClick={() => openDetail(series ? series.uid : item.recurrenceOf!)}
+          >
+            {series ? `↻ ${series.title}` : <code>{item.recurrenceOf}</code>}
+          </button>
+          {series?.status === 'cancelled' && <span className="chain-state"> ended</span>}
+        </span>
+      ),
+    ])
+  }
   rows.push(['created', stamp(item.createdAt)])
   rows.push(['updated', stamp(item.updatedAt)])
   rows.push(['zone', item.timeZone])
@@ -459,7 +480,7 @@ export function ItemDetail({
           )}
 
           <div className="detail-meta">
-            {detailMeta(item).map(([label, value]) => (
+            {detailMeta(item, q.data?.series).map(([label, value]) => (
               <Meta key={label} label={label}>{value}</Meta>
             ))}
             {q.data?.predecessor !== undefined ? (

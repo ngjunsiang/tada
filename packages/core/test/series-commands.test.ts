@@ -304,4 +304,34 @@ test('show on a plain item carries no occurrences field', async () => {
   const r = await run(store, { op: 'show', args: { ref: item.uid } })
   if (r.type !== 'item') throw new Error('bad type')
   assert.equal('occurrences' in r, false)
+  assert.equal('series' in r, false)
+})
+
+test('show on an occurrence resolves its parent series template (§10.72)', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store)
+  const done = await run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-01T09:00` } })
+  if (done.type !== 'done') throw new Error('bad type')
+
+  const r = await run(store, { op: 'show', args: { ref: done.item.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.series?.uid, series.uid)
+  assert.equal(r.series?.title, series.title)
+
+  // ending the series keeps the template in the store — occurrences still resolve it
+  await run(store, { op: 'cancel', args: { ref: series.uid } })
+  const afterEnd = await run(store, { op: 'show', args: { ref: done.item.uid } })
+  if (afterEnd.type !== 'item') throw new Error('bad type')
+  assert.equal(afterEnd.series?.uid, series.uid)
+  assert.equal(afterEnd.series?.status, 'cancelled')
+})
+
+test('show on an orphan occurrence returns series: null when the template is gone', async () => {
+  const store = new InMemoryStore()
+  const occ = await addItem(store, 'Orphan', { start: '2026-10-11T09:00' })
+  await store.putItem({ ...occ, recurrenceOf: '01900000-0000-7000-8000-000000000000' })
+
+  const r = await run(store, { op: 'show', args: { ref: occ.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.series, null)
 })

@@ -82,3 +82,20 @@ test('show render: a start-less occurrence renders as a bare ↻ line (live-data
   const text = renderResult({ ...r, occurrences: [{ ...r.item, uid: '01a1bdd2aaaa4aaa8aaa111111111111', recurrenceOf: r.item.uid, start: undefined }] })
   assert.match(text, /^↻  01a1bdd2$/m)
 })
+
+test('show render: an occurrence prints its parent series (active, ended, missing) (§10.72)', async () => {
+  const store = new InMemoryStore()
+  const series = await add(store, 'Yuzu deworming', { rrule: 'FREQ=DAILY;INTERVAL=31', start: '2026-10-01T06:00' })
+  const done = await dispatch(store, { op: 'done', args: { ref: `${series.uid}@2026-10-01T06:00` } } as never, ctx)
+  if (done.type !== 'done') throw new Error('bad type')
+
+  const active = await dispatch(store, { op: 'show', args: { ref: done.item.uid } } as never, ctx)
+  assert.match(renderResult(active), new RegExp(`series: Yuzu deworming  ${series.uid.slice(0, 8)}`))
+
+  await dispatch(store, { op: 'cancel', args: { ref: series.uid } } as never, ctx)
+  const ended = await dispatch(store, { op: 'show', args: { ref: done.item.uid } } as never, ctx)
+  assert.match(renderResult(ended), new RegExp(`series: Yuzu deworming \\(ended\\)  ${series.uid.slice(0, 8)}`))
+
+  if (active.type !== 'item') throw new Error('bad type')
+  assert.match(renderResult({ ...active, series: null }), /series: \(missing series\)/)
+})
