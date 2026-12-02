@@ -158,25 +158,22 @@ describe('opening position', () => {
 })
 
 describe('vertical timeline', () => {
-  it('orders the rail: done days above, afloat frame at center, future days below', async () => {
+  it('orders the rail: done days above, today whole above the frame, future below', async () => {
     const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
 
     const labels = [...container.querySelectorAll('.tl-dayname')].map((e) => e.textContent)
     expect(labels[0]).toBe(dayLabel(addDays(TODAY, -7)))
     expect(labels).toContain(dayLabel(YDAY))
-    // past ends with yesterday; today appears on both sides of the frame
+    // today is one whole section between yesterday and the frame; the future rail starts at tomorrow
     expect(labels[labels.indexOf(dayLabel(YDAY)) + 1]).toBe(dayLabel(TODAY))
-    expect(labels.filter((l) => l === dayLabel(TODAY))).toHaveLength(2)
-    expect(labels[labels.length - 1]).toBe(dayLabel(addDays(TODAY, 9)))
+    expect(labels.filter((l) => l === dayLabel(TODAY))).toHaveLength(1)
+    expect(labels[labels.length - 1]).toBe(dayLabel(addDays(TODAY, 10)))
 
     const frame = container.querySelector('.tl-frame')!
-    const todayPast = container.querySelectorAll('.tl-day')[7]
-    const todayFuture = container.querySelectorAll('.tl-day')[8]
-    expect(todayPast.querySelector('.tl-dayname')!.textContent).toBe(dayLabel(TODAY))
-    expect(todayPast.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(frame.compareDocumentPosition(todayFuture) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(todayFuture.querySelector('.tl-dayname')!.textContent).toBe(dayLabel(TODAY))
+    const todaySection = container.querySelector(`[data-day="${TODAY}"]`)
+    expect(todaySection).not.toBeNull()
+    expect(todaySection!.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('floating quick actions: done and focus fire from the card', async () => {
@@ -207,14 +204,31 @@ describe('vertical timeline', () => {
     expect(nativeCard.querySelector('.tt-mark')).toBeNull()
   })
 
-  it("today's remaining schedule sits below the frame; unschedule pulls it back afloat", async () => {
-    mockDays([makeItem({ start: `${TODAY}T09:00` })])
+  it("today's schedule sits whole above the frame (done + plan in one section); unschedule pulls it back afloat", async () => {
+    const todayDone = { ...doneEntry, uid: '0ae3c100-0000-4000-8000-00000000today', title: 'today morning thing', at: `${TODAY}T08:00` }
+    apiMock.listDay.mockImplementation(async (day: string) => ({
+      type: 'day',
+      date: day,
+      day: {
+        date: day,
+        scheduled: day === TODAY ? [makeItem({ start: `${TODAY}T09:00` })] : [],
+        deferred: [],
+        occurrences: [],
+        done: day === TODAY ? [todayDone] : day === YDAY ? [doneEntry] : [],
+      },
+    }))
     const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
 
     const frame = container.querySelector('.tl-frame')!
     const card = screen.getByText('Finish EOY P1 Q3 marking').closest('.tl-card')!
-    expect(frame.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // the plan row precedes the frame...
+    expect(card.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // ...in the single today section, done rows first then the plan by time
+    const section = card.closest('.tl-day')!
+    expect(section.getAttribute('data-day')).toBe(TODAY)
+    const doneCard = screen.getByText('today morning thing').closest('.tl-card')!
+    expect(doneCard.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     fireEvent.click(within(card).getByLabelText('unschedule'))
     await waitFor(() => expect(apiMock.unschedule).toHaveBeenCalledWith('abcd1234-test-item-uid'))

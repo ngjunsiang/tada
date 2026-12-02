@@ -431,7 +431,7 @@ function DayGroup({
   onPick,
 }: {
   date: string
-  variant: 'past' | 'future'
+  variant: 'past' | 'today' | 'future'
   pick?: PickRequest | null
   onPick?: (uid: string, title: string) => void
 }) {
@@ -442,7 +442,7 @@ function DayGroup({
   const [addTime, setAddTime] = useState('09:00')
   const [repeats, setRepeats] = useState(false)
   const [rule, setRule] = useState(() => ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(date)] }))
-  const drop = useDroppable(variant === 'future' ? { id: `day-${date}`, data: { date } } : { id: `past-${date}` })
+  const drop = useDroppable(variant === 'past' ? { id: `past-${date}` } : { id: `day-${date}`, data: { date } })
   const add = useTadaMutation(
     (input: { title: string; tags: string[]; start: string }) =>
       api.add({ title: input.title, tags: input.tags, start: input.start }),
@@ -468,23 +468,28 @@ function DayGroup({
   }
 
   const data = day.data?.day
-  const rows: DayRow[] = []
+  // past days render the snapshot (done/cancelled); future days the plan;
+  // today renders whole — its done entries first, then what's left by time.
+  // deferred rows stay frame-only on today (§10.33)
+  const doneRows: DayRow[] = []
+  const planRows: DayRow[] = []
   if (data) {
-    if (variant === 'past') {
-      for (const e of data.done) rows.push({ key: e.uid, time: hhmm(e.at), node: <DoneRow e={e} pick={pick} onPick={onPick} /> })
-    } else {
-      // below the frame is undone-only: done items live in the snapshot group above,
-      // cancelled ones are resolved and belong to neither half
+    if (variant !== 'future') {
+      for (const e of data.done) doneRows.push({ key: e.uid, time: hhmm(e.at), node: <DoneRow e={e} pick={pick} onPick={onPick} /> })
+    }
+    if (variant !== 'past') {
+      // the plan is undone-only: completedAt/cancelled items are snapshot
+      // material and ride the done rows above
       for (const it of data.scheduled) {
         if (it.completedAt || it.status === 'cancelled') continue
-        rows.push({
+        planRows.push({
           key: `i-${it.uid}`,
           time: it.start ? hhmm(it.start) : undefined,
           node: <ScheduledCard item={it} pick={pick} onPick={onPick} />,
         })
       }
       for (const occ of data.occurrences) {
-        rows.push({
+        planRows.push({
           key: `o-${occ.templateUid}-${occ.start}`,
           time: hhmm(occ.start),
           node: <OccurrenceCard occ={occ} pick={pick} />,
@@ -492,21 +497,22 @@ function DayGroup({
       }
       // Deferred items surface on their date (PRD §10.33) as distinct undated
       // rows after the timed ones — never inside the scheduled list. On today
-      // itself the frame above already holds them, so only future days render.
+      // itself the afloat frame holds them, so only future days render.
       if (variant === 'future' && date !== todayLocal()) {
         for (const it of data.deferred ?? []) {
-          rows.push({ key: `d-${it.uid}`, node: <DeferredCard item={it} pick={pick} onPick={onPick} /> })
+          planRows.push({ key: `d-${it.uid}`, node: <DeferredCard item={it} pick={pick} onPick={onPick} /> })
         }
       }
-      rows.sort((a, b) => (a.time ?? '99:99').localeCompare(b.time ?? '99:99'))
+      planRows.sort((a, b) => (a.time ?? '99:99').localeCompare(b.time ?? '99:99'))
     }
   }
+  const rows = [...doneRows, ...planRows]
 
   return (
     <section
       className={`tl-day ${variant} ${date === todayLocal() ? 'is-today' : ''} ${isWeekend(date) ? 'is-weekend' : ''} ${drop.isOver ? 'drop-target' : ''}`}
       data-day={date}
-      ref={variant === 'future' ? drop.setNodeRef : undefined}
+      ref={variant !== 'past' ? drop.setNodeRef : undefined}
     >
       <div className="tl-dayhead">
         <button
@@ -521,7 +527,7 @@ function DayGroup({
           <span className="tl-dayname">{dayLabel(date)}</span>
           {!open && rows.length > 0 && <Chip count tone="accent">{rows.length}</Chip>}
         </button>
-        {variant === 'future' && !day.isLoading &&
+        {variant !== 'past' && !day.isLoading &&
           (adding ? (
             <form
               className={`tl-addform${repeats ? ' is-series' : ''}`}
@@ -738,14 +744,15 @@ export function TimelineView({
   }
 
   const today = useToday()
-  // past = days before today (done only); today renders on BOTH sides of the
-  // frame — its done entries above, its remaining schedule below
+  // past = days before today (done only); today renders ONCE, whole, above the
+  // frame — done entries then the remaining schedule; the future rail starts
+  // at tomorrow
   const pastDates = useMemo(
     () => Array.from({ length: pastDays }, (_, i) => addDays(today, i - pastDays)),
     [today, pastDays],
   )
   const futureDates = useMemo(
-    () => Array.from({ length: futureDays }, (_, i) => addDays(today, i)),
+    () => Array.from({ length: futureDays }, (_, i) => addDays(today, i + 1)),
     [today, futureDays],
   )
 
@@ -887,7 +894,7 @@ export function TimelineView({
         {pastDates.map((d) => (
           <DayGroup key={`past-${d}`} date={d} variant="past" pick={pick} onPick={onPick} />
         ))}
-        <DayGroup key="past-today" date={today} variant="past" pick={pick} onPick={onPick} />
+        <DayGroup key="today" date={today} variant="today" pick={pick} onPick={onPick} />
 
         <div className="tl-now" aria-hidden="true" ref={nowRef}>
           <span className="tl-now-label">now</span>
