@@ -8,9 +8,12 @@ import {
   defaultZone,
   dispatch,
   nowNaive,
+  rolloverSweep,
   type Command as TadaCommand,
   type Ctx,
+  type SyncPullArgs,
 } from '@tada/core'
+import { AppliedOpsLog } from './applied-ops.js'
 import { FileStore } from './file-store.js'
 import { DrainTrigger } from './trigger.js'
 import { CachedStore } from './cached-store.js'
@@ -57,7 +60,7 @@ export interface SyncCounts {
 /** The dispatcher's switch is exhaustive over Command, but the wire is not —
  *  reject unknown ops at the bridge with a 400 instead of dispatching undefined. */
 const KNOWN_OPS = new Set([
-  'add', 'list', 'show', 'done', 'cancel', 'edit', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'review', 'search', 'chains', 'tags', 'followon', 'inventory',
+  'add', 'list', 'show', 'done', 'cancel', 'edit', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'review', 'search', 'chains', 'tags', 'followon', 'inventory', 'sync.pull',
 ])
 
 // Ops that mutate memogarden-mirrored state (items + templates) — a
@@ -211,6 +214,7 @@ async function runTickTickSync(res: ServerResponse, script: string, serverPort: 
 export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> {
   const fileStore = await FileStore.open()
   const store = CachedStore.over(fileStore)
+  const appliedOps = await AppliedOpsLog.open(fileStore.root)
   // Ensured before listen so /push/vapid can never race its own key file.
   const vapid = await ensureVapid(fileStore.root)
   const webDist =
@@ -383,16 +387,25 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
       }
 
       if (req.method === 'POST' && url.pathname === '/cmd') {
-        let cmd: TadaCommand
+        let rawOp: string
+        let rawArgs: Record<string, unknown>
+        let opId: string | undefined
         try {
-          const parsed = JSON.parse(await readBody(req))
-          if (typeof parsed !== 'object' || parsed === null || typeof (parsed as TadaCommand).op !== 'string') {
+          const parsed = JSON.parse(await readBody(req)) as { op?: unknown; args?: unknown; opId?: unknown } | null
+          if (typeof parsed !== 'object' || parsed === null || typeof parsed.op !== 'string') {
             throw new CommandError('body must be {"op": "...", "args": {...}}')
           }
-          if (!KNOWN_OPS.has((parsed as TadaCommand).op)) {
-            throw new CommandError(`unknown op "${(parsed as TadaCommand).op}"`)
+          if (!KNOWN_OPS.has(parsed.op)) {
+            throw new CommandError(`unknown op "${parsed.op}"`)
           }
-          cmd = parsed
+          if (parsed.opId !== undefined) {
+            if (typeof parsed.opId !== 'string' || parsed.opId.trim().length === 0 || parsed.opId.length > 128) {
+              throw new CommandError('opId must be a non-empty string (max 128 chars)')
+            }
+            opId = parsed.opId
+          }
+          rawOp = parsed.op
+          rawArgs = (parsed.args && typeof parsed.args === 'object' ? parsed.args : {}) as Record<string, unknown>
         } catch (e) {
           if (e instanceof CommandError) return json(res, 400, { ok: false, error: e.message, code: e.code })
           return json(res, 400, { ok: false, error: `invalid JSON body: ${(e as Error).message}`, code: 'validation' })
@@ -403,14 +416,33 @@ export async function startServe(opts: ServeOptions = {}): Promise<ServeHandle> 
         // and "op status duration" is what diagnoses lag reports later.
         const t0 = Date.now()
         try {
+          if (rawOp === 'sync.pull') {
+            await rolloverSweep(store, ctx)
+            maybeBroadcast()
+            const result = await store.pullSync(rawArgs as SyncPullArgs, zone)
+            console.log(
+              `cmd sync.pull 200 ${Date.now() - t0}ms full=${result.full} items=${result.items.length} series=${result.series.length} snaps=${result.snapshots.length} hasMore=${result.hasMore}`,
+            )
+            return json(res, 200, { ok: true, result })
+          }
+          const cmd = { op: rawOp, args: rawArgs } as TadaCommand
+          if (opId !== undefined && MUTATING_OPS.has(rawOp)) {
+            const { result, replayed } = await appliedOps.run(opId, () => dispatch(store, cmd, ctx))
+            console.log(`cmd ${rawOp} 200 ${Date.now() - t0}ms${replayed ? ' (idempotent-replay)' : ''}`)
+            if (!replayed) {
+              drainTrigger.schedule()
+              maybeBroadcast()
+            }
+            return json(res, 200, { ok: true, result })
+          }
           const result = await dispatch(store, cmd, ctx)
-          console.log(`cmd ${cmd.op} 200 ${Date.now() - t0}ms`)
-          if (MUTATING_OPS.has(cmd.op)) drainTrigger.schedule()
+          console.log(`cmd ${rawOp} 200 ${Date.now() - t0}ms`)
+          if (MUTATING_OPS.has(rawOp)) drainTrigger.schedule()
           maybeBroadcast()
           return json(res, 200, { ok: true, result })
         } catch (e) {
           const status = statusForError(e)
-          console.error(`cmd ${cmd.op} ${status} ${Date.now() - t0}ms — ${(e as Error).message}`)
+          console.error(`cmd ${rawOp} ${status} ${Date.now() - t0}ms — ${(e as Error).message}`)
           if (status === 500) console.error(e)
           return json(res, status, { ok: false, error: (e as Error).message, code: e instanceof CommandError ? e.code : 'internal' })
         }

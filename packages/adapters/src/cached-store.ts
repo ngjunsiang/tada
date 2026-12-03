@@ -1,5 +1,8 @@
-import type { Store } from '@tada/core'
-import type { Item, Snapshot, SnapshotEntry, LocalDate } from '@tada/core'
+import { newUid, type Item, type LocalDate, type Snapshot, type SnapshotEntry, type Store, type SyncPullArgs, type SyncPullResult } from '@tada/core'
+
+const DEFAULT_SYNC_LIMIT = 2000
+const MAX_SYNC_LIMIT = 5000
+const MAX_TOMBSTONES = 10_000
 
 /**
  * Read-through cache over a Store, for the serve process (PRD §9.3): while the
@@ -13,6 +16,11 @@ import type { Item, Snapshot, SnapshotEntry, LocalDate } from '@tada/core'
  *  - Concurrent cold readers share one in-flight scan. `??=` on the resolved
  *    value would make every simultaneous reader run its own full scan — a
  *    refetch wave right after a write would re-scan the whole store N times.
+ *
+ * Delta sync (Layer 4): tracks a monotonic revision (`writes`) per mutated
+ * item/series/snapshot, tombstone revs for deletions, and a `dbEpoch` UUID
+ * bumped whenever `invalidateAll()` resets state (e.g. POST /reload after
+ * out-of-band sync/CLI writes).
  */
 export class CachedStore implements Store {
   private items: Item[] | null = null
@@ -25,6 +33,16 @@ export class CachedStore implements Store {
   /** Every cache-writing mutation — the SSE live-sync's change signal (§10.68):
    *  serve compares this before/after each request and broadcasts on a bump. */
   private writeCount = 0
+  /** Epoch changes on startup and on invalidateAll (/reload), forcing clients
+   *  holding a cursor from a previous epoch to perform a full snapshot sync. */
+  private _dbEpoch: string = newUid()
+  /** Minimum cursor eligible for incremental delta pull within `_dbEpoch`. */
+  private minDeltaRev = 0
+  private readonly itemRevs = new Map<string, number>()
+  private readonly seriesRevs = new Map<string, number>()
+  private readonly snapshotRevs = new Map<LocalDate, number>()
+  private readonly deletedItems = new Map<string, number>()
+  private readonly deletedSeries = new Map<string, number>()
 
   private constructor(private readonly inner: Store) {}
 
@@ -38,6 +56,10 @@ export class CachedStore implements Store {
     return this.writeCount
   }
 
+  get dbEpoch(): string {
+    return this._dbEpoch
+  }
+
   async getItem(uid: string): Promise<Item | null> {
     return this.inner.getItem(uid)
   }
@@ -45,6 +67,8 @@ export class CachedStore implements Store {
   async putItem(item: Item): Promise<void> {
     await this.inner.putItem(item)
     this.writeCount++
+    this.itemRevs.set(item.uid, this.writeCount)
+    this.deletedItems.delete(item.uid)
     if (this.items) upsert(this.items, item)
     else if (this.itemsScan) await upsertWhenLanded(this.itemsScan, item)
   }
@@ -70,6 +94,8 @@ export class CachedStore implements Store {
   async putTemplate(item: Item): Promise<void> {
     await this.inner.putTemplate(item)
     this.writeCount++
+    this.seriesRevs.set(item.uid, this.writeCount)
+    this.deletedSeries.delete(item.uid)
     if (this.templates) upsert(this.templates, item)
     else if (this.templatesScan) await upsertWhenLanded(this.templatesScan, item)
   }
@@ -96,6 +122,7 @@ export class CachedStore implements Store {
   async appendSnapshotEntries(date: LocalDate, entries: SnapshotEntry[], timeZone: string): Promise<void> {
     await this.inner.appendSnapshotEntries(date, entries, timeZone)
     this.writeCount++
+    this.snapshotRevs.set(date, this.writeCount)
     this.snapshots.delete(date)
     // Same patch-not-drop contract as putItem: a date appended during an
     // in-flight dates scan must still be in the cached list afterwards.
@@ -124,13 +151,200 @@ export class CachedStore implements Store {
     return this.snapshotDatesScan
   }
 
+  /** Record an item deletion tombstone in-process (e.g. targeted sync removal
+   *  within the current dbEpoch) so incremental sync.pull propagates deletedItems. */
+  recordDeletedItem(uid: string): void {
+    this.writeCount++
+    this.itemRevs.delete(uid)
+    this.deletedItems.set(uid, this.writeCount)
+    if (this.items) {
+      const idx = this.items.findIndex((it) => it.uid === uid)
+      if (idx !== -1) this.items.splice(idx, 1)
+    }
+    this.trimTombstones()
+  }
+
+  /** Record a series template deletion tombstone within the current dbEpoch. */
+  recordDeletedTemplate(uid: string): void {
+    this.writeCount++
+    this.seriesRevs.delete(uid)
+    this.deletedSeries.set(uid, this.writeCount)
+    if (this.templates) {
+      const idx = this.templates.findIndex((it) => it.uid === uid)
+      if (idx !== -1) this.templates.splice(idx, 1)
+    }
+    this.trimTombstones()
+  }
+
   /** Drop every cached read (used after out-of-band store surgery, e.g. the sync tool). */
   invalidateAll(): void {
     this.items = null
     this.templates = null
     this.snapshots.clear()
     this.snapshotDates = null
+    this.itemRevs.clear()
+    this.seriesRevs.clear()
+    this.snapshotRevs.clear()
+    this.deletedItems.clear()
+    this.deletedSeries.clear()
     this.writeCount++
+    this.minDeltaRev = this.writeCount
+    this._dbEpoch = newUid()
+  }
+
+  /**
+   * Serve full (paginated) or incremental delta sync payloads for offline-first
+   * browser replicas.
+   */
+  async pullSync(args: SyncPullArgs, zone: string): Promise<SyncPullResult> {
+    const rawLimit = args.limit ?? DEFAULT_SYNC_LIMIT
+    const limit = Math.max(1, Math.min(MAX_SYNC_LIMIT, Math.floor(Number.isFinite(rawLimit) ? rawLimit : DEFAULT_SYNC_LIMIT)))
+
+    const cursor = args.cursor
+    const canIncremental =
+      typeof cursor === 'number' &&
+      Number.isInteger(cursor) &&
+      args.pageOffset === undefined &&
+      args.dbEpoch === this._dbEpoch &&
+      cursor >= this.minDeltaRev &&
+      cursor <= this.writeCount
+
+    if (canIncremental) {
+      const changedItemUids: string[] = []
+      for (const [uid, rev] of this.itemRevs) {
+        if (rev > cursor) changedItemUids.push(uid)
+      }
+      const changedSeriesUids: string[] = []
+      for (const [uid, rev] of this.seriesRevs) {
+        if (rev > cursor) changedSeriesUids.push(uid)
+      }
+      const changedSnapshotDates: LocalDate[] = []
+      for (const [date, rev] of this.snapshotRevs) {
+        if (rev > cursor) changedSnapshotDates.push(date)
+      }
+
+      const items: Item[] = []
+      if (changedItemUids.length > 0) {
+        if (this.items) {
+          const byUid = new Map(this.items.map((it) => [it.uid, it]))
+          for (const uid of changedItemUids) {
+            const it = byUid.get(uid) ?? (await this.inner.getItem(uid))
+            if (it) items.push(it)
+          }
+        } else {
+          for (const uid of changedItemUids) {
+            const it = await this.inner.getItem(uid)
+            if (it) items.push(it)
+          }
+        }
+      }
+
+      const series: Item[] = []
+      if (changedSeriesUids.length > 0) {
+        if (this.templates) {
+          const byUid = new Map(this.templates.map((t) => [t.uid, t]))
+          for (const uid of changedSeriesUids) {
+            const t = byUid.get(uid) ?? (await this.inner.getTemplate(uid))
+            if (t) series.push(t)
+          }
+        } else {
+          for (const uid of changedSeriesUids) {
+            const t = await this.inner.getTemplate(uid)
+            if (t) series.push(t)
+          }
+        }
+      }
+
+      const snapshots: Snapshot[] = []
+      for (const date of changedSnapshotDates) {
+        const snap = await this.getSnapshot(date)
+        if (snap) snapshots.push(snap)
+      }
+
+      const deletedItems: string[] = []
+      for (const [uid, rev] of this.deletedItems) {
+        if (rev > cursor) deletedItems.push(uid)
+      }
+      const deletedSeries: string[] = []
+      for (const [uid, rev] of this.deletedSeries) {
+        if (rev > cursor) deletedSeries.push(uid)
+      }
+
+      return {
+        type: 'sync',
+        full: false,
+        dbEpoch: this._dbEpoch,
+        syncCursor: this.writeCount,
+        hasMore: false,
+        nextCursor: null,
+        items,
+        series,
+        snapshots,
+        deletedItems,
+        deletedSeries,
+        zone,
+      }
+    }
+
+    // Full snapshot sync (cold boot, dbEpoch mismatch, or cursor older than delta log)
+    const offset = Math.max(0, Math.floor(args.pageOffset ?? 0))
+    const allItems = [...(await this.listItems())].sort((a, b) => a.uid.localeCompare(b.uid))
+    const allSeries = [...(await this.listTemplates())].sort((a, b) => a.uid.localeCompare(b.uid))
+    const allDates = [...(await this.listSnapshotDates())].sort()
+
+    const total = allItems.length + allSeries.length + allDates.length
+    const end = Math.min(total, offset + limit)
+
+    const itemsStart = Math.min(offset, allItems.length)
+    const itemsEnd = Math.min(end, allItems.length)
+    const pageItems = allItems.slice(itemsStart, itemsEnd)
+
+    const seriesBase = allItems.length
+    const seriesStart = Math.max(0, Math.min(offset - seriesBase, allSeries.length))
+    const seriesEnd = Math.max(0, Math.min(end - seriesBase, allSeries.length))
+    const pageSeries = allSeries.slice(seriesStart, seriesEnd)
+
+    const snapBase = seriesBase + allSeries.length
+    const snapStart = Math.max(0, Math.min(offset - snapBase, allDates.length))
+    const snapEnd = Math.max(0, Math.min(end - snapBase, allDates.length))
+    const pageDates = allDates.slice(snapStart, snapEnd)
+    const pageSnapshots: Snapshot[] = []
+    for (const date of pageDates) {
+      const snap = await this.getSnapshot(date)
+      if (snap) pageSnapshots.push(snap)
+    }
+
+    const hasMore = end < total
+    return {
+      type: 'sync',
+      full: true,
+      dbEpoch: this._dbEpoch,
+      syncCursor: this.writeCount,
+      hasMore,
+      nextCursor: hasMore ? end : null,
+      items: pageItems,
+      series: pageSeries,
+      snapshots: pageSnapshots,
+      deletedItems: [],
+      deletedSeries: [],
+      zone,
+    }
+  }
+
+  private trimTombstones(): void {
+    const pruneMap = (map: Map<string, number>) => {
+      if (map.size <= MAX_TOMBSTONES) return
+      const sorted = [...map.entries()].sort((a, b) => a[1] - b[1])
+      const excess = map.size - MAX_TOMBSTONES
+      let maxPruned = this.minDeltaRev
+      for (let i = 0; i < excess; i++) {
+        map.delete(sorted[i][0])
+        if (sorted[i][1] > maxPruned) maxPruned = sorted[i][1]
+      }
+      this.minDeltaRev = maxPruned
+    }
+    pruneMap(this.deletedItems)
+    pruneMap(this.deletedSeries)
   }
 }
 
