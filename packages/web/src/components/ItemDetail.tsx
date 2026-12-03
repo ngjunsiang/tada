@@ -4,7 +4,6 @@ import { Button, Check, Chip, Input } from './ui/index.js'
 import { SeriesRulePicker } from './SeriesRulePicker.js'
 import { ruleFromPicked, weekdayCode } from '../lib/series.js'
 import { useDoneMutation, useShow, useTadaMutation, useTags } from '../hooks.js'
-import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { itemHref } from '../lib/launch.js'
 import { openPick } from '../lib/pick.js'
@@ -161,17 +160,23 @@ export function ItemDetail({
   // uses — the done chip lights up in place and the card stays open (unlike
   // cancel, done isn't leaving the item; you can keep acting on the card)
   const done = useDoneMutation()
-  const cancel = useTadaMutation((ref: string) => api.cancel(ref), 'removed from frame — kept in history as cancelled')
+  const cancel = useTadaMutation((ref: string) => ({ op: 'cancel', args: { ref } }), 'removed from frame — kept in history as cancelled')
   // ending a series (§10.54) hits the same op, but the story it tells differs
-  const endSeries = useTadaMutation((ref: string) => api.cancel(ref), 'series ended — future occurrences stop, history stays')
-  const schedule = useTadaMutation((input: { ref: string; when: string; duration?: string }) => api.schedule(input.ref, input.when, input.duration))
-  const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
-  const defer = useTadaMutation((input: { ref: string; date: string }) => api.defer(input.ref, input.date))
-  const notify = useTadaMutation((input: { ref: string; on?: boolean }) => api.notify(input.ref, input.on))
+  const endSeries = useTadaMutation((ref: string) => ({ op: 'cancel', args: { ref } }), 'series ended — future occurrences stop, history stays')
+  const schedule = useTadaMutation((input: { ref: string; when: string; duration?: string }) => ({
+    op: 'schedule',
+    args: input.duration ? { ref: input.ref, when: input.when, duration: input.duration } : { ref: input.ref, when: input.when },
+  }))
+  const unschedule = useTadaMutation((ref: string) => ({ op: 'unschedule', args: { ref } }), 'unscheduled — back in the floating frame')
+  const defer = useTadaMutation((input: { ref: string; date: string }) => ({ op: 'defer', args: input }))
+  const notify = useTadaMutation((input: { ref: string; on?: boolean }) => ({
+    op: 'notify',
+    args: input.on === undefined ? { ref: input.ref } : { ref: input.ref, on: input.on },
+  }))
   const edit = useTadaMutation(
     (input: { ref: string; title?: string; notes?: string; recurrenceRule?: string; start?: string; duration?: string; notify?: boolean }) => {
       const { ref, ...fields } = input
-      return api.edit(ref, fields)
+      return { op: 'edit', args: { ref, ...fields } }
     },
     'saved',
   )
@@ -179,8 +184,9 @@ export function ItemDetail({
   // as its first occurrence — the created card opening on top is not used
   // here; the refetch wave lights up the "occurrence of" meta on THIS card
   const makeRecurring = useTadaMutation(
-    (input: { item: Item; rrule: string; start: string; duration?: string }) =>
-      api.add({
+    (input: { item: Item; rrule: string; start: string; duration?: string }) => ({
+      op: 'add',
+      args: {
         title: input.item.title,
         ...(input.item.notes !== undefined ? { notes: input.item.notes } : {}),
         tags: input.item.tags,
@@ -189,22 +195,25 @@ export function ItemDetail({
         ...(input.duration ? { duration: input.duration } : {}),
         rrule: input.rrule,
         adopt: input.item.uid,
-      }),
+      },
+    }),
     'recurring — this card is now its first occurrence',
   )
   // chips update in place via the refetch wave, so no toast here
-  const tag = useTadaMutation((input: { ref: string; action: 'add' | 'remove'; tag: string }) =>
-    api.tag(input.ref, input.action, input.tag),
-  )
+  const tag = useTadaMutation((input: { ref: string; action: 'add' | 'remove'; tag: string }) => ({ op: 'tag', args: input }))
   // the created card opening on top of the stack is the confirmation — no
   // toast; Escape unwinds back to this card
   const addFollowon = useTadaMutation(
-    (input: { ref: string; title: string; tags: string[] }) =>
-      api.add({ title: input.title, tags: input.tags, followsFrom: input.ref }),
+    (input: { ref: string; title: string; tags: string[] }) => ({
+      op: 'add',
+      args: { title: input.title, tags: input.tags, followsFrom: input.ref },
+    }),
   )
   useEffect(() => {
-    if (addFollowon.isSuccess && addFollowon.data) {
-      openDetail(addFollowon.data.item.uid)
+    const out = addFollowon.data
+    if (addFollowon.isSuccess && out && out.result.type === 'item') {
+      // The created item lives in the local replica already; open its card.
+      openDetail(out.result.item.uid)
       setAddingFollowon(false)
       setNewFollowon('')
     }
@@ -214,19 +223,21 @@ export function ItemDetail({
   // as add follow-on (created card opens on top, no toast)
   const [insertingBetween, setInsertingBetween] = useState(false)
   const [newBetween, setNewBetween] = useState('')
-  const insertBetween = useTadaMutation((input: { ref: string; title: string; tags: string[] }) =>
-    api.followon({ ref: input.ref, insert: input.title, tags: input.tags }),
-  )
+  const insertBetween = useTadaMutation((input: { ref: string; title: string; tags: string[] }) => ({
+    op: 'followon',
+    args: { ref: input.ref, insert: input.title, tags: input.tags },
+  }))
   useEffect(() => {
-    if (insertBetween.isSuccess && insertBetween.data) {
-      openDetail(insertBetween.data.item.uid)
+    const out = insertBetween.data
+    if (insertBetween.isSuccess && out && out.result.type === 'item') {
+      openDetail(out.result.item.uid)
       setInsertingBetween(false)
       setNewBetween('')
     }
   }, [insertBetween.isSuccess, insertBetween.data])
   // detach is one reversible click (the × on the follows row) — re-attach
   // needs only the pick flow, so no confirm step
-  const followonDetach = useTadaMutation((ref: string) => api.followon({ ref, detach: true }), 'link removed')
+  const followonDetach = useTadaMutation((ref: string) => ({ op: 'followon', args: { ref, detach: true } }), 'link removed')
 
   // the item's canonical URL (§10.41) onto the clipboard; clipboard access
   // can be missing or denied (non-secure context, permission) — the toast
@@ -314,21 +325,30 @@ export function ItemDetail({
 
   const body = (
     <>
-      {q.isLoading && <div className="loading">loading…</div>}
-      {q.isError && <div className="error-line">{String(q.error)}</div>}
-      {item && (
-        <>
-          <header className="detail-head">
+      <header className="detail-head">
+        {item && (
+          <>
             <Chip>{item.kind}</Chip>
             {item.source === 'ticktick' && <Chip>from ticktick</Chip>}
             {isTemplate && <Chip tone="accent">↻ series template</Chip>}
             {item.status === 'cancelled' && <Chip tone="bad">cancelled</Chip>}
             {item.completedAt && <Chip tone="good">done</Chip>}
             {item.focus && <Chip tone="gold">★ focus</Chip>}
-            <Button size="sm" square className="detail-close" aria-label="close" onClick={onClose}>
-              ×
-            </Button>
-          </header>
+          </>
+        )}
+        <Button size="sm" square className="detail-close" aria-label="close" onClick={onClose}>
+          ×
+        </Button>
+      </header>
+      {!item && q.isError && <div className="error-line">{String(q.error)}</div>}
+      {!item && !q.isError && q.fetchStatus === 'paused' && (
+        <div className="loading">offline — waiting for local data…</div>
+      )}
+      {!item && !q.isError && q.fetchStatus !== 'paused' && (q.isLoading || q.isPending) && (
+        <div className="loading">loading…</div>
+      )}
+      {item && (
+        <>
 
           {editing ? (
             <div className="detail-editline">

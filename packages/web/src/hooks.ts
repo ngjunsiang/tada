@@ -1,7 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from './lib/api.js'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { FloatingResult, DayResult, ReviewResult, SearchResult, ChainsResult, TagsResult, ItemResult, DoneResult } from './lib/api.js'
 import { applyOptimisticDone, applyOptimisticFocus, restoreRollback, type Rollback } from './lib/optimistic.js'
+import { localStore } from './lib/sync-store.js'
+import { invalidateReadQueries, queryLocal, queueMutation } from './lib/sync-engine.js'
 import {
   getThemeState,
   setThemeChoice,
@@ -12,23 +14,71 @@ import {
 import { nowLocal, todayLocal } from './lib/time.js'
 import { reportError, reportInfo } from './lib/toast.js'
 
-export const useFloating = () => useQuery({ queryKey: ['floating'], queryFn: api.listFloating })
+/** Offline-first reads: every query runs @tada/core's own handler against the
+ *  local replica (MemoryStore hydrated from IndexedDB). `networkMode: 'always'`
+ *  so offline state never pauses them; no retries needed on local data. */
+const LOCAL_READ = { networkMode: 'always' as const, retry: false, staleTime: 15_000 }
+
+/** All queries invalidate when the replica changes (sync pulls, local
+ *  mutations, outbox flushes) via invalidateReadQueries(). */
+export const useFloating = () =>
+  useQuery({
+    queryKey: ['floating'],
+    queryFn: async (): Promise<FloatingResult> => (await queryLocal('list', { floating: true })) as FloatingResult,
+    ...LOCAL_READ,
+    enabled: localStore.ready,
+  })
+
 export const useShow = (uid: string) =>
-  useQuery({ queryKey: ['show', uid], queryFn: () => api.show(uid), enabled: Boolean(uid) })
-export const useDay = (date: string) => useQuery({ queryKey: ['day', date], queryFn: () => api.listDay(date) })
-export const useReview = (date: string) => useQuery({ queryKey: ['review', date], queryFn: () => api.review(date) })
+  useQuery({
+    queryKey: ['show', uid],
+    queryFn: async (): Promise<ItemResult> => (await queryLocal('show', { ref: uid })) as ItemResult,
+    ...LOCAL_READ,
+    enabled: Boolean(uid) && localStore.ready,
+  })
+
+export const useDay = (date: string) =>
+  useQuery({
+    queryKey: ['day', date],
+    queryFn: async (): Promise<DayResult> => (await queryLocal('list', { day: date })) as DayResult,
+    ...LOCAL_READ,
+    enabled: localStore.ready,
+  })
+
+export const useReview = (date: string) =>
+  useQuery({
+    queryKey: ['review', date],
+    queryFn: async (): Promise<ReviewResult> => (await queryLocal('review', { date })) as ReviewResult,
+    ...LOCAL_READ,
+    enabled: localStore.ready,
+  })
+
 export const useSearch = (query: string) =>
   useQuery({
     queryKey: ['search', query],
-    queryFn: () => api.search(query),
-    enabled: query.trim().length >= 2,
-    placeholderData: keepPreviousData,
+    queryFn: async (): Promise<SearchResult> => (await queryLocal('search', { query })) as SearchResult,
+    ...LOCAL_READ,
+    enabled: query.trim().length >= 2 && localStore.ready,
+    placeholderData: undefined,
   })
+
 /** uid → number of follow-ons (§10.32) — one shared cache entry for every glyph. */
-export const useChains = () => useQuery({ queryKey: ['chains'], queryFn: api.chains })
-/** tag → number of items carrying it (§10.34) — backs the detail card's tag picker.
- *  Fetched only while a picker is open; every mutation's refetch wave keeps it fresh. */
-export const useTags = (enabled = true) => useQuery({ queryKey: ['tags'], queryFn: api.tags, enabled })
+export const useChains = () =>
+  useQuery({
+    queryKey: ['chains'],
+    queryFn: async (): Promise<ChainsResult> => (await queryLocal('chains', {})) as ChainsResult,
+    ...LOCAL_READ,
+    enabled: localStore.ready,
+  })
+
+/** tag → number of items carrying it (§10.34) — backs the detail card's tag picker. */
+export const useTags = (enabled = true) =>
+  useQuery({
+    queryKey: ['tags'],
+    queryFn: async (): Promise<TagsResult> => (await queryLocal('tags', {})) as TagsResult,
+    ...LOCAL_READ,
+    enabled: enabled && localStore.ready,
+  })
 
 /** Reactive matchMedia — drives the narrow-screen fallback to a single day. */
 export function useMediaQuery(query: string): boolean {
@@ -75,48 +125,66 @@ export function useToday(): string {
   return today
 }
 
-/** Any mutation invalidates everything — the store is small and local. */
-export function useTadaMutation<T, R = unknown>(fn: (input: T) => Promise<R>, successMsg?: string) {
-  const qc = useQueryClient()
+/**
+ * Offline-first mutation: applies through @tada/core's own command handlers
+ * on the local replica (instant UI), enqueues the op in the persistent outbox
+ * (replayed with opId by the sync engine), then invalidates local reads.
+ * Server errors surface later through the sync status — never blanking views.
+ */
+export function useTadaMutation<A>(fn: (input: A) => { op: string; args: Record<string, unknown> }, successMsg?: string) {
   return useMutation({
-    mutationFn: fn,
+    mutationFn: async (input: A) => {
+      const { op, args } = fn(input)
+      return queueMutation({ op, args })
+    },
     onSuccess: () => {
-      qc.invalidateQueries()
+      invalidateReadQueries()
       if (successMsg) reportInfo(successMsg)
     },
     onError: reportError,
   })
 }
 
-/** done with instant feedback: the caches are patched on click and the server
- *  roundtrip (one tunnel RTT + the refetch wave) merely confirms. On failure
- *  the patch is rolled back so nothing silently half-happens. */
+/** done with instant feedback: the local replica applies the op via core's
+ *  handler on click; the outbox replays it to the server when reachable. */
 export function useDoneMutation() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (ref: string) => api.done(ref),
+    mutationFn: (ref: string) => queueMutation({ op: 'done', args: { ref } }),
     onMutate: (ref: string) => applyOptimisticDone(qc, ref, nowLocal()),
     onError: (error: unknown, _ref: string, rollback: Rollback[] | undefined) => {
       restoreRollback(qc, rollback)
       reportError(error)
     },
-    onSuccess: () => qc.invalidateQueries(),
+    onSuccess: () => invalidateReadQueries(),
   })
 }
 
 /** ★ focus, same instant-feedback pattern as done: the star fills on click,
- *  the server roundtrip (and the focused-first re-sort it triggers) confirms.
- *  `next` is explicit so what the user sees is exactly what gets sent — a
- *  stale cache can never make the server's own toggle disagree. */
+ *  the local replica confirms, the outbox replays. `next` is explicit so what
+ *  the user sees is exactly what gets queued. */
 export function useFocusMutation() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (input: { ref: string; next: boolean }) => api.focus(input.ref, input.next),
+    mutationFn: (input: { ref: string; next: boolean }) => queueMutation({ op: 'focus', args: { ref: input.ref, on: input.next } }),
     onMutate: (input: { ref: string; next: boolean }) => applyOptimisticFocus(qc, input.ref, input.next),
     onError: (error: unknown, _input: { ref: string; next: boolean }, rollback: Rollback[] | undefined) => {
       restoreRollback(qc, rollback)
       reportError(error)
     },
-    onSuccess: () => qc.invalidateQueries(),
+    onSuccess: () => invalidateReadQueries(),
   })
 }
+
+/** Local replica readiness + revision subscription — components re-render on
+ *  every sync-pull / local mutation emit. */
+export function useLocalStoreVersion(): number {
+  const [version, setVersion] = useState(0)
+  useEffect(() => localStore.subscribe(() => setVersion((v) => v + 1)), [])
+  useEffect(() => {
+    void localStore.ensureReady().then(() => setVersion((v) => v + 1))
+  }, [])
+  return version
+}
+
+export type { DoneResult, ItemResult }

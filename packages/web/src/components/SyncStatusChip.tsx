@@ -1,0 +1,68 @@
+import { useSyncExternalStore } from 'react'
+import { Button, Chip } from './ui/index.js'
+import { getSyncState, subscribeSyncState, triggerFlush } from '../lib/sync-engine.js'
+import { signInToSync } from '../lib/session.js'
+import { setSyncErrorDismissed } from '../lib/sync-store.js'
+
+/**
+ * Offline/sync status chip (Layer 5). Renders ONLY when there is something to
+ * say — offline, syncing with pending items, auth expired, or sync error —
+ * and stays completely hidden during the normal online synced state. The
+ * auth-expired state carries the "Sign in to sync" action; sync errors are
+ * dismissible.
+ */
+export function SyncStatusChip() {
+  const state = useSyncExternalStore(subscribeSyncState, getSyncState, getSyncState)
+
+  if (state.syncStatus === 'auth-expired') {
+    return (
+      <span className="sync-chip sync-chip--auth" role="status">
+        <Chip tone="bad">offline sync paused</Chip>
+        <Button size="sm" variant="primary" onClick={signInToSync} aria-label="sign in to sync">
+          Sign in to sync{state.pendingCount > 0 ? ` (${state.pendingCount} pending)` : ''}
+        </Button>
+      </span>
+    )
+  }
+
+  if (state.syncStatus === 'offline') {
+    return (
+      <span className="sync-chip" role="status">
+        <Chip tone="neutral">offline{state.pendingCount > 0 ? ` · ${state.pendingCount} pending` : ''}</Chip>
+      </span>
+    )
+  }
+
+  if (state.syncStatus === 'pending') {
+    return (
+      <span className="sync-chip" role="status">
+        <Button size="sm" onClick={() => void triggerFlush()} aria-label="sync now">
+          {state.pendingCount} pending — sync now
+        </Button>
+      </span>
+    )
+  }
+
+  if (state.syncStatus === 'syncing' && state.pendingCount > 0) {
+    return (
+      <span className="sync-chip" role="status">
+        <Chip tone="neutral">syncing {state.pendingCount}…</Chip>
+      </span>
+    )
+  }
+
+  if (state.syncStatus === 'error' && state.syncError) {
+    return (
+      <span className="sync-chip sync-chip--error" role="status">
+        <Chip tone="bad" onRemove={() => setSyncErrorDismissed()}>
+          {state.syncError}
+        </Chip>
+        <Button size="sm" onClick={() => void triggerFlush()} aria-label="retry sync">
+          retry
+        </Button>
+      </span>
+    )
+  }
+
+  return null
+}

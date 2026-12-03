@@ -6,7 +6,7 @@ import type { DayResult, FloatingResult, ItemResult } from '../src/lib/api.js'
 
 function makeItem(over: Partial<Item> = {}): Item {
   return {
-    uid: 'abcd1234-test-item-uid',
+    uid: 'abcd1234-4d5a-4e6f-8000-000000000001',
     kind: 'task',
     title: 'Finish EOY P1 Q3 marking',
     timeZone: 'Asia/Singapore',
@@ -21,7 +21,7 @@ function makeItem(over: Partial<Item> = {}): Item {
   }
 }
 
-const UID = 'abcd1234-test-item-uid'
+const UID = 'abcd1234-4d5a-4e6f-8000-000000000001'
 const TODAY = '2026-10-13'
 const NOW = '2026-10-13T09:30'
 

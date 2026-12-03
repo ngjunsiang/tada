@@ -1,15 +1,37 @@
 import type { Store } from '../store.js'
 import type { Ctx } from '../ctx.js'
-import type { Item, ListDayResult, ReviewReport, SearchHit, SnapshotEntry } from '../types.js'
+import type { Item, ListDayResult, ReviewReport, SearchHit, Snapshot } from '../types.js'
 import { rolloverSweep } from '../rollover.js'
 import { handleAdd, handleCancel, handleDefer, handleDone, handleEdit, handleFollowon, handleFocus, handleLink, handleNotify, handleSchedule, handleTag, handleUnschedule } from './items.js'
 import { handleList, handleChains, handleTags, handleReview, handleSearch, handleShow, handleInventory } from './queries.js'
 
+export interface SyncPullArgs {
+  cursor?: number
+  dbEpoch?: string
+  limit?: number
+  pageOffset?: number
+}
+
+export interface SyncPullResult {
+  type: 'sync'
+  full: boolean
+  dbEpoch: string
+  syncCursor: number
+  hasMore: boolean
+  nextCursor: number | null
+  items: Item[]
+  series: Item[]
+  snapshots: Snapshot[]
+  deletedItems: string[]
+  deletedSeries: string[]
+  zone: string
+}
+
 export type Command =
-  | { op: 'add'; args: { title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean; followsFrom?: string; adopt?: string } }
+  | { op: 'add'; args: { uid?: string; title: string; kind?: 'task' | 'event'; start?: string; duration?: string; tags?: string[]; defer?: string; rrule?: string; notes?: string; notify?: boolean; followsFrom?: string; adopt?: string } }
   | { op: 'list'; args: { floating?: boolean; day?: string; all?: boolean; tags?: string[] } }
   | { op: 'show'; args: { ref: string } }
-  | { op: 'done'; args: { ref: string } }
+  | { op: 'done'; args: { ref: string; uid?: string } }
   | { op: 'cancel'; args: { ref: string } }
   | { op: 'edit'; args: { ref: string; title?: string; notes?: string; recurrenceRule?: string; start?: string; duration?: string; notify?: boolean } }
   | { op: 'schedule'; args: { ref: string; when: string; duration?: string } }
@@ -22,7 +44,7 @@ export type Command =
   | { op: 'review'; args: { date?: string } }
   | { op: 'search'; args: { query: string } }
   | { op: 'chains'; args: Record<string, never> }
-  | { op: 'followon'; args: { ref: string; after?: string; detach?: boolean; insert?: string; tags?: string[] } }
+  | { op: 'followon'; args: { ref: string; after?: string; detach?: boolean; insert?: string; tags?: string[]; uid?: string } }
   | { op: 'tags'; args: Record<string, never> }
   | { op: 'inventory'; args: { resolvedWithin?: number } }
 

@@ -2,52 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { Item } from '@tada/core'
 import App from '../src/App.js'
-import { api } from '../src/lib/api.js'
 import { setDetailHandler } from '../src/lib/detail.js'
 import { itemHref, itemPath, launchAction, openAddFloating, wireLaunches } from '../src/lib/launch.js'
-import { todayLocal } from '../src/lib/time.js'
-
-vi.mock('../src/lib/api.js', () => ({
-  api: {
-    listFloating: vi.fn(),
-    listDay: vi.fn(),
-    add: vi.fn(),
-    done: vi.fn(),
-    focus: vi.fn(),
-    unschedule: vi.fn(),
-    schedule: vi.fn(),
-    cancel: vi.fn(),
-    defer: vi.fn(),
-    show: vi.fn(),
-    review: vi.fn(),
-    search: vi.fn(),
-    chains: vi.fn(),
-    followon: vi.fn(),
-  },
-}))
-
-const apiMock = vi.mocked(api)
-
-function makeItem(over: Partial<Item> = {}): Item {
-  return {
-    uid: 'abcd1234-test-item-uid',
-    kind: 'task',
-    title: 'Finish EOY P1 Q3 marking',
-    timeZone: 'Asia/Singapore',
-    status: 'confirmed',
-    tags: [],
-    refs: [],
-    recoveries: [],
-    reschedules: [],
-    createdAt: '2026-10-13T08:00',
-    updatedAt: '2026-10-13T08:00',
-    ...over,
-  }
-}
-
-const TODAY = todayLocal()
+import { freshReplica, makeItem, pendingOps } from './replica.js'
 
 function withClient(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -56,18 +14,10 @@ function withClient(ui: React.ReactElement) {
 
 const dialog = () => screen.queryByRole('dialog', { name: 'add floating item' })
 
-beforeEach(() => {
-  vi.clearAllMocks()
+beforeEach(async () => {
   history.replaceState(null, '', '/')
   localStorage.clear() // drafts persist (§10.70) — keep tests isolated
-  apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
-  apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
-  apiMock.listDay.mockImplementation(async (date: string) => ({
-    type: 'day',
-    date,
-    day: { date, scheduled: [], deferred: [], occurrences: [], done: [] },
-  }))
-  apiMock.add.mockResolvedValue({ type: 'item', item: makeItem() })
+  await freshReplica()
 })
 
 describe('launchAction', () => {
@@ -139,18 +89,12 @@ describe('item deep links (§10.41)', () => {
   })
 
   it('a cold navigation opens the item card and lands back on /', async () => {
-    apiMock.show.mockResolvedValue({
-      type: 'item',
-      item: makeItem({ uid: UID, title: 'linked item' }),
-      isTemplate: false,
-      followons: [],
-    })
+    await freshReplica({ items: [makeItem({ uid: UID, title: 'linked item' })] })
     history.replaceState(null, '', `/i/${UID}`)
     render(withClient(<App />))
     // §10.70: the detail card is lazy now — give the chunk boundary room
     // under full-suite parallel load
     await screen.findByText('linked item', {}, { timeout: 5000 })
-    expect(apiMock.show).toHaveBeenCalledWith(UID)
     expect(window.location.pathname).toBe('/')
   })
 
@@ -218,7 +162,10 @@ describe('the add-floating view (§10.39)', () => {
     await screen.findByRole('dialog', { name: 'add floating item' })
     fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'milk #buy' } })
     fireEvent.click(within(screen.getByRole('dialog', { name: 'add floating item' })).getByRole('button', { name: 'add' }))
-    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'milk', tags: ['buy'] }))
+    await waitFor(async () => {
+      const ops = await pendingOps()
+      expect(ops.some((e) => e.op === 'add' && (e.args.title as string) === 'milk')).toBe(true)
+    })
     await waitFor(() => expect(dialog()).toBeNull())
   })
 
@@ -228,7 +175,7 @@ describe('the add-floating view (§10.39)', () => {
     await screen.findByRole('dialog', { name: 'add floating item' })
     fireEvent.click(screen.getByRole('button', { name: 'close add view' }))
     await waitFor(() => expect(dialog()).toBeNull())
-    expect(apiMock.add).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
   })
 })
 

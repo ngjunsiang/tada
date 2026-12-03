@@ -66,6 +66,7 @@ export async function resolveForCompletion(
   store: Store,
   ref: string,
   ctx: Ctx,
+  requestedUid?: string,
 ): Promise<{ item: Item; materialized: boolean }> {
   const { uidPrefix, start } = splitOccurrenceRef(ref)
   if (start !== undefined) {
@@ -73,7 +74,7 @@ export async function resolveForCompletion(
     if (!isTemplate || !item.recurrenceRule) {
       throw new CommandError(`${item.uid} is not a series; use plain "tada done ${uidPrefix}"`)
     }
-    const occurrence = await materializeOccurrence(store, item, start, ctx)
+    const occurrence = await materializeOccurrence(store, item, start, ctx, requestedUid)
     return { item: occurrence, materialized: true }
   }
   const { item, isTemplate } = await resolveAny(store, ref)

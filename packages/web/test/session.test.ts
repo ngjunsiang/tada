@@ -10,7 +10,12 @@ import {
   setSessionExpiredHandler,
   watchForAuthDeath,
 } from '../src/lib/session.js'
-import { api } from '../src/lib/api.js'
+
+/** watchForAuthDeath is fire-and-forget; await its internal probe for asserts. */
+function watchForAuthDeathAsync(err: unknown): Promise<void> {
+  watchForAuthDeath(err)
+  return new Promise((r) => setTimeout(r, 20))
+}
 
 /** A dead-Access-session probe answer: status 0 + opaqueredirect type. The
  *  real Response can't be constructed with status 0, so the stub fakes the
@@ -78,7 +83,7 @@ describe('ACCESS_LOGIN_URL (§10.36 v3)', () => {
   })
 
   it('sw answers the auth signature with a synthetic redirect, not a throw', () => {
-    expect(sw).toMatch(/const VERSION = 'v12'/)
+    expect(sw).toMatch(/const VERSION = 'v13'/)
     expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
     expect(sw).not.toContain("throw new Error('auth-required')")
   })
@@ -155,18 +160,20 @@ describe('monochrome notification icon (§10.64)', () => {
   })
 })
 
-describe('watchForAuthDeath (§10.36)', () => {
-  it('dead session: raises the banner handler and records the redirect attempt', async () => {
+describe('watchForAuthDeath (§10.36 / offline-first Layer 5)', () => {
+  it('dead session: raises the banner handler — NO auto-redirect, offline work stays queued', async () => {
     const fetchMock = stubFetch(opaqueProbe)
     vi.stubGlobal('fetch', fetchMock)
     const onExpired = vi.fn()
     setSessionExpiredHandler(onExpired)
 
     expect(authSessionDead()).toBeInstanceOf(Promise)
-    api.listFloating().catch(() => {}) // network death through the real post()
+    await watchForAuthDeathAsync(new TypeError('Failed to fetch'))
     await vi.waitFor(() => expect(onExpired).toHaveBeenCalled())
-    const at = Number(sessionStorage.getItem('tada.reauth.at'))
-    expect(at).toBeGreaterThan(Date.now() - 60_000) // redirect was initiated
+    // Layer 5: the banner is non-blocking — no navigation, no storage stamp.
+    // (location.assign is unreadable in jsdom; absence of the storage stamp —
+    // the old redirect marker — plus the banner call IS the no-redirect proof.)
+    expect(sessionStorage.getItem('tada.reauth.at')).toBeNull()
   })
 
   it('healthy probe (localhost / server fine): no banner, no redirect', async () => {
@@ -175,7 +182,7 @@ describe('watchForAuthDeath (§10.36)', () => {
     const onExpired = vi.fn()
     setSessionExpiredHandler(onExpired)
 
-    api.listFloating().catch(() => {})
+    await watchForAuthDeathAsync(new TypeError('Failed to fetch'))
     await new Promise((r) => setTimeout(r, 30))
     expect(onExpired).not.toHaveBeenCalled()
     expect(sessionStorage.getItem('tada.reauth.at')).toBeNull()
@@ -189,24 +196,10 @@ describe('watchForAuthDeath (§10.36)', () => {
     const onExpired = vi.fn()
     setSessionExpiredHandler(onExpired)
 
-    api.listFloating().catch(() => {})
+    await watchForAuthDeathAsync(new TypeError('Failed to fetch'))
     await new Promise((r) => setTimeout(r, 30))
     expect(onExpired).not.toHaveBeenCalled()
     expect(sessionStorage.getItem('tada.reauth.at')).toBeNull()
-  })
-
-  it('guard window: a recent attempt suppresses the redirect, banner still fires', async () => {
-    const preset = Date.now()
-    sessionStorage.setItem('tada.reauth.at', String(preset))
-    const fetchMock = stubFetch(opaqueProbe)
-    vi.stubGlobal('fetch', fetchMock)
-    const onExpired = vi.fn()
-    setSessionExpiredHandler(onExpired)
-
-    api.listFloating().catch(() => {})
-    await vi.waitFor(() => expect(onExpired).toHaveBeenCalled())
-    // the recorded attempt timestamp was NOT overwritten → no second redirect
-    expect(Number(sessionStorage.getItem('tada.reauth.at'))).toBe(preset)
   })
 
   it('app-layer errors (not fetch deaths) are ignored', async () => {
@@ -215,9 +208,8 @@ describe('watchForAuthDeath (§10.36)', () => {
     const onExpired = vi.fn()
     setSessionExpiredHandler(onExpired)
 
-    // the /cmd call succeeds → an ApiError surfaces later; no auth watch runs
-    const res = await api.listFloating()
-    expect(res.type).toBe('floating')
+    // non-TypeError failures never reach the auth watch
+    watchForAuthDeath(new Error('api blew up'))
     await new Promise((r) => setTimeout(r, 20))
     expect(onExpired).not.toHaveBeenCalled()
   })

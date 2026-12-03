@@ -1,5 +1,5 @@
 export interface SessionExpiredHandlers {
-  /** Register the UI hook; App uses it to raise the re-auth banner. */
+  /** Register the UI hook; App uses it to raise the non-blocking re-auth banner. */
   setSessionExpiredHandler(h: (() => void) | null): void
 }
 
@@ -51,31 +51,21 @@ export async function authSessionDead(): Promise<boolean> {
   return dead
 }
 
-const REAUTH_KEY = 'tada.reauth.at'
-const REAUTH_GUARD_MS = 60_000
-
-/** Called from the API layer when a fetch died at the network level. If the
- *  probe says the Access session is dead: raise the banner and auto-redirect
- *  straight to the Access login once — a cross-origin navigation the service
- *  worker never sees (§10.36). If we already tried within the guard window,
- *  only the banner shows, so the user is never stuck in a reload loop. */
+/** Called from the API/sync layer when a fetch died at the network level.
+ *  Offline-first (Layer 5): a dead session NO LONGER auto-redirects. It
+ *  raises the non-blocking "Session expired — Sign in to sync" banner and
+ *  pauses background sync while local offline reads + queued writes keep
+ *  working from IndexedDB. */
 export function watchForAuthDeath(err: unknown): void {
   if (!(err instanceof TypeError)) return // fetch never left the app layer
   void authSessionDead().then((dead) => {
     if (!dead) return
     handler?.()
-    let last = 0
-    try {
-      last = Number(sessionStorage.getItem(REAUTH_KEY) ?? 0)
-    } catch {
-      /* storage unavailable — proceed, the guard is best-effort */
-    }
-    if (Date.now() - last <= REAUTH_GUARD_MS) return // banner only, no loop
-    try {
-      sessionStorage.setItem(REAUTH_KEY, String(Date.now()))
-    } catch {
-      /* ignore */
-    }
-    window.location.assign(ACCESS_LOGIN_URL)
   })
+}
+
+/** Explicit user intent: navigate straight to the Access login (the only
+ *  writer of the banner's Sign in button). */
+export function signInToSync(): void {
+  window.location.assign(ACCESS_LOGIN_URL)
 }

@@ -1,11 +1,11 @@
-/* tada service worker — app-shell caching + reminder push.
+/* tada service worker — app-shell caching + reminder push + offline outbox.
  *
- * /cmd, /health, /reload always hit the network untouched: the server is the
- * single writer, so cached command results would be lies. Static assets are
- * content-hashed (assets/*) or effectively immutable (icons, manifest), so
- * they serve cache-first with a background refresh. Navigations are
- * network-first — deploys are picked up immediately — falling back to the
- * cached shell only when offline.
+ * /cmd, /health, /reload, /events always hit the network untouched: the server
+ * is the single writer, so cached command results would be lies. Static assets
+ * are content-hashed (assets/*) or effectively immutable (icons, manifest), so
+ * they serve cache-first with a background refresh. Navigations race fresh
+ * network against the cached shell so launches paint immediately while picking
+ * up deploys.
  *
  * v2 added the dead-session escape (§10.36): behind Cloudflare Access an
  * expired session makes the edge 302 navigations to the cross-origin login
@@ -113,8 +113,28 @@
  * still classifies to the synthetic login redirect when the signature
  * arrives inside the window. When it doesn't (slow edge), the page's
  * watchForAuthDeath — §10.52's baked login — owns the bounce. The
- * not-yet-cached first run keeps the plain network-first path. */
-const VERSION = 'v12'
+ * not-yet-cached first run keeps the plain network-first path.
+ *
+ * v13 brings true offline-first PWA support:
+ *  - On install, fetches `/precache-manifest.json` (`cache: 'no-store'`) and
+ *    precaches every built chunk/CSS asset (including lazy panels like
+ *    ItemDetail and TimelineView) into SHELL_CACHE, falling back gracefully
+ *    to the static SHELL list if unavailable.
+ *  - Keeps all CF Access navigation/probe logic untouched.
+ *  - When a reminder notification's Done action fails offline, enqueues the
+ *    `done` command (with generated `opId`) directly into the shared
+ *    IndexedDB `tada-offline` `outbox` store so it replays automatically when
+ *    connectivity returns.
+ *  - isLoginPageOrRedirect (M4): the §10.52 app-origin login form answers
+ *    HTTP 200, so a dead-session fetch can return ok:true login HTML — no
+ *    strategy (navigationRace, networkFirstNavigation, cacheFirst) ever
+ *    caches a redirected, cross-origin, or /cdn-cgi/* response; navigations
+ *    classify it as the dead-session signature and bounce to the login.
+ *  - doneFromNotification (M6) confirms ONLY a non-redirected, non-login 200
+ *    with JSON {ok:true}; 5xx, non-JSON, redirects and network failures all
+ *    enqueue the op — a parseable 4xx {ok:false} is a definite server answer
+ *    (already done/gone) and closes the toast without queueing. */
+const VERSION = 'v13'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -130,6 +150,10 @@ const SHELL = [
 ]
 const PASS_THROUGH = new Set(['/cmd', '/health', '/reload', '/events'])
 
+/** Shared IndexedDB database coordinates (keep in sync with offline-db.ts). */
+const OFFLINE_DB_NAME = 'tada-offline'
+const OFFLINE_DB_VERSION = 1
+
 /** Cloudflare Access login for this deployment (§10.36; §10.52 re-bake).
  *  APP-domain form: /cdn-cgi/access/login/<host> renders the login page
  *  credentialless — the edge fills in the short-lived meta JWT itself
@@ -140,13 +164,25 @@ const PASS_THROUGH = new Set(['/cmd', '/health', '/reload', '/events'])
 const ACCESS_LOGIN =
   'https://tada.ngjunsiang.me/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
 
+async function precacheShell() {
+  const cache = await caches.open(SHELL_CACHE)
+  let urls = SHELL
+  try {
+    const res = await fetch('/precache-manifest.json', { cache: 'no-store' })
+    if (res.ok) {
+      const manifest = await res.json()
+      if (Array.isArray(manifest?.assets) && manifest.assets.length > 0) {
+        urls = [...new Set([...SHELL, ...manifest.assets])]
+      }
+    }
+  } catch {
+    // Fall back gracefully to the static SHELL list if manifest is unavailable.
+  }
+  await cache.addAll(urls)
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting()),
-  )
+  event.waitUntil(precacheShell().then(() => self.skipWaiting()))
 })
 
 self.addEventListener('activate', (event) => {
@@ -195,6 +231,27 @@ function isAuthRedirect(res) {
   return res.type === 'opaqueredirect' || res.status === 0
 }
 
+/** The login-page signature (M4): a response that is — or came via — the CF
+ *  Access login instead of app content. With the §10.52 re-bake the login UI
+ *  serves from the APP origin (/cdn-cgi/access/login/<host>, HTTP 200), so a
+ *  dead-session fetch can follow the edge's 302 and answer ok:true — caching
+ *  that HTML into SHELL/RUNTIME would poison every later offline launch with
+ *  a login page that renders nothing offline. Redirects (opaque or followed),
+ *  cross-origin responses, and anything under /cdn-cgi/ are never app
+ *  content. An unreadable url is only reachable for synthetic responses —
+ *  real opaque responses already carry status 0 — so it is not login. */
+function isLoginPageOrRedirect(res) {
+  if (res.type === 'opaqueredirect' || res.status === 0 || res.redirected) return true
+  try {
+    const url = new URL(res.url)
+    if (url.origin !== self.location.origin) return true
+    if (url.pathname.startsWith('/cdn-cgi/')) return true
+  } catch {
+    return false
+  }
+  return false
+}
+
 /** Send the browser to the Access login (§10.36 v3): unlike a rejected
  *  respondWith, the browser follows a synthetic 302 out of the SW natively.
  *  redirect_url sends the user back to the path they were opening. */
@@ -206,18 +263,21 @@ function loginRedirect(req) {
 
 /** Deploy-fresh navigations; the cached shell answers only when offline —
  *  never when the Access session is dead (that answer would hide the login
- *  page forever, §10.36). */
+ *  page forever, §10.36). A 200 that is actually the login page (§10.52's
+ *  app-origin login form) or arrived via a redirect is treated exactly like
+ *  the dead-session signature — never cached (M4). */
 async function networkFirstNavigation(req) {
   try {
     const fresh = await fetch(req)
-    // Every navigation renders the same SPA, so keep the shell entry current.
-    if (fresh.ok) {
+    if (fresh.ok && !isLoginPageOrRedirect(fresh)) {
+      // Every navigation renders the same SPA, so keep the shell entry current.
       const cache = await caches.open(SHELL_CACHE)
       await cache.put(SHELL_URL, fresh.clone())
       return fresh
     }
-    if (fresh.type !== 'opaque' && fresh.type !== 'opaqueredirect' && fresh.status !== 0) return fresh
-    // opaque navigation response — same dead-session signature; probe below
+    if (!isLoginPageOrRedirect(fresh)) return fresh
+    // opaque navigation response or same-origin login HTML — dead-session
+    // signature; probe below
   } catch {
     // network error — either offline or the auth redirect; probe below
   }
@@ -260,22 +320,24 @@ async function navigationRace(req) {
   ])
   if (verdict === 'slow') {
     // slow edge / offline: paint the cached shell now; the fresh copy still
-    // maintains the cache for the next launch.
+    // maintains the cache for the next launch — unless it is the login page
+    // or a redirect (M4): that must never enter SHELL_CACHE.
     void fresh
       .then(async (res) => {
-        if (res && res.ok) await cache.put(SHELL_URL, res.clone())
+        if (res && res.ok && !isLoginPageOrRedirect(res)) await cache.put(SHELL_URL, res.clone())
       })
       .catch(() => {})
     return cached
   }
   const res = await fresh
-  if (res && res.ok) {
+  if (res && res.ok && !isLoginPageOrRedirect(res)) {
     await cache.put(SHELL_URL, res.clone())
     return res
   }
   if (!res) return cached // network error inside the window — cached now, no probe needed
-  if (res.type !== 'opaque' && res.type !== 'opaqueredirect' && res.status !== 0) return res
-  // dead-session signature inside the window: keep the clean login bounce (§10.36 v3)
+  if (!isLoginPageOrRedirect(res)) return res
+  // dead-session signature (or the 200 login HTML) inside the window: keep
+  // the clean login bounce (§10.36 v3, M4)
   try {
     const probe = await fetch(req, { redirect: 'manual', cache: 'no-store' })
     if (isAuthRedirect(probe)) return loginRedirect(req)
@@ -288,14 +350,17 @@ async function navigationRace(req) {
 /** Cache-first with a background refresh so updates land on the next load.
  *  The RUNTIME cache is matched first: the refresh writes there, so fresh
  *  content wins over an aging precache entry (v3 kept answering with the
- *  install-day shell copy forever — see the v4 note in the header). */
+ *  install-day shell copy forever — see the v4 note in the header). Login
+ *  pages / redirects are never cached (M4) — an asset fetch that answers with
+ *  the Access login HTML is served through uncached, so the browser shows it,
+ *  but the poisoned copy never lands in the cache. */
 async function cacheFirst(req) {
   const runtime = await caches.open(RUNTIME_CACHE)
   const cached = (await runtime.match(req)) ?? (await caches.match(req))
   if (cached) {
     fetch(req)
       .then(async (res) => {
-        if (res && res.ok) {
+        if (res && res.ok && !isLoginPageOrRedirect(res)) {
           await runtime.put(req, res)
         }
       })
@@ -304,12 +369,70 @@ async function cacheFirst(req) {
   }
   try {
     const res = await fetch(req)
-    if (res.ok) {
+    if (res.ok && !isLoginPageOrRedirect(res)) {
       await runtime.put(req, res.clone())
     }
     return res
   } catch {
     return new Response('', { status: 504 })
+  }
+}
+
+/* --- shared IndexedDB outbox writer for offline SW actions --- */
+
+function openOfflineDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains('items')) db.createObjectStore('items', { keyPath: 'uid' })
+      if (!db.objectStoreNames.contains('series')) db.createObjectStore('series', { keyPath: 'uid' })
+      if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'date' })
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' })
+      if (!db.objectStoreNames.contains('outbox')) {
+        const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true })
+        outbox.createIndex('by_opId', 'opId', { unique: true })
+      }
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+function makeOpId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `sw-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+async function enqueueOutboxOp(op, args, opId) {
+  const db = await openOfflineDb()
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('outbox', 'readwrite')
+      tx.objectStore('outbox').add({
+        opId,
+        op,
+        args,
+        createdAt: new Date().toISOString(),
+        status: 'pending',
+      })
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error ?? new Error('outbox transaction aborted'))
+    })
+  } finally {
+    db.close()
+  }
+  // Notify any open window tabs so they pick up the queued op immediately.
+  try {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    for (const client of clients) {
+      client.postMessage({ type: 'tada-outbox-enqueued', opId, op, args })
+    }
+  } catch {
+    /* best-effort broadcast */
   }
 }
 
@@ -397,27 +520,51 @@ async function openOrFocusApp() {
 
 /** Done from the toast: replay the app's own /cmd bridge — the same-origin
  *  POST carries the session cookie, and a "<uid>@<start>" ref materializes a
- *  series occurrence before completing it. Any definite HTTP answer closes
- *  the toast: 200 means done, and 404/409 mean it was already finished or
- *  gone — stale in exactly the way the server's retract sweep exists for.
- *  Only a network-level failure (offline, or the dead-session 302 of §10.36,
- *  which surfaces as a TypeError) keeps the toast and opens the app instead,
- *  where the login-redirect recovery can take over. The notification is
- *  closed after the fetch, not before, so a failed tap never silently
- *  swallows a still-actionable reminder. */
+ *  series occurrence before completing it. The tap is CONFIRMED only by a
+ *  non-redirected, non-login 200 whose JSON body says {ok:true} (M6): a 200
+ *  that is actually the Access login HTML, a 5xx, a non-JSON answer, or a
+ *  network failure all enqueue the `done` op (same `opId`) into the shared
+ *  IndexedDB outbox so it replays when connectivity returns — never silently
+ *  dropped. A parseable 4xx {ok:false} body IS a definite server answer
+ *  (404/409: already finished or gone — stale exactly as the server's retract
+ *  sweep exists for); it closes the toast without queueing. If queueing
+ *  itself fails, keep the toast open and focus/open the app. */
 async function doneFromNotification(notification) {
   const ref = notification.data?.ref
   if (!ref) return openOrFocusApp()
+  const opId = makeOpId()
   try {
     const res = await fetch('/cmd', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ op: 'done', args: { ref } }),
+      body: JSON.stringify({ op: 'done', args: { ref }, opId }),
     })
-    notification.close()
-    return res
+    if (isAuthRedirect(res) || isLoginPageOrRedirect(res) || res.redirected) {
+      throw new TypeError('auth redirect / login page')
+    }
+    const body = await res.json().catch(() => null)
+    if (body !== null && typeof body.ok === 'boolean') {
+      if (res.ok && body.ok === true) {
+        // confirmed done — close the toast
+        notification.close()
+        return { ok: true, opId }
+      }
+      if (res.status >= 400 && res.status < 500) {
+        // definite server rejection (already done / gone) — the server SAW
+        // the tap; queueing would only replay a guaranteed quarantine
+        notification.close()
+        return { ok: false, status: res.status, opId }
+      }
+    }
+    // 5xx with JSON, non-JSON body, anything unexpected — queue it (M6)
+    throw new TypeError(`done not confirmed (${res.status})`)
   } catch {
-    return openOrFocusApp()
+    try {
+      await enqueueOutboxOp('done', { ref }, opId)
+      notification.close()
+      return { queued: true, opId }
+    } catch {
+      return openOrFocusApp()
+    }
   }
 }
-
