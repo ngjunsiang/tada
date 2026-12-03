@@ -1,11 +1,11 @@
-/* tada service worker — app-shell caching + reminder push.
+/* tada service worker — app-shell caching + reminder push + offline outbox.
  *
- * /cmd, /health, /reload always hit the network untouched: the server is the
- * single writer, so cached command results would be lies. Static assets are
- * content-hashed (assets/*) or effectively immutable (icons, manifest), so
- * they serve cache-first with a background refresh. Navigations are
- * network-first — deploys are picked up immediately — falling back to the
- * cached shell only when offline.
+ * /cmd, /health, /reload, /events always hit the network untouched: the server
+ * is the single writer, so cached command results would be lies. Static assets
+ * are content-hashed (assets/*) or effectively immutable (icons, manifest), so
+ * they serve cache-first with a background refresh. Navigations race fresh
+ * network against the cached shell so launches paint immediately while picking
+ * up deploys.
  *
  * v2 added the dead-session escape (§10.36): behind Cloudflare Access an
  * expired session makes the edge 302 navigations to the cross-origin login
@@ -113,8 +113,19 @@
  * still classifies to the synthetic login redirect when the signature
  * arrives inside the window. When it doesn't (slow edge), the page's
  * watchForAuthDeath — §10.52's baked login — owns the bounce. The
- * not-yet-cached first run keeps the plain network-first path. */
-const VERSION = 'v12'
+ * not-yet-cached first run keeps the plain network-first path.
+ *
+ * v13 brings true offline-first PWA support:
+ *  - On install, fetches `/precache-manifest.json` (`cache: 'no-store'`) and
+ *    precaches every built chunk/CSS asset (including lazy panels like
+ *    ItemDetail and TimelineView) into SHELL_CACHE, falling back gracefully
+ *    to the static SHELL list if unavailable.
+ *  - Keeps all CF Access navigation/probe logic untouched.
+ *  - When a reminder notification's Done action fails offline, enqueues the
+ *    `done` command (with generated `opId`) directly into the shared
+ *    IndexedDB `tada-offline` `outbox` store so it replays automatically when
+ *    connectivity returns. */
+const VERSION = 'v13'
 const SHELL_CACHE = `tada-shell-${VERSION}`
 const RUNTIME_CACHE = `tada-runtime-${VERSION}`
 const SHELL_URL = '/'
@@ -130,6 +141,10 @@ const SHELL = [
 ]
 const PASS_THROUGH = new Set(['/cmd', '/health', '/reload', '/events'])
 
+/** Shared IndexedDB database coordinates (keep in sync with offline-db.ts). */
+const OFFLINE_DB_NAME = 'tada-offline'
+const OFFLINE_DB_VERSION = 1
+
 /** Cloudflare Access login for this deployment (§10.36; §10.52 re-bake).
  *  APP-domain form: /cdn-cgi/access/login/<host> renders the login page
  *  credentialless — the edge fills in the short-lived meta JWT itself
@@ -140,13 +155,25 @@ const PASS_THROUGH = new Set(['/cmd', '/health', '/reload', '/events'])
 const ACCESS_LOGIN =
   'https://tada.ngjunsiang.me/cdn-cgi/access/login/tada.ngjunsiang.me?kid=edb6ade6b38445bd647a37195751e57ae70b8a88b6739e1c9eae0747eeca9f3c&redirect_url=%2F'
 
+async function precacheShell() {
+  const cache = await caches.open(SHELL_CACHE)
+  let urls = SHELL
+  try {
+    const res = await fetch('/precache-manifest.json', { cache: 'no-store' })
+    if (res.ok) {
+      const manifest = await res.json()
+      if (Array.isArray(manifest?.assets) && manifest.assets.length > 0) {
+        urls = [...new Set([...SHELL, ...manifest.assets])]
+      }
+    }
+  } catch {
+    // Fall back gracefully to the static SHELL list if manifest is unavailable.
+  }
+  await cache.addAll(urls)
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches
-      .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(SHELL))
-      .then(() => self.skipWaiting()),
-  )
+  event.waitUntil(precacheShell().then(() => self.skipWaiting()))
 })
 
 self.addEventListener('activate', (event) => {
@@ -313,6 +340,64 @@ async function cacheFirst(req) {
   }
 }
 
+/* --- shared IndexedDB outbox writer for offline SW actions --- */
+
+function openOfflineDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains('items')) db.createObjectStore('items', { keyPath: 'uid' })
+      if (!db.objectStoreNames.contains('series')) db.createObjectStore('series', { keyPath: 'uid' })
+      if (!db.objectStoreNames.contains('snapshots')) db.createObjectStore('snapshots', { keyPath: 'date' })
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' })
+      if (!db.objectStoreNames.contains('outbox')) {
+        const outbox = db.createObjectStore('outbox', { keyPath: 'seq', autoIncrement: true })
+        outbox.createIndex('by_opId', 'opId', { unique: true })
+      }
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error)
+  })
+}
+
+function makeOpId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `sw-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+async function enqueueOutboxOp(op, args, opId) {
+  const db = await openOfflineDb()
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('outbox', 'readwrite')
+      tx.objectStore('outbox').add({
+        opId,
+        op,
+        args,
+        createdAt: new Date().toISOString(),
+        status: 'pending',
+      })
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error ?? new Error('outbox transaction aborted'))
+    })
+  } finally {
+    db.close()
+  }
+  // Notify any open window tabs so they pick up the queued op immediately.
+  try {
+    const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    for (const client of clients) {
+      client.postMessage({ type: 'tada-outbox-enqueued', opId, op, args })
+    }
+  } catch {
+    /* best-effort broadcast */
+  }
+}
+
 /* --- reminders (PRD §6.1): the server pushes when a notified item starts,
  *     and pushes a silent retract when that item finishes afterwards.
  *     Reminders carry one action button, Done (§6.5): tapping it completes
@@ -400,24 +485,32 @@ async function openOrFocusApp() {
  *  series occurrence before completing it. Any definite HTTP answer closes
  *  the toast: 200 means done, and 404/409 mean it was already finished or
  *  gone — stale in exactly the way the server's retract sweep exists for.
- *  Only a network-level failure (offline, or the dead-session 302 of §10.36,
- *  which surfaces as a TypeError) keeps the toast and opens the app instead,
- *  where the login-redirect recovery can take over. The notification is
- *  closed after the fetch, not before, so a failed tap never silently
- *  swallows a still-actionable reminder. */
+ *  When offline (fetch throws or opaque redirect), enqueue the `done` command
+ *  with its `opId` into IndexedDB's shared outbox so it replays automatically
+ *  when connectivity returns; if queueing itself fails, keep the toast open
+ *  and focus/open the app so no tap is silently lost. */
 async function doneFromNotification(notification) {
   const ref = notification.data?.ref
   if (!ref) return openOrFocusApp()
+  const opId = makeOpId()
   try {
     const res = await fetch('/cmd', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ op: 'done', args: { ref } }),
+      body: JSON.stringify({ op: 'done', args: { ref }, opId }),
     })
+    if (isAuthRedirect(res)) {
+      throw new TypeError('auth redirect')
+    }
     notification.close()
     return res
   } catch {
-    return openOrFocusApp()
+    try {
+      await enqueueOutboxOp('done', { ref }, opId)
+      notification.close()
+      return { queued: true, opId }
+    } catch {
+      return openOrFocusApp()
+    }
   }
 }
-

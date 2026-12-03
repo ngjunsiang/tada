@@ -27,21 +27,54 @@ describe('reminder Done action (§6.5)', () => {
     expect(sw).toContain('doneFromNotification(event.notification)')
   })
 
-  it('done replays the app bridge: POST /cmd {"op":"done","args":{ref}}', () => {
+  it('done replays the app bridge with an opId: POST /cmd {"op":"done","args":{ref},"opId"}', () => {
     expect(sw).toContain("fetch('/cmd'")
-    expect(sw).toContain("JSON.stringify({ op: 'done', args: { ref } })")
+    expect(sw).toContain("JSON.stringify({ op: 'done', args: { ref }, opId })")
+    expect(sw).toContain('const opId = makeOpId()')
   })
 
-  it('a failed tap never silently swallows an actionable reminder', () => {
-    // closed only after a definite HTTP answer; network-level failure (offline
-    // or the §10.36 dead-session 302) keeps the toast and opens the app
+  it('offline failure enqueues the done op into the shared IndexedDB outbox', () => {
+    // v13 offline-first: a network-level failure (offline, or the §10.36
+    // dead-session 302 surfacing as TypeError/opaqueredirect) queues the
+    // command with its opId so it replays when connectivity returns
     const handler = sw.slice(sw.indexOf('async function doneFromNotification'))
-    const closeAt = handler.indexOf('notification.close()')
     const fetchAt = handler.indexOf("await fetch('/cmd'")
     const catchAt = handler.indexOf('} catch {')
+    const enqueueAt = handler.indexOf("enqueueOutboxOp('done', { ref }, opId)")
+    const closeAfterEnqueueAt = handler.indexOf('notification.close()', enqueueAt)
     expect(fetchAt).toBeGreaterThan(-1)
-    expect(closeAt).toBeGreaterThan(fetchAt)
-    expect(handler.slice(catchAt)).toContain('openOrFocusApp()')
+    expect(catchAt).toBeGreaterThan(fetchAt)
+    expect(enqueueAt).toBeGreaterThan(catchAt)
+    // the toast closes only after the op is safely queued
+    expect(closeAfterEnqueueAt).toBeGreaterThan(enqueueAt)
+    // only when queueing ITSELF fails does the toast stay + app open
+    expect(handler.slice(handler.indexOf('} catch {', enqueueAt))).toContain('openOrFocusApp()')
+  })
+
+  it('the outbox writer targets the shared tada-offline database (page + SW agree)', () => {
+    expect(sw).toContain("const OFFLINE_DB_NAME = 'tada-offline'")
+    expect(sw).toContain('const OFFLINE_DB_VERSION = 1')
+    expect(sw).toContain("outbox.createIndex('by_opId', 'opId', { unique: true })")
+    // the SW announces queued ops to open windows so they flush immediately
+    expect(sw).toContain("'tada-outbox-enqueued'")
+  })
+})
+
+describe('offline-first precache shell (v13)', () => {
+  it('install precaches the manifest-driven asset list with a graceful fallback', () => {
+    expect(sw).toContain("fetch('/precache-manifest.json', { cache: 'no-store' })")
+    expect(sw).toContain('async function precacheShell')
+    expect(sw).toContain('urls = [...new Set([...SHELL, ...manifest.assets])]')
+    // the static SHELL list remains the fallback when the manifest is unreachable
+    expect(sw).toContain('// Fall back gracefully to the static SHELL list if manifest is unavailable.')
+  })
+
+  it('all CF Access logic survived the v13 rework untouched', () => {
+    expect(sw).toContain('const NAV_RACE_MS = 300')
+    expect(sw).toContain("const PASS_THROUGH = new Set(['/cmd', '/health', '/reload', '/events'])")
+    expect(sw).toContain("startsWith('/cdn-cgi/')")
+    expect(sw).toContain("redirect: 'manual'")
+    expect(sw).toContain('Response.redirect(ACCESS_LOGIN')
   })
 })
 

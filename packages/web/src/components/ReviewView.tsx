@@ -2,7 +2,6 @@ import { useState } from 'react'
 import type { ReviewEventRow } from '@tada/core'
 import { Button, Chip, Input } from './ui/index.js'
 import { useReview, useTadaMutation } from '../hooks.js'
-import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import { hhmm, labelDate } from '../lib/time.js'
 
@@ -16,7 +15,7 @@ const OUTCOME_LABEL: Record<ReviewEventRow['outcome'], string> = {
 
 function RescheduleBox({ ref_, date }: { ref_: string; date: string }) {
   const [when, setWhen] = useState('')
-  const move = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
+  const move = useTadaMutation((input: { ref: string; when: string }) => ({ op: 'schedule', args: input }))
   return (
     <span className="resched-box">
       <Input
@@ -40,7 +39,7 @@ function RescheduleBox({ ref_, date }: { ref_: string; date: string }) {
 }
 
 function EventRow({ row, date }: { row: ReviewEventRow; date: string }) {
-  const cancel = useTadaMutation((ref: string) => api.cancel(ref))
+  const cancel = useTadaMutation((ref: string) => ({ op: 'cancel', args: { ref } }))
   const { item, outcome, rescheduledTo } = row
   return (
     <div className={`review-row outcome-${outcome}`}>

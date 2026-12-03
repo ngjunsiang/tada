@@ -2,25 +2,44 @@ import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Button, Tab } from './components/ui/index.js'
 import { AddFloating } from './components/AddFloating.js'
+import { ErrorBoundary } from './components/ErrorBoundary.js'
 import { MenuButton } from './components/MenuButton.js'
 import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
 import { SyncButton } from './components/SyncButton.js'
+import { SyncStatusChip } from './components/SyncStatusChip.js'
 import { ThemeToggle } from './components/ThemeToggle.js'
-import { useMediaQuery, useToday } from './hooks.js'
-import { api } from './lib/api.js'
+import { useMediaQuery, useLocalStoreVersion, useToday } from './hooks.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
 import { setAddHandler, wireLaunches, type LaunchAction } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
-import { ACCESS_LOGIN_URL, setSessionExpiredHandler } from './lib/session.js'
+import { setSessionExpiredHandler, ACCESS_LOGIN_URL } from './lib/session.js'
 import { initTheme } from './lib/theme.js'
 import { watchStoreEvents } from './lib/live.js'
+import { bindQueryClient, pullLatest, queueMutation, wireSyncTriggers } from './lib/sync-engine.js'
+import { localStore } from './lib/sync-store.js'
 import { watchTray } from './lib/tray.js'
 import { reloadIntoUpdate, setUpdateHandler, watchForAppUpdates } from './lib/update.js'
 import { reportError, reportInfo, setToastHandler } from './lib/toast.js'
 
-const queryClient = new QueryClient()
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      // Offline-first: reads resolve from the local replica; the network is
+      // only the sync channel, never a read dependency.
+      networkMode: 'always',
+      retry: false,
+    },
+    mutations: {
+      // The persistent outbox owns durability — mutations apply locally and
+      // queue; React Query must never pause them waiting for the network.
+      networkMode: 'always',
+      retry: false,
+    },
+  },
+})
+bindQueryClient(queryClient)
 
 /** §10.70 code-split: the timeline (+ its dnd-kit drag machinery) is the only
  *  heavy, non-capture surface — an /add or /i/<ref> landing parses just the
@@ -35,8 +54,7 @@ type Panel = { type: 'review' } | { type: 'detail'; uid: string } | { type: 'add
 const PANEL_QUERY = '(min-width: 901px)'
 
 /** §10.70: the deep-link launch is consumed before the first render (main.tsx
- *  passes it in) so the card is in the initial commit — no second-commit
- *  pop-in after paint. */
+ *  passes it in) so the card is in the initial commit — no second-commit pop-in after paint. */
 function panelsFromLaunch(a: LaunchAction | null): Panel[] {
   if (!a) return []
   if (a.view === 'add-floating') return [{ type: 'add', seed: a.text }]
@@ -50,12 +68,15 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
   /** follow-on pick mode (§10.35): non-null = timeline title-clicks pick the
    *  link's other end; the panel stack is cleared so the timeline is the view */
   const [pick, setPick] = useState<PickRequest | null>(null)
-  /** Cloudflare Access session died (§10.36): raise the re-auth banner */
+  /** Cloudflare Access session died (§10.36 → Layer 5): the banner now pairs
+   *  with the SyncStatusChip — non-blocking, offline work keeps flowing. */
   const [authDead, setAuthDead] = useState(false)
   /** a newer build is deployed than this page runs (§10.44): quiet banner */
   const [updateReady, setUpdateReady] = useState(false)
   const topbarRef = useRef<HTMLElement>(null)
   const qc = useQueryClient()
+  // replica readiness/revision subscription: re-render when sync lands
+  useLocalStoreVersion()
 
   const wide = useMediaQuery(PANEL_QUERY)
   /** below 720px (the phone breakpoint) search leaves the bar for the ☰ menu */
@@ -90,6 +111,7 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
       setStack([]) // pick happens on the timeline, not over a card
       setPick(req)
     })
+    // Layer 5: auth expiry no longer redirects — the banner stays non-blocking
     setSessionExpiredHandler(() => setAuthDead(true))
     // launcher deep link (§10.39) + share target (§10.43): one add card at a
     // time — already open ⇒ keep it rather than stacking another. A bare
@@ -107,12 +129,23 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
     const stopTray = watchTray()
     const stopUpdates = watchForAppUpdates()
     const stopLive = watchStoreEvents(qc)
+    const stopSync = wireSyncTriggers()
     return () => {
       stopTray()
       stopUpdates()
       stopLive()
+      stopSync()
     }
   }, [])
+
+  // offline-first boot: hydrate the replica from IndexedDB, then delta-sync
+  // from the server (full snapshot on cold boot / epoch change)
+  useEffect(() => {
+    void localStore.ensureReady().then(() => {
+      qc.invalidateQueries()
+      void pullLatest()
+    })
+  }, [qc])
 
   // a pick lands the link (core rejects self/cycle/replace with a conflict —
   // reported as a toast, pick mode stays off) and reopens the initiating card
@@ -129,7 +162,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
         : ([uid, title, pick.fixedUid, pick.fixedTitle] as const)
     setPick(null)
     try {
-      await api.followon({ ref: succ, after: pred })
+      // The pick flow is an online-only interaction (it needs the timeline's
+      // full list to pick from) but it still rides the offline-safe queue.
+      await queueMutation({ op: 'followon', args: { ref: succ, after: pred } })
       qc.invalidateQueries()
       reportInfo(`linked — ${succTitle} follows ${predTitle}`)
       openDetail(succ)
@@ -179,7 +214,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
       )}
       {panel?.type === 'detail' && (
         <Suspense fallback={null}>
-          <ItemDetail uid={panel.uid} variant="panel" dates={[today]} onClose={closePanel} />
+          <ErrorBoundary label="item" onClose={closePanel}>
+            <ItemDetail uid={panel.uid} variant="panel" dates={[today]} onClose={closePanel} />
+          </ErrorBoundary>
         </Suspense>
       )}
       {panel?.type === 'add' && <AddFloating variant="panel" seed={panel.seed} onClose={closePanel} />}
@@ -191,6 +228,7 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
       <header className="topbar" ref={topbarRef}>
         <div className="topbar-left">
           <span className="brand">tada</span>
+          <SyncStatusChip />
           <PushButton onToast={showToast} />
           <SyncButton onToast={showToast} />
           <ThemeToggle />
@@ -209,7 +247,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
       <div className="tl-layout">
         <div className="tl-main">
           <Suspense fallback={<div className="loading">loading…</div>}>
-            <TimelineView goDay={goDay} pick={pick} onPick={onPick} />
+            <ErrorBoundary>
+              <TimelineView goDay={goDay} pick={pick} onPick={onPick} />
+            </ErrorBoundary>
           </Suspense>
         </div>
         {stack.length > 0 && wide && (
@@ -221,7 +261,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
 
       {stack.length > 0 && !wide && panel?.type === 'detail' && (
         <Suspense fallback={null}>
-          <ItemDetail uid={panel.uid} dates={[today]} onClose={closePanel} />
+          <ErrorBoundary label="item" onClose={closePanel}>
+            <ItemDetail uid={panel.uid} dates={[today]} onClose={closePanel} />
+          </ErrorBoundary>
         </Suspense>
       )}
 
@@ -256,9 +298,12 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
 
       {authDead && (
         <div className="pick-banner auth-banner" role="alert">
-          <span className="pick-banner-text">tada session expired — log in again to keep going</span>
+          <span className="pick-banner-text">session expired — offline work is safe; sign in to sync</span>
           <Button variant="primary" size="sm" onClick={() => window.location.assign(ACCESS_LOGIN_URL)}>
-            log in
+            sign in
+          </Button>
+          <Button size="sm" square aria-label="dismiss session notice" onClick={() => setAuthDead(false)}>
+            ×
           </Button>
         </div>
       )}
@@ -283,7 +328,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
 export default function App({ initialLaunch = null }: { initialLaunch?: LaunchAction | null }) {
   return (
     <QueryClientProvider client={queryClient}>
-      <Shell initialLaunch={initialLaunch} />
+      <ErrorBoundary label="tada">
+        <Shell initialLaunch={initialLaunch} />
+      </ErrorBoundary>
     </QueryClientProvider>
   )
 }

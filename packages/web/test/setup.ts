@@ -1,4 +1,5 @@
 import { vi } from 'vitest'
+import 'fake-indexeddb/auto'
 
 // jsdom gaps the timeline view leans on
 if (!window.matchMedia) {

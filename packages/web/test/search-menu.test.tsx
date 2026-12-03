@@ -13,25 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import App from '../src/App.js'
-import { api } from '../src/lib/api.js'
-
-vi.mock('../src/lib/api.js', () => ({
-  api: {
-    listFloating: vi.fn(),
-    listDay: vi.fn(),
-    add: vi.fn(),
-    done: vi.fn(),
-    focus: vi.fn(),
-    unschedule: vi.fn(),
-    schedule: vi.fn(),
-    cancel: vi.fn(),
-    defer: vi.fn(),
-    show: vi.fn(),
-    review: vi.fn(),
-    search: vi.fn(),
-    chains: vi.fn(),
-  },
-}))
+import { freshReplica, makeItem } from './replica.js'
 
 /* PushButton's async probe otherwise resolves after act and warns */
 vi.mock('../src/lib/push.js', () => ({
@@ -40,8 +22,6 @@ vi.mock('../src/lib/push.js', () => ({
   enablePush: vi.fn(),
   disablePush: vi.fn(),
 }))
-
-const apiMock = vi.mocked(api)
 
 /* --- a controllable 720px breakpoint (jsdom's matchMedia never fires) --- */
 
@@ -64,13 +44,14 @@ function installFakeMatchMedia(): void {
   )
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   phoneNarrow = false
   mqListeners.clear()
   installFakeMatchMedia()
-  apiMock.listFloating.mockResolvedValue({ type: 'floating', items: [] })
-  apiMock.listDay.mockResolvedValue({ type: 'day', day: { scheduled: [], deferred: [], occurrences: [], done: [] } })
-  apiMock.search.mockResolvedValue({ type: 'search', hits: [] })
+  // search now runs @tada/core's handler over the local replica — seed real rows
+  await freshReplica({
+    items: [makeItem({ uid: 'c0550000-0000-4e6f-8000-0000000000c1', title: 'console cleanup', start: '2030-11-05T09:00', duration: 'PT1H' })],
+  })
 })
 
 afterEach(() => {
@@ -111,10 +92,6 @@ describe('search lives in the ☰ menu on phone, in the bar above 720px', () => 
 
   it('phone: typing searches live; committing to "view day" jumps and closes the sheet', async () => {
     phoneNarrow = true
-    apiMock.search.mockResolvedValue({
-      type: 'search',
-      hits: [{ source: 'item', uid: 'u-console', title: 'console cleanup', date: '2026-11-05' }],
-    })
     await renderApp()
     fireEvent.click(menuBtn())
 

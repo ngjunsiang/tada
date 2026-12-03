@@ -4,26 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
 import { addDays, todayLocal } from '../src/lib/time.js'
 import { ItemDetail } from '../src/components/ItemDetail.js'
-import { api } from '../src/lib/api.js'
-
-vi.mock('../src/lib/api.js', () => ({
-  api: {
-    listFloating: vi.fn(),
-    done: vi.fn(),
-    focus: vi.fn(),
-    schedule: vi.fn(),
-    unschedule: vi.fn(),
-    defer: vi.fn(),
-    cancel: vi.fn(),
-    edit: vi.fn(),
-    tag: vi.fn(),
-    tags: vi.fn(),
-    add: vi.fn(),
-    show: vi.fn(),
-    listDay: vi.fn(),
-    followon: vi.fn(),
-  },
-}))
+import { freshReplica, makeItem, pendingOps, pinClock } from './replica.js'
 
 vi.mock('../src/lib/detail.js', () => ({
   openDetail: vi.fn(),
@@ -41,25 +22,6 @@ import { setToastHandler } from '../src/lib/toast.js'
 const openDetailMock = vi.mocked(openDetail)
 const openPickMock = vi.mocked(openPick)
 
-const apiMock = vi.mocked(api)
-
-function makeItem(over: Partial<Item> = {}): Item {
-  return {
-    uid: 'abcd1234-test-item-uid',
-    kind: 'task',
-    title: 'Finish EOY P1 Q3 marking',
-    timeZone: 'Asia/Singapore',
-    status: 'confirmed',
-    tags: [],
-    refs: [],
-    recoveries: [],
-    reschedules: [],
-    createdAt: '2026-10-13T08:00',
-    updatedAt: '2026-10-13T08:00',
-    ...over,
-  }
-}
-
 const DAY = '2026-10-13'
 const DATES = [DAY, '2026-10-14', '2026-10-15']
 
@@ -68,17 +30,35 @@ function withClient(ui: React.ReactElement) {
   return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
 }
 
-async function renderDetail(item: Item, isTemplate = false) {
-  apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate, followons: [] })
-  render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
-  // await the card itself, NOT the title — any future feature that renders
-  // rich nodes inside the title (e.g. §10.67 linkify) splits the plain-text
-  // match; the × close button exists on every card, every state
+/** Seed the REAL local replica (fake-indexeddb + MemoryStore) — reads run
+ *  @tada/core's own show handler against it, mutations queue into the real
+ *  outbox. isTemplate seeds into the series store. */
+async function renderDetail(item: Item, isTemplate = false, onClose: () => void = () => {}) {
+  await freshReplica(isTemplate ? { series: [item] } : { items: [item] })
+  render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={onClose} />))
+  // the × close button exists on every card, every state; the title proves
+  // the show query resolved (reads now come from the local replica, so the
+  // plain-text match waits one tick — §10.67 linkified titles still split a
+  // getByText, hence findBy)
   await screen.findByRole('button', { name: 'close' })
+  await screen.findByText((_, el) => el?.classList.contains('detail-title') === true && el.textContent?.includes(item.title) === true)
+}
+
+/** The pending outbox entry for one op (latest match). */
+async function lastOp(op: string): Promise<{ args: Record<string, unknown>; opId: string } | null> {
+  const ops = (await pendingOps()).filter((e) => e.op === op)
+  return ops.length ? ops[ops.length - 1] : null
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Pinned before hydration: a seeded past-slot (2026-10-12) must not be
+  // floated by the first dispatch's rollover sweep (pinned "today").
+  pinClock('2026-10-12T08:00')
+})
+
+afterEach(() => {
+  pinClock(null)
 })
 
 describe('unified item detail card', () => {
@@ -104,14 +84,20 @@ describe('unified item detail card', () => {
     fireEvent.change(screen.getByLabelText('duration'), { target: { value: '45m' } })
     fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
     fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
-    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-15T09:30', '45m'))
+    await waitFor(async () => {
+      const op = await lastOp('schedule')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', when: '2026-10-15T09:30', duration: '45m' })
+    })
   })
 
   it('floating task: defer shares the day input — the picked date parks the item', async () => {
     await renderDetail(makeItem())
     fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-20' } })
     fireEvent.click(screen.getByRole('button', { name: 'defer' }))
-    await waitFor(() => expect(apiMock.defer).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-20'))
+    await waitFor(async () => {
+      const op = await lastOp('defer')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', date: '2026-10-20' })
+    })
   })
 
   it('deferred floating task: the day input prefills from appearAfter', async () => {
@@ -142,7 +128,10 @@ describe('unified item detail card', () => {
     expect(screen.queryByRole('button', { name: 'defer' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'unschedule' }))
-    await waitFor(() => expect(apiMock.unschedule).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+    await waitFor(async () => {
+      const op = await lastOp('unschedule')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001' })
+    })
   })
 
   it('series template: no scheduling hub; tada-created gains edit + end series (§10.54)', async () => {
@@ -169,28 +158,30 @@ describe('unified item detail card', () => {
   it('remove is two-step, then cancels', async () => {
     await renderDetail(makeItem())
     fireEvent.click(screen.getByRole('button', { name: 'remove from frame' }))
-    expect(apiMock.cancel).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'really remove' }))
-    await waitFor(() => expect(apiMock.cancel).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+    await waitFor(async () => {
+      const op = await lastOp('cancel')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001' })
+    })
   })
 
   it('cancelling auto-closes the card', async () => {
-    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false })
     const onClose = vi.fn()
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={onClose} />))
-    await screen.findByText('Finish EOY P1 Q3 marking')
+    await renderDetail(makeItem(), false, onClose)
     fireEvent.click(screen.getByRole('button', { name: 'remove from frame' }))
     fireEvent.click(screen.getByRole('button', { name: 'really remove' }))
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
 
   it('card done (§10.65): one tap, no confirm — calls done and the card stays open', async () => {
-    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false })
     const onClose = vi.fn()
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={onClose} />))
-    await screen.findByText('Finish EOY P1 Q3 marking')
+    await renderDetail(makeItem(), false, onClose)
     fireEvent.click(screen.getByRole('button', { name: 'mark done' }))
-    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+    await waitFor(async () => {
+      const op = await lastOp('done')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001' })
+    })
     // unlike cancel, done is not leaving the item — the done chip confirms in place
     expect(onClose).not.toHaveBeenCalled()
   })
@@ -221,7 +212,7 @@ describe('unified item detail card', () => {
 
   it('card done: the check lives left of the title — row-style, not a foot button (user tweak 2026-11-29)', async () => {
     await renderDetail(makeItem())
-    const check = screen.getByRole('button', { name: 'mark done' })
+    const check = screen.getAllByRole('button', { name: 'mark done' })[0]
     // same home as the rows: inside the titleline, before the title
     expect(check.closest('.detail-titleline')).not.toBeNull()
     expect((check as HTMLElement).previousElementSibling).toBeNull()
@@ -247,9 +238,10 @@ describe('unified item detail card', () => {
     expect((screen.getByLabelText('edit notes') as HTMLTextAreaElement).value).toBe('original note')
     fireEvent.change(screen.getByLabelText('edit title'), { target: { value: 'Renamed task' } })
     fireEvent.click(screen.getByRole('button', { name: 'save' }))
-    await waitFor(() =>
-      expect(apiMock.edit).toHaveBeenCalledWith('abcd1234-test-item-uid', { title: 'Renamed task', notes: 'original note' }),
-    )
+    await waitFor(async () => {
+      const op = await lastOp('edit')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', title: 'Renamed task', notes: 'original note' })
+    })
   })
 
   it('ticktick-imported item: provenance chip, no edit affordance', async () => {
@@ -259,28 +251,53 @@ describe('unified item detail card', () => {
   })
 
   it('tada-created item: tags gain a remove × and a + tag pill that opens the picker', async () => {
-    apiMock.tags.mockResolvedValue({ type: 'tags', counts: { home: 2 } })
-    await renderDetail(makeItem({ tags: ['buy', 'errand'] }))
+    await freshReplica({
+      items: [
+        makeItem({ uid: 'aaaa1111-1111-4e6f-8000-0000000000a1', tags: ['home'] }),
+        makeItem({ uid: 'aaaa2222-2222-4e6f-8000-0000000000a2', tags: ['ops'] }),
+        makeItem({ tags: ['buy', 'errand'] }),
+      ],
+    })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
+    await screen.findByRole('button', { name: 'close' })
+    await screen.findByRole('button', { name: 'remove tag buy' })
     fireEvent.click(screen.getByRole('button', { name: 'remove tag buy' }))
-    await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'remove', 'buy'))
+    await waitFor(async () => {
+      const ops = await pendingOps()
+      expect(ops.some((e) => e.op === 'tag' && e.args.action === 'remove' && e.args.tag === 'buy')).toBe(true)
+    })
     // collapsed affordance is a pill; the input only exists once it's open
     expect(screen.queryByLabelText('add tag')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '+ tag' }))
     const input = screen.getByLabelText('add tag') as HTMLInputElement
     fireEvent.change(input, { target: { value: 'home' } })
     fireEvent.submit(input.closest('form')!)
-    await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'add', 'home'))
+    await waitFor(async () => {
+      const ops = await pendingOps()
+      expect(ops.some((e) => e.op === 'tag' && e.args.action === 'add' && e.args.tag === 'home')).toBe(true)
+    })
   })
 
   it('tag picker: existing tags drop down, tags on the item excluded, click adds', async () => {
-    apiMock.tags.mockResolvedValue({ type: 'tags', counts: { home: 2, ops: 5, errand: 1 } })
-    await renderDetail(makeItem({ tags: ['errand'] }))
+    await freshReplica({
+      items: [
+        makeItem({ uid: 'aaaa1111-1111-4e6f-8000-0000000000a1', tags: ['home'] }),
+        makeItem({ uid: 'aaaa2222-2222-4e6f-8000-0000000000a2', tags: ['ops'] }),
+        makeItem({ tags: ['errand'] }),
+      ],
+    })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
+    await screen.findByRole('button', { name: 'close' })
+    await screen.findByRole('button', { name: '+ tag' })
     fireEvent.click(screen.getByRole('button', { name: '+ tag' }))
     expect(await screen.findByRole('option', { name: 'add tag home' })).toBeDefined()
     expect(screen.getByRole('option', { name: 'add tag ops' })).toBeDefined()
     expect(screen.queryByRole('option', { name: 'add tag errand' })).toBeNull()
     fireEvent.mouseDown(screen.getByRole('option', { name: 'add tag ops' }))
-    await waitFor(() => expect(apiMock.tag).toHaveBeenCalledWith('abcd1234-test-item-uid', 'add', 'ops'))
+    await waitFor(async () => {
+      const ops = await pendingOps()
+      expect(ops.some((e) => e.op === 'tag' && e.args.action === 'add' && e.args.tag === 'ops')).toBe(true)
+    })
   })
 
   it('ticktick-imported item: tags are read-only, with the sync note', async () => {
@@ -382,7 +399,7 @@ describe('no-past schedule/defer (§10.66)', () => {
     await renderDetail(makeItem())
     fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-12' } })
     fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
-    expect(apiMock.schedule).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
     expect(toasts).toContain("can't schedule into the past — pick today or later")
   })
 
@@ -394,7 +411,7 @@ describe('no-past schedule/defer (§10.66)', () => {
     expect(screen.getByLabelText('time').getAttribute('min')).toBe('14:00')
     fireEvent.change(screen.getByLabelText('time'), { target: { value: '13:30' } })
     fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
-    expect(apiMock.schedule).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
     expect(toasts).toContain("can't schedule into the past — pick a time later today")
   })
 
@@ -404,7 +421,10 @@ describe('no-past schedule/defer (§10.66)', () => {
     await renderDetail(makeItem())
     fireEvent.change(screen.getByLabelText('time'), { target: { value: '14:00' } })
     fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
-    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-13T14:00', '1h'))
+    await waitFor(async () => {
+      const op = await lastOp('schedule')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', when: '2026-10-13T14:00', duration: '1h' })
+    })
   })
 
   it('a future day keeps any time legal — the minute floor does not bind across days', async () => {
@@ -412,7 +432,10 @@ describe('no-past schedule/defer (§10.66)', () => {
     fireEvent.change(screen.getByLabelText('time'), { target: { value: '00:00' } })
     fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
     fireEvent.click(screen.getByRole('button', { name: 'schedule' }))
-    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-15T00:00', '1h'))
+    await waitFor(async () => {
+      const op = await lastOp('schedule')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', when: '2026-10-15T00:00', duration: '1h' })
+    })
   })
 
   it('deferring to a past day is blocked with a toast, no op issued', async () => {
@@ -420,14 +443,17 @@ describe('no-past schedule/defer (§10.66)', () => {
     await renderDetail(makeItem())
     fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-12' } })
     fireEvent.click(screen.getByRole('button', { name: 'defer' }))
-    expect(apiMock.defer).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
     expect(toasts).toContain("can't defer into the past — pick today or later")
   })
 
   it('deferring to today is legal — today itself is never past (§10.66)', async () => {
     await renderDetail(makeItem())
     fireEvent.click(screen.getByRole('button', { name: 'defer' }))
-    await waitFor(() => expect(apiMock.defer).toHaveBeenCalledWith('abcd1234-test-item-uid', DAY))
+    await waitFor(async () => {
+      const op = await lastOp('defer')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', date: DAY })
+    })
   })
 
   it('a prefilled past slot still renders; rescheduling it as-is is blocked until moved forward', async () => {
@@ -437,11 +463,14 @@ describe('no-past schedule/defer (§10.66)', () => {
     expect((screen.getByLabelText('day') as HTMLInputElement).value).toBe('2026-10-12')
     expect(screen.getByRole('button', { name: 'reschedule' })).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: 'reschedule' }))
-    expect(apiMock.schedule).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
     expect(toasts).toContain("can't schedule into the past — pick today or later")
     fireEvent.change(screen.getByLabelText('day'), { target: { value: '2026-10-15' } })
     fireEvent.click(screen.getByRole('button', { name: 'reschedule' }))
-    await waitFor(() => expect(apiMock.schedule).toHaveBeenCalledWith('abcd1234-test-item-uid', '2026-10-15T09:00', '1h'))
+    await waitFor(async () => {
+      const op = await lastOp('schedule')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', when: '2026-10-15T09:00', duration: '1h' })
+    })
   })
 })
 
@@ -451,22 +480,21 @@ describe('follow-on items (§10.32)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'add follow-on' }))
     fireEvent.change(screen.getByLabelText('new follow-on title'), { target: { value: 'Pick up keys #admin' } })
     fireEvent.submit(screen.getByLabelText('new follow-on title').closest('form')!)
-    await waitFor(() =>
-      expect(apiMock.add).toHaveBeenCalledWith({
-        title: 'Pick up keys',
-        tags: ['admin'],
-        followsFrom: 'abcd1234-test-item-uid',
-      }),
-    )
+    await waitFor(async () => {
+      const op = await lastOp('add')
+      expect(op?.args).toMatchObject({ title: 'Pick up keys', tags: ['admin'], followsFrom: 'abcd1234-4d5a-4e6f-8000-000000000001' })
+      expect(typeof op?.args.uid).toBe('string') // offline-first: client-minted uid
+    })
   })
 
   it('creating a follow-on opens the new item card on top of the stack', async () => {
-    apiMock.add.mockResolvedValue({ type: 'item', item: makeItem({ uid: 'eeee1111-created-uid', title: 'Created follow-on' }), followons: [] })
     await renderDetail(makeItem())
     fireEvent.click(screen.getByRole('button', { name: 'add follow-on' }))
     fireEvent.change(screen.getByLabelText('new follow-on title'), { target: { value: 'Created follow-on' } })
     fireEvent.submit(screen.getByLabelText('new follow-on title').closest('form')!)
-    await waitFor(() => expect(openDetailMock).toHaveBeenCalledWith('eeee1111-created-uid'))
+    await waitFor(() => expect(openDetailMock).toHaveBeenCalled())
+    const op = await lastOp('add')
+    expect(openDetailMock).toHaveBeenCalledWith((op!.args.uid as string))
   })
 
   it('series template: no follow-on affordance at all', async () => {
@@ -480,47 +508,32 @@ describe('follow-on items (§10.32)', () => {
   })
 
   it('follows row: predecessor title, click opens it', async () => {
-    const pred = makeItem({ uid: 'pred-uid-4242', title: 'Move in', completedAt: '2026-10-12T10:00' })
-    apiMock.show.mockResolvedValue({
-      type: 'item',
-      item: makeItem({ followedFrom: pred.uid }),
-      isTemplate: false,
-      followons: [],
-      predecessor: pred,
-    })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    const pred = makeItem({ uid: 'abcd4242-4242-4e6f-8000-000000000042', title: 'Move in', completedAt: '2026-10-12T10:00' })
+    await freshReplica({ items: [pred, makeItem({ followedFrom: pred.uid })] })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     expect(screen.getByText('Move in')).toBeDefined()
     fireEvent.click(screen.getByText('Move in'))
-    expect(openDetailMock).toHaveBeenCalledWith('pred-uid-4242')
+    expect(openDetailMock).toHaveBeenCalledWith('abcd4242-4242-4e6f-8000-000000000042')
   })
 
   it('dangling link: muted (missing item)', async () => {
-    apiMock.show.mockResolvedValue({
-      type: 'item',
-      item: makeItem({ followedFrom: 'gone-0000-0000' }),
-      isTemplate: false,
-      followons: [],
-      predecessor: null,
-    })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await freshReplica({ items: [makeItem({ followedFrom: '900e0000-0000-4e6f-8000-000000000009' })] })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     expect(screen.getByText('(missing item)')).toBeDefined()
   })
 
   it('follows row: detach is the x beside the predecessor title', async () => {
-    const pred = makeItem({ uid: 'pred-uid-4242', title: 'Move in' })
-    apiMock.show.mockResolvedValue({
-      type: 'item',
-      item: makeItem({ followedFrom: pred.uid }),
-      isTemplate: false,
-      followons: [],
-      predecessor: pred,
-    })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    const pred = makeItem({ uid: 'abcd4242-4242-4e6f-8000-000000000042', title: 'Move in' })
+    await freshReplica({ items: [pred, makeItem({ followedFrom: pred.uid })] })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     fireEvent.click(screen.getByLabelText('detach follow-on link'))
-    await waitFor(() => expect(apiMock.followon).toHaveBeenCalledWith({ ref: 'abcd1234-test-item-uid', detach: true }))
+    await waitFor(async () => {
+      const op = await lastOp('followon')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', detach: true })
+    })
   })
 
   it('unset link: "link a predecessor…" enters pick mode for this item', async () => {
@@ -528,7 +541,7 @@ describe('follow-on items (§10.32)', () => {
     fireEvent.click(screen.getByText('link a predecessor…'))
     expect(openPickMock).toHaveBeenCalledWith({
       direction: 'predecessor',
-      fixedUid: 'abcd1234-test-item-uid',
+      fixedUid: 'abcd1234-4d5a-4e6f-8000-000000000001',
       fixedTitle: 'Finish EOY P1 Q3 marking',
     })
   })
@@ -538,7 +551,7 @@ describe('follow-on items (§10.32)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'link existing item' }))
     expect(openPickMock).toHaveBeenCalledWith({
       direction: 'followon',
-      fixedUid: 'abcd1234-test-item-uid',
+      fixedUid: 'abcd1234-4d5a-4e6f-8000-000000000001',
       fixedTitle: 'Finish EOY P1 Q3 marking',
     })
   })
@@ -551,32 +564,26 @@ describe('follow-on items (§10.32)', () => {
   })
 
   it('follow-ons list: each row opens its item', async () => {
-    const fol = makeItem({ uid: 'fol-uid-11111', title: 'Book mover' })
-    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false, followons: [fol] })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    const fol = makeItem({ uid: 'f0111111-1111-4e6f-8000-0000000000f1', title: 'Book mover', followedFrom: 'abcd1234-4d5a-4e6f-8000-000000000001' })
+    await freshReplica({ items: [makeItem(), fol] })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     expect(screen.getByText('Book mover')).toBeDefined()
     fireEvent.click(screen.getByText('Book mover'))
-    expect(openDetailMock).toHaveBeenCalledWith('fol-uid-11111')
+    expect(openDetailMock).toHaveBeenCalledWith('f0111111-1111-4e6f-8000-0000000000f1')
   })
 })
 
 describe('insert between follows and the current item (§10.53)', () => {
-  function withPred(over: Partial<Item> = {}) {
-    const pred = makeItem({ uid: 'pred-uid-4242', title: 'Move in' })
-    apiMock.show.mockResolvedValue({
-      type: 'item',
-      item: makeItem({ followedFrom: pred.uid, ...over }),
-      isTemplate: false,
-      followons: [],
-      predecessor: pred,
-    })
+  async function withPred(over: Partial<Item> = {}) {
+    const pred = makeItem({ uid: 'abcd4242-4242-4e6f-8000-000000000042', title: 'Move in' })
+    await freshReplica({ items: [pred, makeItem({ followedFrom: pred.uid, ...over })] })
     return pred
   }
 
   it('linked follows row: "insert between…" opens the inline form', async () => {
-    withPred()
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await withPred()
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     expect(screen.queryByLabelText('new between-item title')).toBeNull()
     fireEvent.click(screen.getByLabelText('insert an item between this one and what it follows'))
@@ -584,30 +591,28 @@ describe('insert between follows and the current item (§10.53)', () => {
   })
 
   it('submit sends followon insert with the parsed title+#tags', async () => {
-    withPred()
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await withPred()
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     fireEvent.click(screen.getByLabelText('insert an item between this one and what it follows'))
     fireEvent.change(screen.getByLabelText('new between-item title'), { target: { value: 'Mid step #admin' } })
     fireEvent.submit(screen.getByLabelText('new between-item title').closest('form')!)
-    await waitFor(() =>
-      expect(apiMock.followon).toHaveBeenCalledWith({
-        ref: 'abcd1234-test-item-uid',
-        insert: 'Mid step',
-        tags: ['admin'],
-      }),
-    )
+    await waitFor(async () => {
+      const op = await lastOp('followon')
+      expect(op?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', insert: 'Mid step', tags: ['admin'] })
+    })
   })
 
   it('the created item card opens on top of the stack — same confirmation as add follow-on', async () => {
-    withPred()
-    apiMock.followon.mockResolvedValue({ type: 'item', item: makeItem({ uid: 'eeee2222-inserted-uid', title: 'Mid step' }), followons: [] })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await withPred()
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     fireEvent.click(screen.getByLabelText('insert an item between this one and what it follows'))
     fireEvent.change(screen.getByLabelText('new between-item title'), { target: { value: 'Mid step' } })
     fireEvent.submit(screen.getByLabelText('new between-item title').closest('form')!)
-    await waitFor(() => expect(openDetailMock).toHaveBeenCalledWith('eeee2222-inserted-uid'))
+    await waitFor(() => expect(openDetailMock).toHaveBeenCalled())
+    const op = await lastOp('followon')
+    expect(openDetailMock).toHaveBeenCalledWith(op!.args.uid as string)
   })
 
   it('no insert affordance when no predecessor is set', async () => {
@@ -616,14 +621,8 @@ describe('insert between follows and the current item (§10.53)', () => {
   })
 
   it('no insert affordance on a dangling link', async () => {
-    apiMock.show.mockResolvedValue({
-      type: 'item',
-      item: makeItem({ followedFrom: 'gone-0000-0000' }),
-      isTemplate: false,
-      followons: [],
-      predecessor: null,
-    })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await freshReplica({ items: [makeItem({ followedFrom: '900e0000-0000-4e6f-8000-000000000009' })] })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     expect(screen.queryByLabelText('insert an item between this one and what it follows')).toBeNull()
   })

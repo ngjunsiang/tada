@@ -13,7 +13,6 @@ import {
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
 import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
-import { api } from '../lib/api.js'
 import { openDetail } from '../lib/detail.js'
 import type { PickRequest } from '../lib/pick.js'
 import { reportInfo } from '../lib/toast.js'
@@ -186,7 +185,7 @@ function ScheduledCard({
   onPick?: (uid: string, title: string) => void
 }) {
   const complete = useDoneMutation()
-  const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
+  const unschedule = useTadaMutation((ref: string) => ({ op: 'unschedule', args: { ref } }), 'unscheduled — back in the floating frame')
   const done = Boolean(item.completedAt)
   const cancelled = item.status === 'cancelled'
   const draggable = !done && !cancelled
@@ -261,9 +260,9 @@ function ScheduledCard({
 }
 
 function OccurrenceCard({ occ, pick }: { occ: Occurrence; pick?: PickRequest | null }) {
-  // checking an occurrence materializes it server-side (PRD §5.2) — the
-  // invalidate-all refetch then renders it as a done item, not a virtual row
-  const complete = useTadaMutation((ref: string) => api.done(ref), 'done — the series keeps its future dates')
+  // checking an occurrence materializes it locally (the outbox replays it —
+  // the sync wave then renders it as a done item, not a virtual row)
+  const complete = useTadaMutation((ref: string) => ({ op: 'done', args: { ref } }), 'done — the series keeps its future dates')
   return (
     <Card kind="occ" className="tl-card">
       {occ.kind !== 'event' && (
@@ -444,13 +443,11 @@ function DayGroup({
   const [rule, setRule] = useState(() => ruleFromPicked({ freq: 'weekly', interval: 1, byday: [weekdayCode(date)] }))
   const drop = useDroppable(variant === 'past' ? { id: `past-${date}` } : { id: `day-${date}`, data: { date } })
   const add = useTadaMutation(
-    (input: { title: string; tags: string[]; start: string }) =>
-      api.add({ title: input.title, tags: input.tags, start: input.start }),
+    (input: { title: string; tags: string[]; start: string }) => ({ op: 'add', args: input }),
     `added to ${dayLabel(date)}`,
   )
   const addSeries = useTadaMutation(
-    (input: { title: string; tags: string[]; start: string; rrule: string }) =>
-      api.add({ title: input.title, tags: input.tags, start: input.start, rrule: input.rrule }),
+    (input: { title: string; tags: string[]; start: string; rrule: string }) => ({ op: 'add', args: input }),
     'series created — ↻ on the timeline',
   )
 
@@ -643,7 +640,7 @@ function FrameSection({
   const frameDrop = useDroppable({ id: 'frame-zone' })
   const frameRef = useRef<HTMLElement | null>(null)
   // "#tag" tokens ride along on the title — the add form parses them out
-  const add = useTadaMutation((input: { title: string; tags: string[] }) => api.add({ title: input.title, tags: input.tags }))
+  const add = useTadaMutation((input: { title: string; tags: string[] }) => ({ op: 'add', args: input }))
   const [newTitle, setNewTitle] = useState('')
 
   return (
@@ -719,8 +716,8 @@ export function TimelineView({
 
   // drag-to-schedule (§10.70: lives with the timeline, its only origin — out
   // of the entry chunk so /add and /i/ landings don't parse dnd-kit)
-  const schedule = useTadaMutation((input: { ref: string; when: string }) => api.schedule(input.ref, input.when))
-  const unschedule = useTadaMutation((ref: string) => api.unschedule(ref), 'unscheduled — back in the floating frame')
+  const schedule = useTadaMutation((input: { ref: string; when: string }) => ({ op: 'schedule', args: input }))
+  const unschedule = useTadaMutation((ref: string) => ({ op: 'unschedule', args: { ref } }), 'unscheduled — back in the floating frame')
   const [dragging, setDragging] = useState<{ title: string } | null>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
 

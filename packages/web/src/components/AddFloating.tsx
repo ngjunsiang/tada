@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Chip, Input } from './ui/index.js'
 import { useTadaMutation } from '../hooks.js'
-import { api } from '../lib/api.js'
 import { parseTagTokens } from '../lib/tags.js'
 
 /** The draft survives a reload (§10.70 — e.g. a session-expiry login bounce
@@ -39,7 +38,7 @@ export function AddFloating({
   }, [title])
   const parsed = parseTagTokens(title)
   const add = useTadaMutation(
-    (input: { title: string; tags: string[] }) => api.add({ title: input.title, tags: input.tags }),
+    (input: { title: string; tags: string[] }) => ({ op: 'add', args: input }),
     'added — floating in the frame',
   )
 

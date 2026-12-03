@@ -1,50 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { Item } from '@tada/core'
 import App from '../src/App.js'
 import { TimelineView, dayLabel, isWeekend, nowPillFor } from '../src/components/TimelineView.js'
-import { api } from '../src/lib/api.js'
 import { openPick } from '../src/lib/pick.js'
 import { addDays, todayLocal } from '../src/lib/time.js'
-
-vi.mock('../src/lib/api.js', () => ({
-  api: {
-    listFloating: vi.fn(),
-    listDay: vi.fn(),
-    add: vi.fn(),
-    done: vi.fn(),
-    focus: vi.fn(),
-    unschedule: vi.fn(),
-    schedule: vi.fn(),
-    cancel: vi.fn(),
-    defer: vi.fn(),
-    show: vi.fn(),
-    review: vi.fn(),
-    search: vi.fn(),
-    chains: vi.fn(),
-    followon: vi.fn(),
-  },
-}))
-
-const apiMock = vi.mocked(api)
-
-function makeItem(over: Partial<Item> = {}): Item {
-  return {
-    uid: 'abcd1234-test-item-uid',
-    kind: 'task',
-    title: 'Finish EOY P1 Q3 marking',
-    timeZone: 'Asia/Singapore',
-    status: 'confirmed',
-    tags: [],
-    refs: [],
-    recoveries: [],
-    reschedules: [],
-    createdAt: '2026-10-13T08:00',
-    updatedAt: '2026-10-13T08:00',
-    ...over,
-  }
-}
+import { freshReplica, makeItem, pendingOps, type SeedOptions } from './replica.js'
+import type { Snapshot } from '@tada/core'
 
 const TODAY = todayLocal()
 const YDAY = addDays(TODAY, -1)
@@ -58,18 +20,16 @@ const doneEntry = {
   tags: [],
 }
 
-function mockDays(scheduledToday: Item[] = []) {
-  apiMock.listDay.mockImplementation(async (day: string) => ({
-    type: 'day',
-    date: day,
-    day: {
-      date: day,
-      scheduled: day === TODAY ? scheduledToday : [],
-      deferred: [],
-      occurrences: [],
-      done: day === YDAY ? [doneEntry] : [],
-    },
-  }))
+/** Base replica: yesterday's snapshot carries the standard await anchor row. */
+async function seedBase(extra: SeedOptions = {}): Promise<void> {
+  const ydaySnapshot: Snapshot = { date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }
+  await freshReplica({ ...extra, snapshots: [...(extra.snapshots ?? []), ydaySnapshot] })
+}
+
+/** The pending outbox entry for one op (latest match). */
+async function lastOp(op: string): Promise<{ args: Record<string, unknown> } | null> {
+  const ops = (await pendingOps()).filter((e) => e.op === op)
+  return ops.length ? ops[ops.length - 1] : null
 }
 
 function withClient(ui: React.ReactElement) {
@@ -77,12 +37,9 @@ function withClient(ui: React.ReactElement) {
   return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
 }
 
-beforeEach(() => {
-  vi.clearAllMocks()
+beforeEach(async () => {
   localStorage.removeItem('tada.tl.pos')
-  apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
-  apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
-  mockDays()
+  await seedBase()
 })
 
 describe('dayLabel', () => {
@@ -177,23 +134,23 @@ describe('vertical timeline', () => {
   })
 
   it('floating quick actions: done and focus fire from the card', async () => {
-    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [makeItem()] })
+    await freshReplica({
+      items: [makeItem()],
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }],
+    })
     render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
 
-    fireEvent.click(screen.getByLabelText('mark done'))
-    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith('abcd1234-test-item-uid'))
-
+    // focus first: once done lands locally the item leaves the frame
     fireEvent.click(screen.getByLabelText('toggle focus'))
-    await waitFor(() => expect(apiMock.focus).toHaveBeenCalledWith('abcd1234-test-item-uid', true))
+    await waitFor(async () => expect((await lastOp('focus'))?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001', on: true }))
+
+    fireEvent.click(screen.getByLabelText('mark done'))
+    await waitFor(async () => expect((await lastOp('done'))?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001' }))
   })
 
   it('ticktick-imported rows carry the ⟳ provenance mark; tada-created rows do not', async () => {
-    apiMock.listFloating.mockResolvedValue({
-      type: 'floating',
-      date: TODAY,
-      items: [makeItem({ title: 'Imported thing', source: 'ticktick' }), makeItem({ title: 'Native thing' })],
-    })
+    await seedBase({ items: [makeItem({ uid: 'aaaa1111-1111-4e6f-8000-0000000000aa', title: 'Imported thing', source: 'ticktick' }), makeItem({ uid: 'bbbb2222-2222-4e6f-8000-0000000000bb', title: 'Native thing' })] })
     render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Imported thing')
 
@@ -205,18 +162,14 @@ describe('vertical timeline', () => {
   })
 
   it("today's schedule sits whole above the frame (done + plan in one section); unschedule pulls it back afloat", async () => {
-    const todayDone = { ...doneEntry, uid: '0ae3c100-0000-4000-8000-00000000today', title: 'today morning thing', at: `${TODAY}T08:00` }
-    apiMock.listDay.mockImplementation(async (day: string) => ({
-      type: 'day',
-      date: day,
-      day: {
-        date: day,
-        scheduled: day === TODAY ? [makeItem({ start: `${TODAY}T09:00` })] : [],
-        deferred: [],
-        occurrences: [],
-        done: day === TODAY ? [todayDone] : day === YDAY ? [doneEntry] : [],
-      },
-    }))
+    const todayDone = { ...doneEntry, uid: '0ae3c100-0000-4000-8000-0000000000f0', title: 'today morning thing', at: `${TODAY}T08:00` }
+    await freshReplica({
+      items: [makeItem({ start: `${TODAY}T09:00` })],
+      snapshots: [
+        { date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] },
+        { date: TODAY, timeZone: 'Asia/Singapore', entries: [todayDone] },
+      ],
+    })
     const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
 
@@ -231,7 +184,7 @@ describe('vertical timeline', () => {
     expect(doneCard.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     fireEvent.click(within(card).getByLabelText('unschedule'))
-    await waitFor(() => expect(apiMock.unschedule).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+    await waitFor(async () => expect((await lastOp('unschedule'))?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001' }))
   })
 
   it('the add form captures a floating item', async () => {
@@ -239,7 +192,7 @@ describe('vertical timeline', () => {
     const input = screen.getByPlaceholderText('add a floating item…')
     fireEvent.change(input, { target: { value: 'new afloat thought' } })
     fireEvent.submit(input.closest('form')!)
-    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'new afloat thought', tags: [] }))
+    await waitFor(async () => expect((await lastOp('add'))?.args).toMatchObject({ title: 'new afloat thought', tags: [] }))
   })
 
   it('the add form lifts #tags out of the title', async () => {
@@ -247,7 +200,7 @@ describe('vertical timeline', () => {
     const input = screen.getByPlaceholderText('add a floating item…')
     fireEvent.change(input, { target: { value: 'milk #buy #buy' } })
     fireEvent.submit(input.closest('form')!)
-    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'milk', tags: ['buy'] }))
+    await waitFor(async () => expect((await lastOp('add'))?.args).toMatchObject({ title: 'milk', tags: ['buy'] }))
   })
 
   it('a tags-only input keeps the add button disabled', async () => {
@@ -256,7 +209,7 @@ describe('vertical timeline', () => {
     fireEvent.change(input, { target: { value: '#buy' } })
     const submit = input.closest('form')!.querySelector('button[type="submit"]') as HTMLButtonElement
     expect(submit.disabled).toBe(true)
-    expect(apiMock.add).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
   })
 
   it('each future day offers a + that schedules straight onto that date', async () => {
@@ -270,7 +223,7 @@ describe('vertical timeline', () => {
     fireEvent.change(screen.getByLabelText('time'), { target: { value: '14:30' } })
     fireEvent.submit(title.closest('form')!)
 
-    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', tags: [], start: `${tomorrow}T14:30` }))
+    await waitFor(async () => expect((await lastOp('add'))?.args).toMatchObject({ title: 'dentist', tags: [], start: `${tomorrow}T14:30` }))
   })
 
   it('the per-day add lifts #tags out of the title too', async () => {
@@ -284,8 +237,8 @@ describe('vertical timeline', () => {
     fireEvent.change(screen.getByLabelText('time'), { target: { value: '14:30' } })
     fireEvent.submit(title.closest('form')!)
 
-    await waitFor(() =>
-      expect(apiMock.add).toHaveBeenCalledWith({ title: 'dentist', tags: ['checkup'], start: `${tomorrow}T14:30` }),
+    await waitFor(async () =>
+      expect((await lastOp('add'))?.args).toMatchObject({ title: 'dentist', tags: ['checkup'], start: `${tomorrow}T14:30` }),
     )
   })
 })
@@ -294,22 +247,14 @@ describe('deferred items on the future rail (§10.33)', () => {
   const TARGET = addDays(TODAY, 3)
 
   it('a deferred item renders as a distinct undated row on its day, outside the scheduled list', async () => {
-    apiMock.listDay.mockImplementation(async (day: string) => ({
-      type: 'day',
-      date: day,
-      day: {
-        date: day,
-        scheduled:
-          day === TODAY
-            ? [makeItem({ title: 'Timed today', start: `${TODAY}T09:00` })]
-            : day === TARGET
-              ? [makeItem({ title: 'Timed later', start: `${TARGET}T08:00` })]
-              : [],
-        deferred: day === TARGET ? [makeItem({ uid: 'dddd1111-deferred-uid', title: 'Selarang follow-up', appearAfter: TARGET })] : [],
-        occurrences: [],
-        done: day === YDAY ? [doneEntry] : [],
-      },
-    }))
+    await freshReplica({
+      items: [
+        makeItem({ uid: 'aaaa1111-1111-4e6f-8000-00000000aaaa', title: 'Timed today', start: `${TODAY}T09:00` }),
+        makeItem({ uid: 'aaaa2222-2222-4e6f-8000-00000000bbbb', title: 'Timed later', start: `${TARGET}T08:00` }),
+        makeItem({ uid: 'dddd1111-1111-4e6f-8000-00000000dddd', title: 'Selarang follow-up', appearAfter: TARGET }),
+      ],
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }],
+    })
     const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Selarang follow-up')
 
@@ -329,17 +274,10 @@ describe('deferred items on the future rail (§10.33)', () => {
   })
 
   it('on the surface date itself the frame holds the item — no deferred row on today', async () => {
-    apiMock.listDay.mockImplementation(async (day: string) => ({
-      type: 'day',
-      date: day,
-      day: {
-        date: day,
-        scheduled: [],
-        deferred: day === TODAY ? [makeItem({ appearAfter: TODAY })] : [],
-        occurrences: [],
-        done: day === YDAY ? [doneEntry] : [],
-      },
-    }))
+    await freshReplica({
+      items: [makeItem({ appearAfter: TODAY })],
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }],
+    })
     const { container } = render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
 
@@ -352,26 +290,29 @@ describe('deferred items on the future rail (§10.33)', () => {
 
 describe('follow-on chain glyphs (§10.32)', () => {
   it('rows mark chain membership: ⤷n for follow-ons, ↳ for followed-on-from; plain rows stay clean', async () => {
-    apiMock.chains.mockResolvedValue({ type: 'chains', counts: { 'aaaa0001-counted-uid': 2 } })
-    apiMock.listFloating.mockResolvedValue({
-      type: 'floating',
-      date: TODAY,
+    await freshReplica({
       items: [
-        makeItem({ uid: 'aaaa0001-counted-uid', title: 'Has followons' }),
-        makeItem({ uid: 'bbbb0002-followed-uid', title: 'Followed something', followedFrom: 'cccc0000-predecessor' }),
-        makeItem({ uid: 'dddd0003-plain-uid', title: 'Plain' }),
+        makeItem({ uid: 'aaaa0001-0001-4e6f-8000-00000000aaaa', title: 'Has followons' }),
+        makeItem({ uid: 'aaaa0002-0002-4e6f-8000-00000000aaaa', title: 'First follow-on', followedFrom: 'aaaa0001-0001-4e6f-8000-00000000aaaa' }),
+        makeItem({ uid: 'aaaa0003-0003-4e6f-8000-00000000aaaa', title: 'Second follow-on', followedFrom: 'aaaa0001-0001-4e6f-8000-00000000aaaa' }),
+        makeItem({ uid: 'bbbb0002-0002-4e6f-8000-00000000bbbb', title: 'Followed something', followedFrom: 'cccc0000-0000-4e6f-8000-00000000cccc' }),
+        makeItem({ uid: 'dddd0003-0003-4e6f-8000-00000000dddd', title: 'Plain' }),
       ],
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }],
     })
     render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('Has followons')
-    expect(screen.getByLabelText('2 follow-ons')).toBeDefined()
-    expect(screen.getByLabelText('followed on from another item')).toBeDefined()
+    await waitFor(() => expect(screen.getByLabelText('2 follow-ons')).toBeDefined())
+    expect(screen.getAllByLabelText('followed on from another item').length).toBeGreaterThan(0)
     const plain = screen.getByText('Plain').closest('.tl-card')!
     expect(plain.querySelectorAll('.chain-mark').length).toBe(0)
   })
 
   it('done rows show the follow-on count from the chains map (snapshot entries carry no link fields)', async () => {
-    apiMock.chains.mockResolvedValue({ type: 'chains', counts: { [doneEntry.uid]: 1 } })
+    await freshReplica({
+      items: [makeItem({ uid: 'eeee9999-9999-4e6f-8000-00000000eeee', title: 'the follow-on', followedFrom: doneEntry.uid })],
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }],
+    })
     render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('yesterday thing')
     await waitFor(() => expect(screen.getByLabelText('1 follow-on')).toBeDefined())
@@ -386,17 +327,9 @@ describe('follow-on chain glyphs (§10.32)', () => {
       at: `${YDAY}T10:30`,
       tags: [],
     }
-    apiMock.listDay.mockImplementation(async (day: string) => ({
-      type: 'day',
-      date: day,
-      day: {
-        date: day,
-        scheduled: [],
-        deferred: [],
-        occurrences: [],
-        done: day === YDAY ? [doneEntry, cancelledEntry] : [],
-      },
-    }))
+    await freshReplica({
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry, cancelledEntry] }],
+    })
     render(withClient(<TimelineView goDay={null} />))
     await screen.findByText('dropped yesterday thing')
     const card = screen.getByText('dropped yesterday thing').closest('.tl-card')!
@@ -410,33 +343,37 @@ describe('follow-on chain glyphs (§10.32)', () => {
 
 describe('follow-on pick mode (§10.35)', () => {
   it('banner text reflects the direction; clicking a timeline title lands followon and clears the mode', async () => {
-    apiMock.followon.mockResolvedValue({ type: 'item', item: makeItem() })
-    const picked = makeItem({ uid: 'eeee0004-picked-uid', title: 'Picked thing' })
-    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [picked] })
+    await freshReplica({
+      items: [
+        makeItem({ uid: 'eeee0004-0004-4e6f-8000-00000000eeee', title: 'Picked thing' }),
+        makeItem({ uid: 'bbbb0002-0002-4e6f-8000-00000000bbbb', title: 'Fixed thing' }),
+      ],
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }],
+    })
     render(withClient(<App />))
     await screen.findByText('Picked thing')
 
-    openPick({ direction: 'predecessor', fixedUid: 'bbbb0002-fixed-uid', fixedTitle: 'Fixed thing' })
+    openPick({ direction: 'predecessor', fixedUid: 'bbbb0002-0002-4e6f-8000-00000000bbbb', fixedTitle: 'Fixed thing' })
     await screen.findByText(/pick what "Fixed thing" follows on from/)
 
     fireEvent.click(screen.getByText('Picked thing'))
-    await waitFor(() => expect(apiMock.followon).toHaveBeenCalledWith({ ref: 'bbbb0002-fixed-uid', after: 'eeee0004-picked-uid' }))
+    await waitFor(async () => expect((await lastOp('followon'))?.args).toMatchObject({ ref: 'bbbb0002-0002-4e6f-8000-00000000bbbb', after: 'eeee0004-0004-4e6f-8000-00000000eeee' }))
     await waitFor(() => expect(screen.queryByText(/pick what "Fixed thing" follows on from/)).toBeNull())
   })
 
   it('pick mode is read-only: check, star, and unschedule are disabled on cards', async () => {
-    const scheduled = makeItem({ uid: 'cccc0006-sched-uid', title: 'Scheduled thing', start: `${TODAY}T09:00` })
-    apiMock.listFloating.mockResolvedValue({
-      type: 'floating',
-      date: TODAY,
-      items: [makeItem({ uid: 'eeee0005-float-uid', title: 'Floating thing' })],
+    await freshReplica({
+      items: [
+        makeItem({ uid: 'eeee0005-0005-4e6f-8000-00000000eeee', title: 'Floating thing' }),
+        makeItem({ uid: 'cccc0006-0006-4e6f-8000-00000000cccc', title: 'Scheduled thing', start: `${TODAY}T09:00` }),
+      ],
+      snapshots: [{ date: YDAY, timeZone: 'Asia/Singapore', entries: [doneEntry] }],
     })
-    mockDays([scheduled])
     render(
       withClient(
         <TimelineView
           goDay={null}
-          pick={{ direction: 'followon', fixedUid: 'bbbb0002-fixed-uid', fixedTitle: 'Fixed thing' }}
+          pick={{ direction: 'followon', fixedUid: 'bbbb0002-0002-4e6f-8000-00000000bbbb', fixedTitle: 'Fixed thing' }}
           onPick={vi.fn()}
         />,
       ),
@@ -449,37 +386,26 @@ describe('follow-on pick mode (§10.35)', () => {
     }
     expect((screen.getByLabelText('toggle focus') as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByLabelText('unschedule') as HTMLButtonElement).disabled).toBe(true)
-    expect(apiMock.done).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
   })
 
   it('cancel button leaves pick mode without calling the api', async () => {
     render(withClient(<App />))
     await screen.findByText('yesterday thing')
-    openPick({ direction: 'followon', fixedUid: 'bbbb0002-fixed-uid', fixedTitle: 'Fixed thing' })
+    openPick({ direction: 'followon', fixedUid: 'bbbb0002-0002-4e6f-8000-00000000bbbb', fixedTitle: 'Fixed thing' })
     await screen.findByText(/pick an item to follow on from/)
     fireEvent.click(screen.getByRole('button', { name: 'cancel' }))
     await waitFor(() => expect(screen.queryByText(/pick an item to follow on from/)).toBeNull())
-    expect(apiMock.followon).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
   })
 })
 
 describe('app shell', () => {
   it('review opens as the side panel and closes again', async () => {
-    apiMock.review.mockResolvedValue({
-      type: 'review',
-      report: {
-        date: TODAY,
-        zone: 'Asia/Singapore',
-        events: [],
-        done: [],
-        floated: [],
-      },
-    })
     render(withClient(<App />))
-    await waitFor(() => expect(apiMock.listFloating).toHaveBeenCalled())
+    await screen.findByText('yesterday thing')
 
     fireEvent.click(screen.getByRole('button', { name: 'review' }))
-    await waitFor(() => expect(apiMock.review).toHaveBeenCalledWith(TODAY))
     expect(await screen.findByText(/on this day/)).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'close review' }))

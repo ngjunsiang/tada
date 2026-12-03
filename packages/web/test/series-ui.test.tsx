@@ -1,33 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { Item, Occurrence } from '@tada/core'
+import type { Item } from '@tada/core'
 import { TimelineView, dayLabel } from '../src/components/TimelineView.js'
 import { ItemDetail } from '../src/components/ItemDetail.js'
 import { SeriesRulePicker } from '../src/components/SeriesRulePicker.js'
 import { weekdayCode, ruleFromPicked, parsePickedRule, nextOccurrences, isWeekdayFill } from '../src/lib/series.js'
 import { addDays, todayLocal } from '../src/lib/time.js'
-import { api } from '../src/lib/api.js'
-
-vi.mock('../src/lib/api.js', () => ({
-  api: {
-    listFloating: vi.fn(),
-    listDay: vi.fn(),
-    add: vi.fn(),
-    done: vi.fn(),
-    focus: vi.fn(),
-    unschedule: vi.fn(),
-    schedule: vi.fn(),
-    cancel: vi.fn(),
-    defer: vi.fn(),
-    edit: vi.fn(),
-    tag: vi.fn(),
-    tags: vi.fn(),
-    show: vi.fn(),
-    chains: vi.fn(),
-    followon: vi.fn(),
-  },
-}))
+import { freshReplica, makeItem, pendingOps, pinClock } from './replica.js'
 
 vi.mock('../src/lib/detail.js', () => ({
   openDetail: vi.fn(),
@@ -41,23 +21,11 @@ vi.mock('../src/lib/pick.js', () => ({
 
 import { openDetail } from '../src/lib/detail.js'
 const openDetailMock = vi.mocked(openDetail)
-const apiMock = vi.mocked(api)
 
-function makeItem(over: Partial<Item> = {}): Item {
-  return {
-    uid: 'abcd1234-test-item-uid',
-    kind: 'task',
-    title: 'Finish EOY P1 Q3 marking',
-    timeZone: 'Asia/Singapore',
-    status: 'confirmed',
-    tags: [],
-    refs: [],
-    recoveries: [],
-    reschedules: [],
-    createdAt: '2026-10-13T08:00',
-    updatedAt: '2026-10-13T08:00',
-    ...over,
-  }
+/** The pending outbox entry for one op (latest match). */
+async function lastOp(op: string): Promise<{ args: Record<string, unknown> } | null> {
+  const ops = (await pendingOps()).filter((e) => e.op === op)
+  return ops.length ? ops[ops.length - 1] : null
 }
 
 const DAY = '2026-10-13'
@@ -68,8 +36,8 @@ function withClient(ui: React.ReactElement) {
   return <QueryClientProvider client={qc}>{ui}</QueryClientProvider>
 }
 
-beforeEach(() => {
-  vi.clearAllMocks()
+beforeEach(async () => {
+  await freshReplica()
 })
 
 describe('series rule lib (§10.54)', () => {
@@ -391,18 +359,8 @@ describe('per-day add form: series mode (§10.54)', () => {
   const TODAY = todayLocal()
   const tomorrow = addDays(TODAY, 1)
 
-  function mockDays(scheduled: Item[] = [], occurrences: Occurrence[] = []) {
-    apiMock.listDay.mockImplementation(async (day: string) => ({
-      type: 'day',
-      date: day,
-      day: { date: day, scheduled: day === TODAY ? scheduled : [], deferred: [], occurrences: day === TODAY ? occurrences : [], done: [] },
-    }))
-  }
-
-  beforeEach(() => {
-    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
-    apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
-    mockDays()
+  beforeEach(async () => {
+    await freshReplica()
   })
 
   async function openForm() {
@@ -421,8 +379,8 @@ describe('per-day add form: series mode (§10.54)', () => {
     fireEvent.change(screen.getByLabelText('time'), { target: { value: '09:30' } })
     fireEvent.submit(title.closest('form')!)
     // tomorrow 2026-xx-xx — the default rule is weekly on that day's weekday
-    await waitFor(() =>
-      expect(apiMock.add).toHaveBeenCalledWith({
+    await waitFor(async () =>
+      expect((await lastOp('add'))?.args).toMatchObject({
         title: 'water plants',
         tags: [],
         start: `${tomorrow}T09:30`,
@@ -435,8 +393,8 @@ describe('per-day add form: series mode (§10.54)', () => {
     const title = await openForm()
     fireEvent.change(title, { target: { value: 'one-off' } })
     fireEvent.submit(title.closest('form')!)
-    await waitFor(() => expect(apiMock.add).toHaveBeenCalledWith({ title: 'one-off', tags: [], start: `${tomorrow}T09:00` }))
-    expect(apiMock.add.mock.calls[0][0].rrule).toBeUndefined()
+    await waitFor(async () => expect((await lastOp('add'))?.args).toMatchObject({ title: 'one-off', tags: [], start: `${tomorrow}T09:00` }))
+    expect((await lastOp('add'))?.args.rrule).toBeUndefined()
   })
 
   it('picker edits flow into the submitted rule', async () => {
@@ -446,10 +404,8 @@ describe('per-day add form: series mode (§10.54)', () => {
     const title = screen.getByLabelText('item title')
     fireEvent.change(title, { target: { value: 'stretch' } })
     fireEvent.submit(title.closest('form')!)
-    await waitFor(() =>
-      expect(apiMock.add).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'stretch', rrule: expect.stringContaining('FREQ=DAILY') }),
-      ),
+    await waitFor(async () =>
+      expect((await lastOp('add'))?.args).toMatchObject({ title: 'stretch', rrule: expect.stringContaining('FREQ=DAILY') }),
     )
   })
 })
@@ -457,31 +413,32 @@ describe('per-day add form: series mode (§10.54)', () => {
 describe('timeline occurrence rows (§10.54)', () => {
   const TODAY = todayLocal()
 
-  beforeEach(() => {
-    apiMock.listFloating.mockResolvedValue({ type: 'floating', date: TODAY, items: [] })
-    apiMock.chains.mockResolvedValue({ type: 'chains', counts: {} })
-  })
-
   it('a virtual occurrence offers a check that materializes it via done uid@start', async () => {
-    const occ: Occurrence = { templateUid: 'tmpl1234-series-uid', start: `${TODAY}T09:00`, title: 'Water plants', kind: 'task' }
-    apiMock.listDay.mockImplementation(async (day: string) => ({
-      type: 'day',
-      date: day,
-      day: { date: day, scheduled: [], deferred: [], occurrences: day === TODAY ? [occ] : [], done: [] },
-    }))
+    // a real weekly template anchored today generates today's virtual occurrence
+    const template = makeItem({
+      uid: 'abc12340-0000-4e6f-8000-0000000000aa',
+      title: 'Water plants',
+      recurrenceRule: `FREQ=WEEKLY;BYDAY=${weekdayCode(TODAY)}`,
+      start: `${TODAY}T09:00`,
+      duration: 'PT30M',
+    })
+    await freshReplica({ series: [template] })
     render(withClient(<TimelineView goDay={null} />))
-    const check = await screen.findByLabelText('mark occurrence done')
-    fireEvent.click(check)
-    await waitFor(() => expect(apiMock.done).toHaveBeenCalledWith(`tmpl1234-series-uid@${TODAY}T09:00`))
-    // the row still resolves to its series detail
-    fireEvent.click(screen.getByText('Water plants'))
-    expect(openDetailMock).toHaveBeenCalledWith('tmpl1234-series-uid')
+    // the weekly rule generates this week's AND next week's row — take today's
+    const checks = await screen.findAllByLabelText('mark occurrence done')
+    fireEvent.click(checks[0])
+    await waitFor(async () =>
+      expect((await lastOp('done'))?.args).toMatchObject({ ref: `abc12340-0000-4e6f-8000-0000000000aa@${TODAY}T09:00` }),
+    )
+    // the row still resolves to its series detail (this week's row is first)
+    fireEvent.click(screen.getAllByText('Water plants')[0])
+    expect(openDetailMock).toHaveBeenCalledWith('abc12340-0000-4e6f-8000-0000000000aa')
   })
 })
 
 describe('series template detail card (§10.54)', () => {
   async function renderTemplate(item: Item) {
-    apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate: true, followons: [] })
+    await freshReplica({ series: [item] })
     render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
     await screen.findByText(item.title)
   }
@@ -500,8 +457,9 @@ describe('series template detail card (§10.54)', () => {
     const interval = screen.getByLabelText('repeat interval')
     fireEvent.change(interval, { target: { value: '2' } })
     fireEvent.click(screen.getByRole('button', { name: 'save' }))
-    await waitFor(() =>
-      expect(apiMock.edit).toHaveBeenCalledWith('abcd1234-test-item-uid', {
+    await waitFor(async () =>
+      expect((await lastOp('edit'))?.args).toMatchObject({
+        ref: 'abcd1234-4d5a-4e6f-8000-000000000001',
         title: 'Finish EOY P1 Q3 marking',
         notes: 'porch',
         recurrenceRule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU',
@@ -526,9 +484,9 @@ describe('series template detail card (§10.54)', () => {
   it('end series is two-step, then cancels', async () => {
     await renderTemplate(makeItem({ recurrenceRule: 'FREQ=DAILY', start: `${DAY}T09:00` }))
     fireEvent.click(screen.getByRole('button', { name: 'end series' }))
-    expect(apiMock.cancel).not.toHaveBeenCalled()
+    expect(await pendingOps()).toHaveLength(0)
     fireEvent.click(screen.getByRole('button', { name: 'really end series' }))
-    await waitFor(() => expect(apiMock.cancel).toHaveBeenCalledWith('abcd1234-test-item-uid'))
+    await waitFor(async () => expect((await lastOp('cancel'))?.args).toMatchObject({ ref: 'abcd1234-4d5a-4e6f-8000-000000000001' }))
   })
 
   it('cancelled template: no actions at all', async () => {
@@ -540,8 +498,11 @@ describe('series template detail card (§10.54)', () => {
 })
 
 describe('make recurring (§10.55)', () => {
+  beforeEach(() => pinClock('2026-10-12T10:00'))
+  afterEach(() => pinClock(null))
+
   async function renderItem(item: Item) {
-    apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate: false, followons: [] })
+    await freshReplica({ items: [item] })
     render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
     await screen.findByText(item.title)
   }
@@ -558,8 +519,9 @@ describe('make recurring (§10.55)', () => {
     expect(screen.getByLabelText('repeat interval')).toBeDefined()
     fireEvent.change(screen.getByLabelText('repeat interval'), { target: { value: '2' } })
     fireEvent.click(screen.getByRole('button', { name: 'make it repeat' }))
-    await waitFor(() =>
-      expect(apiMock.add).toHaveBeenCalledWith({
+    await waitFor(async () => {
+      const args = (await lastOp('add'))?.args ?? {}
+      expect(args).toMatchObject({
         title: 'Finish EOY P1 Q3 marking',
         notes: 'fridge',
         tags: ['snack'],
@@ -567,11 +529,12 @@ describe('make recurring (§10.55)', () => {
         start: `${DAY}T15:00`,
         duration: '45m',
         rrule: 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU',
-        adopt: 'abcd1234-test-item-uid',
-      }),
-    )
-    // the form closes only once the op landed (the mocked show stays flat,
-    // so the affordance itself remains until a real refetch re-mocks it)
+        adopt: 'abcd1234-4d5a-4e6f-8000-000000000001',
+      })
+    })
+    // the form closes only once the op landed; the local apply stamps the
+    // item as the series' first occurrence, and the refetch wave replaces
+    // the affordance with the "occurrence of" meta
     await waitFor(() => expect(screen.queryByRole('button', { name: 'make it repeat' })).toBeNull())
   })
 
@@ -580,10 +543,8 @@ describe('make recurring (§10.55)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'make recurring' }))
     expect(screen.queryByLabelText('series start day')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'make it repeat' }))
-    await waitFor(() =>
-      expect(apiMock.add).toHaveBeenCalledWith(
-        expect.objectContaining({ start: `${DAY}T09:00`, adopt: 'abcd1234-test-item-uid' }),
-      ),
+    await waitFor(async () =>
+      expect((await lastOp('add'))?.args).toMatchObject({ start: `${DAY}T09:00`, adopt: 'abcd1234-4d5a-4e6f-8000-000000000001' }),
     )
   })
 
@@ -600,7 +561,7 @@ describe('make recurring (§10.55)', () => {
   })
 
   it('an item already in a series gets no affordance', async () => {
-    await renderItem(makeItem({ recurrenceOf: 'some-template-uid' }))
+    await renderItem(makeItem({ recurrenceOf: 'aabbccdd-0000-4e6f-8000-00000000000e' }))
     expect(screen.queryByRole('button', { name: 'make recurring' })).toBeNull()
   })
 
@@ -612,7 +573,11 @@ describe('make recurring (§10.55)', () => {
 
 describe('occurrence history fold (§10.62)', () => {
   async function renderTemplateWith(item: Item, occurrences: Item[]) {
-    apiMock.show.mockResolvedValue({ type: 'item', item, isTemplate: true, followons: [], occurrences })
+    // real show enrichment: occurrences are the live items carrying recurrenceOf;
+    // the pinned clock keeps the open occurrence's past slot from being floated
+    // by the first dispatch's rollover sweep
+    pinClock('2026-10-12T10:00')
+    await freshReplica({ series: [item], items: occurrences })
     render(withClient(<ItemDetail uid={item.uid} dates={DATES} onClose={() => {}} />))
     await screen.findByText(item.title)
   }
@@ -638,8 +603,8 @@ describe('occurrence history fold (§10.62)', () => {
   })
 
   it('plain items never grow an occurrences fold', async () => {
-    apiMock.show.mockResolvedValue({ type: 'item', item: makeItem(), isTemplate: false, followons: [] })
-    render(withClient(<ItemDetail uid="abcd1234-test-item-uid" dates={DATES} onClose={() => {}} />))
+    await freshReplica({ items: [makeItem()] })
+    render(withClient(<ItemDetail uid="abcd1234-4d5a-4e6f-8000-000000000001" dates={DATES} onClose={() => {}} />))
     await screen.findByText('Finish EOY P1 Q3 marking')
     expect(screen.queryByText(/occurrences \(/)).toBeNull()
   })
@@ -658,7 +623,7 @@ describe('occurrence-of series link (§10.72)', () => {
       recurrenceOf: template.uid,
       completedAt: '2026-10-11T07:27',
     })
-    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [], series: template })
+    await freshReplica({ items: [occ], series: [template] })
     render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
     const link = await screen.findByRole('button', { name: '↻ Yuzu deworming' })
     fireEvent.click(link)
@@ -673,7 +638,7 @@ describe('occurrence-of series link (§10.72)', () => {
       status: 'cancelled',
     })
     const occ = makeItem({ title: 'Yuzu deworming', recurrenceOf: template.uid })
-    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [], series: template })
+    await freshReplica({ items: [occ], series: [template] })
     render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
     const link = await screen.findByRole('button', { name: '↻ Yuzu deworming' })
     expect(link.parentElement?.textContent).toContain('ended')
@@ -683,18 +648,9 @@ describe('occurrence-of series link (§10.72)', () => {
 
   it('renders a dangling recurrenceOf (series: null) as missing without a dead link', async () => {
     const occ = makeItem({ recurrenceOf: '01a12762-f488-7349-bf73-feef576261d8' })
-    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [], series: null })
+    await freshReplica({ items: [occ] })
     render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
     expect(await screen.findByText('(missing series)')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /01a12762/ })).toBeNull()
-  })
-
-  it('falls back to a clickable id link when series enrichment is absent', async () => {
-    const occ = makeItem({ recurrenceOf: '01a12762-f488-7349-bf73-feef576261d8' })
-    apiMock.show.mockResolvedValue({ type: 'item', item: occ, isTemplate: false, followons: [] })
-    render(withClient(<ItemDetail uid={occ.uid} dates={DATES} onClose={() => {}} />))
-    const link = await screen.findByRole('button', { name: '01a12762-f488-7349-bf73-feef576261d8' })
-    fireEvent.click(link)
-    expect(openDetailMock).toHaveBeenCalledWith('01a12762-f488-7349-bf73-feef576261d8')
   })
 })
