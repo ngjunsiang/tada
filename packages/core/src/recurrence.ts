@@ -1,13 +1,14 @@
 import * as rruleModule from 'rrule'
 
-// rrule ships CJS and its named exports aren't statically detectable under
-// Node ESM interop — the real classes sit on the default (module.exports) binding.
-const { RRule } = (rruleModule as unknown as { default: typeof rruleModule }).default
+// rrule ships CJS under Node ESM interop (classes sit on .default) while
+// browser bundlers (Vite/Rollup) resolve its ESM entry (named export directly).
+const rruleDefault = (rruleModule as unknown as { default?: typeof rruleModule }).default
+const RRule = rruleDefault?.RRule ?? rruleModule.RRule
 
-import type { Item, Occurrence } from './types.js'
+import { Uid, type Item, type Occurrence } from './types.js'
 import type { Store } from './store.js'
 import type { Ctx } from './ctx.js'
-import { CommandError, notFound } from './errors.js'
+import { CommandError, conflict, notFound } from './errors.js'
 import { newUid } from './ids.js'
 import { dayOf } from './time.js'
 import type { LocalDate, Naive } from './types.js'
@@ -98,13 +99,26 @@ export async function materializeOccurrence(
   template: Item,
   start: Naive,
   ctx: Ctx,
+  requestedUid?: string,
 ): Promise<Item> {
   const hits = expandOccurrences(template, dayOf(start), dayOf(start))
   if (!hits.includes(start)) {
     throw notFound(`series ${template.uid} has no occurrence at ${start}`)
   }
+  let uid: string
+  if (requestedUid !== undefined) {
+    if (!Uid.safeParse(requestedUid).success) {
+      throw new CommandError(`uid must be a valid UUID, got "${requestedUid}"`)
+    }
+    if ((await store.getItem(requestedUid)) || (await store.getTemplate(requestedUid))) {
+      throw conflict(`uid ${requestedUid} already exists`)
+    }
+    uid = requestedUid
+  } else {
+    uid = newUid()
+  }
   const item: Item = {
-    uid: newUid(),
+    uid,
     kind: template.kind,
     title: template.title,
     ...(template.notes !== undefined ? { notes: template.notes } : {}),

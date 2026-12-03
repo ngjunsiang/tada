@@ -1,12 +1,24 @@
 import type { Store } from '../store.js'
 import type { Ctx } from '../ctx.js'
 import type { Command } from './index.js'
-import { ItemSchema, SnapshotEntrySchema, type Item } from '../types.js'
+import { ItemSchema, SnapshotEntrySchema, Uid, type Item } from '../types.js'
 import { CommandError, conflict } from '../errors.js'
 import { newUid } from '../ids.js'
 import { dayOf, nowNaive, parseDuration, parseWhen } from '../time.js'
 import { validateRule } from '../recurrence.js'
 import { resolveAny, resolveEditable, resolveForCompletion } from '../resolve.js'
+
+/** Validate an optional client-supplied UUID for offline-first creation ops. */
+async function resolveNewUid(store: Store, requested?: string): Promise<string> {
+  if (requested === undefined) return newUid()
+  if (!Uid.safeParse(requested).success) {
+    throw new CommandError(`uid must be a valid UUID, got "${requested}"`)
+  }
+  if ((await store.getItem(requested)) || (await store.getTemplate(requested))) {
+    throw conflict(`uid ${requested} already exists`)
+  }
+  return requested
+}
 
 /** Default duration applied on first scheduling (PRD §11; configurable later). */
 export const DEFAULT_DURATION = 'PT1H'
@@ -74,9 +86,10 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
     const rule = validateRule(a.rrule)
     const adopted = a.adopt !== undefined ? await adoptable(store, a.adopt) : undefined
     const start = a.start ? parseWhen(a.start, ctx.zone) : (adopted?.start ?? `${ctx.now.slice(0, 10)}T09:00`)
+    const uid = await resolveNewUid(store, a.uid)
     const template = ItemSchema.parse({
       ...base,
-      uid: newUid(),
+      uid,
       start,
       duration: a.duration ? parseDuration(a.duration) : DEFAULT_DURATION,
       recurrenceRule: rule,
@@ -100,9 +113,10 @@ export async function handleAdd(store: Store, cmd: Command & { op: 'add' }, ctx:
   if (a.adopt !== undefined) throw new CommandError('--adopt needs --rrule: adoption makes the item a series\' first occurrence')
 
   const start = a.start ? parseWhen(a.start, ctx.zone) : undefined
+  const uid = await resolveNewUid(store, a.uid)
   const item = ItemSchema.parse({
     ...base,
-    uid: newUid(),
+    uid,
     ...(start ? { start, duration: a.duration ? parseDuration(a.duration) : DEFAULT_DURATION } : {}),
     ...(a.defer ? { appearAfter: parseDate(a.defer) } : {}),
     ...(followedFrom ? { followedFrom } : {}),
@@ -136,7 +150,7 @@ async function adoptable(store: Store, ref: string): Promise<Item> {
 }
 
 export async function handleDone(store: Store, cmd: Command & { op: 'done' }, ctx: Ctx) {
-  const { item, materialized } = await resolveForCompletion(store, cmd.args.ref, ctx)
+  const { item, materialized } = await resolveForCompletion(store, cmd.args.ref, ctx, cmd.args.uid)
   if (item.kind !== 'task') {
     throw new CommandError(`${item.uid} is an event — events are reconciled in review, not completed`)
   }
@@ -423,7 +437,11 @@ export async function handleFollowon(store: Store, cmd: Command & { op: 'followo
     }
     // creation via the add op: floating task, inherits the predecessor's
     // tags, typed #tags merge in (same rules as any follow-on)
-    const created = await handleAdd(store, { op: 'add', args: { title: insert, tags, followsFrom: pred.uid } }, ctx)
+    const created = await handleAdd(
+      store,
+      { op: 'add', args: { title: insert, tags, followsFrom: pred.uid, ...(cmd.args.uid ? { uid: cmd.args.uid } : {}) } },
+      ctx,
+    )
     const updated: Item = { ...item, followedFrom: created.uid, updatedAt: ctx.now }
     await store.putItem(updated)
     return created
