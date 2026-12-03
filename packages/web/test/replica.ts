@@ -25,15 +25,18 @@ export interface SeedOptions {
   snapshots?: Snapshot[]
 }
 
-/** Wipe the database + in-memory replica, then seed and hydrate fresh. */
+/** Wipe the database + in-memory replica, then seed and hydrate fresh.
+ *  Uses the two-phase reset (begin/completeSeed) so an in-flight flush from
+ *  the previous test can never hydrate the wiped-but-not-yet-reseeded
+ *  database and mark the store ready with empty memory. */
 export async function freshReplica(seed: SeedOptions = {}): Promise<void> {
   resetSyncEngine()
-  localStore.resetForTests()
+  localStore.beginResetForTests()
   await deleteDatabase()
   await idbPutItems(seed.items ?? [])
   await idbPutSeries(seed.series ?? [])
   await idbPutSnapshots(seed.snapshots ?? [])
-  await localStore.ensureReady()
+  await localStore.completeSeed()
 }
 
 /** Pin the dispatch clock so rollover sweeps don't float seeded past slots.

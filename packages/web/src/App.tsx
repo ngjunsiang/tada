@@ -17,7 +17,7 @@ import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { setSessionExpiredHandler, ACCESS_LOGIN_URL } from './lib/session.js'
 import { initTheme } from './lib/theme.js'
 import { watchStoreEvents } from './lib/live.js'
-import { bindQueryClient, pullLatest, queueMutation, wireSyncTriggers } from './lib/sync-engine.js'
+import { bindQueryClient, queueMutation, triggerFlush, wireSyncTriggers } from './lib/sync-engine.js'
 import { localStore } from './lib/sync-store.js'
 import { watchTray } from './lib/tray.js'
 import { reloadIntoUpdate, setUpdateHandler, watchForAppUpdates } from './lib/update.js'
@@ -138,12 +138,14 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
     }
   }, [])
 
-  // offline-first boot: hydrate the replica from IndexedDB, then delta-sync
-  // from the server (full snapshot on cold boot / epoch change)
+  // offline-first boot: hydrate the replica from IndexedDB, flush any ops
+  // left in the outbox by a previous session, then delta-sync from the server
+  // (full snapshot on cold boot / epoch change) — the flush pulls right after
+  // it empties the outbox; S3 keeps pulls deferred while ops remain pending
   useEffect(() => {
     void localStore.ensureReady().then(() => {
       qc.invalidateQueries()
-      void pullLatest()
+      void triggerFlush()
     })
   }, [qc])
 

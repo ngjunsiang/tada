@@ -2,21 +2,30 @@
  * Outbox + delta-sync engine (offline-first Layers 3+4). Every mutation the UI
  * issues goes:
  *
- *   1. `dispatchLocal` — @tada/core's own command handlers against the local
- *      MemoryStore, mirrored to IndexedDB (optimistic local apply).
- *   2. `outboxEnqueue` — persistent FIFO entry `{opId, op, args, createdAt}`.
- *   3. `flushOutbox` — serialized single-flight replay over `POST /cmd` with
- *      `opId` (server answers idempotently) and client-minted `uid` for creates.
+ *   1. `outboxEnqueue` — persistent FIFO entry `{opId, op, args, createdAt}`,
+ *      written BEFORE the local apply (S1): an enqueue failure can never leave
+ *      unsyncable ghost state, and a per-tab mutation chain serializes the
+ *      enqueue+apply pairs so concurrent dispatches can't interleave them.
+ *   2. `dispatchLocal` — @tada/core's own command handlers against the local
+ *      MemoryStore, mirroring only the touched rows to IndexedDB (optimistic
+ *      local apply).
+ *   3. `flushOutbox` — under the cross-tab `tada-outbox` Web Lock (S1), a
+ *      serialized single-flight replay over `POST /cmd` with `opId` (the
+ *      server answers idempotently), draining until the outbox is EMPTY (S2)
+ *      so ops enqueued mid-flush go out in the same pass.
  *
  * Server delta sync: `sync.pull` paginates a full snapshot (cold boot / epoch
- * change) or incremental changes + tombstones. Triggered on boot, on SSE
- * bumps/reconnects, and on outbox flush completion.
+ * change — accumulated across ALL pages and applied once, atomically, M1) or
+ * incremental changes + tombstones. Pulls are deferred while the outbox holds
+ * pending ops (S3) — a server pull must never clobber optimistic local state
+ * — and run right after a flush empties the outbox.
  *
  * Sync failures never hide loaded views: React Query reads are local-backed,
  * flush failures only set the status chip / error banner.
  */
 import { v7 as uuidv7 } from 'uuid'
 import type { QueryClient } from '@tanstack/react-query'
+import type { Item, Snapshot } from '@tada/core'
 import { localStore, type LocalStoreSnapshot } from './sync-store.js'
 import {
   outboxAll,
@@ -51,6 +60,9 @@ export interface MutationOutcome {
 
 let flushInFlight: Promise<FlushOutcome> | null = null
 let pullInFlight: Promise<void> | null = null
+/** S1: per-tab mutation serialization — each queueMutation chains onto this,
+ *  so enqueue+local-apply pairs never interleave within a tab. */
+let mutationChain: Promise<unknown> = Promise.resolve()
 
 export interface FlushOutcome {
   flushed: number
@@ -70,9 +82,11 @@ export function currentOutbox(): Promise<OutboxEntry[]> {
   return outboxAll()
 }
 
-/** Mint a client UUIDv7 and enqueue an op — the offline-first mutation path. */
-export async function queueMutation({ op, args }: MutationContext): Promise<MutationOutcome> {
-  const opId = uuidv7()
+/** Client-minted uids for every op that creates a row (Layer 3 + M7): `add`
+ *  always, `followon` in insert mode, and `done <seriesUid>@<start>` — the
+ *  occurrence materialized offline must land on the SAME uid when the server
+ *  replays the op, or the flush would duplicate/phantom it. */
+function mintArgs(op: string, args: Record<string, unknown>): Record<string, unknown> {
   const finalArgs: Record<string, unknown> = { ...args }
   const placement = uidPlacement(op)
   if (placement.key && finalArgs[placement.key] === undefined) {
@@ -80,8 +94,41 @@ export async function queueMutation({ op, args }: MutationContext): Promise<Muta
     const creates = op === 'add' || (op === 'followon' && finalArgs.insert !== undefined)
     if (creates) finalArgs[placement.key] = uuidv7()
   }
-  const result = await localStore.dispatchLocal({ op: op as never, args: finalArgs } as never)
-  await outboxEnqueue({ opId, op, args: finalArgs, createdAt: new Date().toISOString() })
+  if (op === 'done' && finalArgs.uid === undefined && typeof finalArgs.ref === 'string' && finalArgs.ref.includes('@')) {
+    finalArgs.uid = uuidv7()
+  }
+  return finalArgs
+}
+
+/** Mint a client UUIDv7 and enqueue an op — the offline-first mutation path. */
+export async function queueMutation({ op, args }: MutationContext): Promise<MutationOutcome> {
+  // S1: serialize through the per-tab mutex so enqueue+apply pairs run one at
+  // a time (a previous chain rejection must not strand later mutations).
+  const gate = mutationChain.then(
+    () => runQueuedMutation(op, args),
+    () => runQueuedMutation(op, args),
+  )
+  mutationChain = gate.catch(() => {})
+  return gate
+}
+
+async function runQueuedMutation(op: string, args: Record<string, unknown>): Promise<MutationOutcome> {
+  const opId = uuidv7()
+  const finalArgs = mintArgs(op, args)
+  // Enqueue BEFORE the local apply (S1): the outbox entry is the source of
+  // truth for "this happened"; if the enqueue fails, nothing applied locally
+  // and there is no unsyncable ghost row.
+  const seq = await outboxEnqueue({ opId, op, args: finalArgs, createdAt: new Date().toISOString() })
+  let result: import('@tada/core').CommandResult
+  try {
+    result = await localStore.dispatchLocal({ op: op as never, args: finalArgs } as never)
+  } catch (err) {
+    // The op never applied locally (e.g. a core domain rejection) — don't
+    // leave it queued to be quarantined by the server for the same reason.
+    await outboxDelete(seq).catch(() => {})
+    await localStore.persistOutboxCount()
+    throw err
+  }
   await localStore.persistOutboxCount()
   void triggerFlush()
   return { opId, result }
@@ -104,10 +151,39 @@ async function postCmd(entry: OutboxEntry): Promise<{ status: number; body: { ok
 
 /** Serialized single-flight outbox flush. Failures keep remaining entries. */
 export function triggerFlush(): Promise<FlushOutcome> {
-  flushInFlight ??= flushOutbox().finally(() => {
+  flushInFlight ??= runFlush().finally(() => {
     flushInFlight = null
   })
   return flushInFlight
+}
+
+/** S1: the whole drain runs under the cross-tab `tada-outbox` Web Lock, so
+ *  two tabs can never replay the same outbox concurrently. Graceful fallback
+ *  where navigator.locks is unavailable (old browsers, test hosts). */
+async function runFlush(): Promise<FlushOutcome> {
+  await localStore.ensureReady()
+  const locks = (typeof navigator !== 'undefined' ? navigator.locks : undefined) as
+    | { request?: (name: string, cb: () => Promise<FlushOutcome>) => Promise<FlushOutcome> }
+    | undefined
+  if (typeof locks?.request !== 'function') return drainOutbox()
+  return locks.request('tada-outbox', () => drainOutbox())
+}
+
+/** S2: drain-until-empty — ops enqueued mid-flush join the same pass instead
+ *  of waiting for the next trigger. A pass that makes no progress (transient
+ *  5xx / offline / dead session) ends the loop; the next trigger retries. */
+async function drainOutbox(): Promise<FlushOutcome> {
+  let total: FlushOutcome = { flushed: 0, remaining: 0, authExpired: false }
+  for (;;) {
+    const pass = await flushOutbox()
+    total = {
+      flushed: total.flushed + pass.flushed,
+      remaining: pass.remaining,
+      authExpired: total.authExpired || pass.authExpired,
+    }
+    if (total.remaining === 0 || pass.flushed === 0 || total.authExpired) break
+  }
+  return total
 }
 
 async function flushOutbox(): Promise<FlushOutcome> {
@@ -118,6 +194,18 @@ async function flushOutbox(): Promise<FlushOutcome> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     localStore.setSyncStatus('offline')
     return { flushed: 0, remaining, authExpired: false }
+  }
+  // S9: recovering from auth-expired — probe before doing anything. A still
+  // dead Access session stays paused (Sign-in chip); a live /health answers
+  // with a clean transition back to idle (the tail's catch-up pull runs
+  // whenever the outbox is empty — with leftovers it drains first).
+  if (localStore.syncStatus === 'auth-expired') {
+    const { authSessionDead } = await import('./session.js')
+    if (await authSessionDead()) {
+      return { flushed: 0, remaining, authExpired: true }
+    }
+    localStore.setSyncError(null)
+    localStore.setSyncStatus('idle')
   }
   localStore.setSyncStatus('syncing')
   let quarantined: string | null = null
@@ -163,13 +251,24 @@ async function flushOutbox(): Promise<FlushOutcome> {
     // a quarantine banner from this pass must survive — only clear a stale one
     if (quarantined === null) localStore.setSyncError(null)
     localStore.setSyncStatus(quarantined !== null ? 'error' : remaining > 0 ? 'pending' : 'idle')
-    if (flushed > 0) {
+    if (quarantined !== null && remaining === 0) {
+      // S3: a quarantined op diverged the replica — once the outbox has
+      // emptied, drop the cursor so the pull below resyncs local state back
+      // to server truth instead of staying diverged on a stale cursor.
+      await localStore.resetSyncCursorForResync()
+    }
+    if (remaining === 0) {
+      // S3: pull right after the outbox empties — post-flush catch-up, boot
+      // with leftovers, auth-expired recovery, and the post-quarantine clean
+      // resync above. NEVER while ops are pending: a server pull must not
+      // clobber pending optimistic local state (pullSync defers on a
+      // non-empty outbox as a belt-and-braces guard).
       await pullLatest()
+    }
+    if (quarantined !== null) {
       // pullLatest's own status write must not clobber a fresh quarantine banner
-      if (quarantined !== null) {
-        localStore.setSyncError(quarantined)
-        localStore.setSyncStatus('error')
-      }
+      localStore.setSyncError(quarantined)
+      localStore.setSyncStatus('error')
     }
   } catch (err) {
     localStore.setSyncStatus('error')
@@ -190,11 +289,31 @@ export async function pullLatest(pageOffset?: number): Promise<void> {
   return pullInFlight
 }
 
+interface AccumulatedFull {
+  items: Item[]
+  series: Item[]
+  snapshots: Snapshot[]
+}
+
 async function pullSync(pageOffset?: number): Promise<void> {
   let offset = pageOffset
   try {
+    // S3: never pull while ops are pending — the server's answer would
+    // clobber the optimistic local state those ops describe. The flush that
+    // empties the outbox pulls immediately after.
+    if ((await outboxCount()) > 0) {
+      localStore.setSyncStatus('pending')
+      return
+    }
     localStore.setSyncStatus('syncing')
-    // Paginated loop — each pass pulls one page until hasMore is false.
+    // M1: a paginated full sync (hasMore: true across pages) accumulates EVERY
+    // page first — items, series, snapshots, and the FINAL page's cursor /
+    // epoch — and applies the complete snapshot exactly once, atomically.
+    // Intermediate pages must never clear memory or delete rows.
+    let acc: AccumulatedFull | null = null
+    let finalCursor = 0
+    let finalEpoch = ''
+    let changed = false
     for (;;) {
       const args: Record<string, unknown> = {
         ...(offset !== undefined ? { pageOffset: offset, limit: 2000 } : { cursor: localStore.syncCursor, dbEpoch: localStore.dbEpoch ?? undefined, limit: 2000 }),
@@ -209,18 +328,53 @@ async function pullSync(pageOffset?: number): Promise<void> {
         throw new Error(body?.error ?? `sync.pull failed (${res.status})`)
       }
       const payload = body.result
-      await localStore.applySyncPull(payload)
+      if (payload.full) {
+        acc ??= { items: [], series: [], snapshots: [] }
+        acc.items.push(...payload.items)
+        acc.series.push(...payload.series)
+        acc.snapshots.push(...payload.snapshots)
+        finalCursor = payload.syncCursor
+        finalEpoch = payload.dbEpoch
+        if (!payload.hasMore || payload.nextCursor === null) {
+          // The complete accumulated snapshot is in hand — replace the
+          // replica once, cleanly (stale uids not in the set are removed).
+          changed =
+            (await localStore.applySyncPull({
+              ...payload,
+              items: acc.items,
+              series: acc.series,
+              snapshots: acc.snapshots,
+              deletedItems: [],
+              deletedSeries: [],
+              syncCursor: finalCursor,
+              dbEpoch: finalEpoch,
+            })) || changed
+          break
+        }
+        offset = payload.nextCursor
+        continue
+      }
+      changed = (await localStore.applySyncPull(payload)) || changed
       if (!payload.hasMore || payload.nextCursor === null) break
       offset = payload.nextCursor
     }
     localStore.setSyncError(null)
     const pending = await outboxCount()
     localStore.setSyncStatus(pending > 0 ? 'pending' : 'idle')
-    invalidateReadQueries()
+    // S6: a zero-delta pull changed nothing — don't churn every mounted query.
+    if (changed) invalidateReadQueries()
   } catch (err) {
     // A failed sync.pull must never blank loaded views — just flag the chip.
-    localStore.setSyncStatus(navigator.onLine === false ? 'offline' : 'error')
-    localStore.setSyncError(err instanceof Error ? err.message : 'sync failed')
+    // S9: an expired CF Access session during pull transitions cleanly to
+    // auth-expired (the Sign-in chip), not a generic error.
+    const { authSessionDead } = await import('./session.js')
+    if (await authSessionDead()) {
+      localStore.setSyncStatus('auth-expired')
+      localStore.setSyncError(null)
+    } else {
+      localStore.setSyncStatus(navigator.onLine === false ? 'offline' : 'error')
+      localStore.setSyncError(err instanceof Error ? err.message : 'sync failed')
+    }
   }
 }
 
@@ -240,6 +394,7 @@ export function bindQueryClient(qc: QueryClient): void {
 export function resetSyncEngine(): void {
   flushInFlight = null
   pullInFlight = null
+  mutationChain = Promise.resolve()
   readQueryClient = null
   localStore.setSyncError(null)
   localStore.setSyncStatus('idle')

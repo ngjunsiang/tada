@@ -195,11 +195,17 @@ export class CachedStore implements Store {
   /**
    * Serve full (paginated) or incremental delta sync payloads for offline-first
    * browser replicas.
+   *
+   * M8: `snapshotRev` is taken BEFORE any rev-map scan or disk/snapshot fetch.
+   * Every returned `syncCursor` is `snapshotRev`, never a live count — so any
+   * write landing while the payload assembles gets a rev above it and is
+   * guaranteed to arrive on the very next pull.
    */
   async pullSync(args: SyncPullArgs, zone: string): Promise<SyncPullResult> {
     const rawLimit = args.limit ?? DEFAULT_SYNC_LIMIT
     const limit = Math.max(1, Math.min(MAX_SYNC_LIMIT, Math.floor(Number.isFinite(rawLimit) ? rawLimit : DEFAULT_SYNC_LIMIT)))
 
+    const snapshotRev = this.writeCount
     const cursor = args.cursor
     const canIncremental =
       typeof cursor === 'number' &&
@@ -207,20 +213,37 @@ export class CachedStore implements Store {
       args.pageOffset === undefined &&
       args.dbEpoch === this._dbEpoch &&
       cursor >= this.minDeltaRev &&
-      cursor <= this.writeCount
+      cursor <= snapshotRev
 
     if (canIncremental) {
       const changedItemUids: string[] = []
       for (const [uid, rev] of this.itemRevs) {
-        if (rev > cursor) changedItemUids.push(uid)
+        if (rev > cursor && rev <= snapshotRev) changedItemUids.push(uid)
       }
       const changedSeriesUids: string[] = []
       for (const [uid, rev] of this.seriesRevs) {
-        if (rev > cursor) changedSeriesUids.push(uid)
+        if (rev > cursor && rev <= snapshotRev) changedSeriesUids.push(uid)
       }
       const changedSnapshotDates: LocalDate[] = []
       for (const [date, rev] of this.snapshotRevs) {
-        if (rev > cursor) changedSnapshotDates.push(date)
+        if (rev > cursor && rev <= snapshotRev) changedSnapshotDates.push(date)
+      }
+      const deletedItems: string[] = []
+      for (const [uid, rev] of this.deletedItems) {
+        if (rev > cursor && rev <= snapshotRev) deletedItems.push(uid)
+      }
+      const deletedSeries: string[] = []
+      for (const [uid, rev] of this.deletedSeries) {
+        if (rev > cursor && rev <= snapshotRev) deletedSeries.push(uid)
+      }
+
+      // S5: a delta larger than the page limit (a long offline gap) would
+      // arrive as one unbounded multi-MB response — fall back cleanly to the
+      // paginated full snapshot instead.
+      const totalChanges =
+        changedItemUids.length + changedSeriesUids.length + changedSnapshotDates.length + deletedItems.length + deletedSeries.length
+      if (totalChanges > limit) {
+        return this.fullSnapshotPage(args, limit, zone, snapshotRev)
       }
 
       const items: Item[] = []
@@ -261,20 +284,11 @@ export class CachedStore implements Store {
         if (snap) snapshots.push(snap)
       }
 
-      const deletedItems: string[] = []
-      for (const [uid, rev] of this.deletedItems) {
-        if (rev > cursor) deletedItems.push(uid)
-      }
-      const deletedSeries: string[] = []
-      for (const [uid, rev] of this.deletedSeries) {
-        if (rev > cursor) deletedSeries.push(uid)
-      }
-
       return {
         type: 'sync',
         full: false,
         dbEpoch: this._dbEpoch,
-        syncCursor: this.writeCount,
+        syncCursor: snapshotRev,
         hasMore: false,
         nextCursor: null,
         items,
@@ -286,7 +300,14 @@ export class CachedStore implements Store {
       }
     }
 
-    // Full snapshot sync (cold boot, dbEpoch mismatch, or cursor older than delta log)
+    // Full snapshot sync (cold boot, dbEpoch mismatch, cursor older than the
+    // delta log, or a delta too big for one page — S5)
+    return this.fullSnapshotPage(args, limit, zone, snapshotRev)
+  }
+
+  /** One page of the full snapshot (M1's counterpart server-side: pages are
+   *  pure reads — the CLIENT accumulates them and applies once). */
+  private async fullSnapshotPage(args: SyncPullArgs, limit: number, zone: string, snapshotRev: number): Promise<SyncPullResult> {
     const offset = Math.max(0, Math.floor(args.pageOffset ?? 0))
     const allItems = [...(await this.listItems())].sort((a, b) => a.uid.localeCompare(b.uid))
     const allSeries = [...(await this.listTemplates())].sort((a, b) => a.uid.localeCompare(b.uid))
@@ -319,7 +340,7 @@ export class CachedStore implements Store {
       type: 'sync',
       full: true,
       dbEpoch: this._dbEpoch,
-      syncCursor: this.writeCount,
+      syncCursor: snapshotRev,
       hasMore,
       nextCursor: hasMore ? end : null,
       items: pageItems,

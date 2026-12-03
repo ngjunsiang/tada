@@ -74,11 +74,27 @@ class MemoryStore implements Store {
   readonly series = new Map<string, Item>()
   readonly snapshots = new Map<string, Snapshot>()
 
+  /** Dirty-key tracking (M2): the rows written since the last `resetDirty()`.
+   *  LocalStore persists ONLY these to IndexedDB — a mutation is 1–2 rows,
+   *  never a 12k-row rewrite of the whole replica. */
+  readonly dirtyItems = new Set<string>()
+  readonly dirtySeries = new Set<string>()
+  readonly dirtySnapshots = new Set<string>()
+
+  /** Reset the dirty sets — called before every dispatch so each dispatch
+   *  persists exactly the rows IT touched. */
+  resetDirty(): void {
+    this.dirtyItems.clear()
+    this.dirtySeries.clear()
+    this.dirtySnapshots.clear()
+  }
+
   async getItem(uid: string): Promise<Item | null> {
     return this.items.get(uid) ?? null
   }
   async putItem(item: Item): Promise<void> {
     this.items.set(item.uid, item)
+    this.dirtyItems.add(item.uid)
   }
   async listItems(): Promise<Item[]> {
     return [...this.items.values()]
@@ -88,6 +104,7 @@ class MemoryStore implements Store {
   }
   async putTemplate(item: Item): Promise<void> {
     this.series.set(item.uid, item)
+    this.dirtySeries.add(item.uid)
   }
   async listTemplates(): Promise<Item[]> {
     return [...this.series.values()]
@@ -100,6 +117,7 @@ class MemoryStore implements Store {
     const have = new Set(snap.entries.map((e) => e.uid))
     snap.entries = [...snap.entries, ...entries.filter((e) => !have.has(e.uid))]
     this.snapshots.set(date, snap)
+    this.dirtySnapshots.add(date)
   }
   async listSnapshotDates(): Promise<string[]> {
     return [...this.snapshots.keys()].sort()
@@ -120,6 +138,11 @@ class LocalStoreSingleton {
   readonly memory = new MemoryStore()
   ready = false
   private readyPromise: Promise<void> | null = null
+  /** Bumped by every resetForTests(): an in-flight hydration from BEFORE the
+   *  reset must discard itself instead of marking the store ready with stale
+   *  rows (a late query/mutation from the previous test otherwise races the
+   *  next test's freshReplica seeding). */
+  private resetGeneration = 0
   private listeners = new Set<StoreListener>()
   /** Stable external snapshot (useSyncExternalStore requires a cached value —
    *  a fresh object per call re-renders forever). Rebuilt on every emit. */
@@ -189,18 +212,72 @@ class LocalStoreSingleton {
     return this.snapshotCache
   }
 
+  /** Set by beginResetForTests() until completeSeed(): while held, every
+   *  ensureReady() caller (including an in-flight flush from the previous
+   *  test) waits instead of hydrating the wiped-but-not-yet-reseeded
+   *  database — which would mark the store ready with EMPTY memory. */
+  private seedLock: Promise<void> | null = null
+
   async ensureReady(): Promise<void> {
-    if (this.ready) return
-    this.readyPromise ??= this.hydrate()
-    await this.readyPromise
+    for (;;) {
+      if (this.seedLock) {
+        await this.seedLock
+        continue
+      }
+      if (this.ready) return
+      const gen = this.resetGeneration
+      this.readyPromise ??= this.hydrate()
+      await this.readyPromise
+      if (gen === this.resetGeneration && this.ready) return
+      // A resetForTests() ran while this hydration was in flight — discard
+      // it and re-hydrate against the fresh (reseeded) state.
+      this.readyPromise = null
+    }
+  }
+
+  /** Test isolation, phase 1: forget everything. The caller then seeds IDB
+   *  rows and calls completeSeed(). Concurrent ensureReady() callers are
+   *  parked on the seed lock (see above). */
+  beginResetForTests(): void {
+    this.memory.items.clear()
+    this.memory.series.clear()
+    this.memory.snapshots.clear()
+    this.memory.resetDirty()
+    this.ready = false
+    this.readyPromise = null
+    this.resetGeneration++
+    this.syncCursor = 0
+    this.dbEpoch = null
+    this.pendingCount = 0
+    this.syncError = null
+    this.syncStatus = 'idle'
+    this.seedLock = new Promise<void>((resolve) => {
+      this.releaseSeedLock = resolve
+    })
+    this.emit()
+  }
+
+  private releaseSeedLock: (() => void) | null = null
+
+  /** Test isolation, phase 2: the IDB seed is written — release the gate and
+   *  hydrate fresh (also the re-entry point for the parked callers). */
+  async completeSeed(): Promise<void> {
+    this.seedLock = null
+    this.releaseSeedLock?.()
+    this.releaseSeedLock = null
+    await this.ensureReady()
   }
 
   private async hydrate(): Promise<void> {
+    const gen = this.resetGeneration
     const [rawItems, rawSeries, rawSnaps] = await Promise.all([
       idbAllItems(),
       idbAllSeries(),
       idbAllSnapshots(),
     ])
+    // A resetForTests() during hydration (freshReplica) superseded this pass
+    // — filling memory here would resurrect stale rows; ensureReady retries.
+    if (gen !== this.resetGeneration) return
     for (const raw of rawItems) {
       const item = safeParseItem(raw)
       if (item) this.memory.items.set(item.uid, item)
@@ -221,9 +298,15 @@ class LocalStoreSingleton {
     this.emit()
   }
 
-  /** Apply a sync.pull payload to memory + IDB (full or incremental). */
-  async applySyncPull(payload: SyncPullResult): Promise<void> {
-    if (payload.full) {
+  /** Apply a sync.pull payload to memory + IDB. A full payload — which the
+   *  engine hands over EXACTLY ONCE per sync, with every page accumulated —
+   *  replaces the replica atomically (stale uids not in the accumulated set
+   *  are gone). An incremental payload writes ONLY the delta rows (M3), never
+   *  the whole store. Returns whether anything changed: a zero-delta pull
+   *  (S6) must not emit or invalidate downstream queries. */
+  async applySyncPull(payload: SyncPullResult): Promise<boolean> {
+    const full = payload.full
+    if (full) {
       // Replace-on-full: clear memory and delete every IDB row before writing
       // the fresh snapshot's rows.
       const staleItemUids = [...this.memory.items.keys()]
@@ -235,20 +318,26 @@ class LocalStoreSingleton {
       await idbDeleteSeries(staleSeriesUids)
       await idbClearSnapshots()
     }
+    const parsedItems: Item[] = []
     for (const item of payload.items) {
       const parsed = safeParseItem(item)
       if (!parsed) continue
       this.memory.items.set(parsed.uid, parsed)
+      parsedItems.push(parsed)
     }
+    const parsedSeries: Item[] = []
     for (const template of payload.series) {
       const parsed = safeParseItem(template)
       if (!parsed) continue
       this.memory.series.set(parsed.uid, parsed)
+      parsedSeries.push(parsed)
     }
+    const parsedSnaps: Snapshot[] = []
     for (const snap of payload.snapshots) {
       const parsed = safeParseSnapshot(snap)
       if (!parsed) continue
       this.memory.snapshots.set(parsed.date, parsed)
+      parsedSnaps.push(parsed)
     }
     if (payload.deletedItems.length > 0) {
       for (const uid of payload.deletedItems) this.memory.items.delete(uid)
@@ -258,14 +347,41 @@ class LocalStoreSingleton {
       for (const uid of payload.deletedSeries) this.memory.series.delete(uid)
       await idbDeleteSeries(payload.deletedSeries)
     }
-    await idbPutItems([...this.memory.items.values()])
-    await idbPutSeries([...this.memory.series.values()])
-    await idbPutSnapshots([...this.memory.snapshots.values()])
+    // M3: persist exactly the payload rows — incremental pulls NEVER rewrite
+    // every replica row, and a full pull writes the accumulated snapshot once.
+    if (full) {
+      await idbPutItems([...this.memory.items.values()])
+      await idbPutSeries([...this.memory.series.values()])
+      await idbPutSnapshots([...this.memory.snapshots.values()])
+    } else {
+      if (parsedItems.length > 0) await idbPutItems(parsedItems)
+      if (parsedSeries.length > 0) await idbPutSeries(parsedSeries)
+      if (parsedSnaps.length > 0) await idbPutSnapshots(parsedSnaps)
+    }
+    const rowsTouched =
+      parsedItems.length + parsedSeries.length + parsedSnaps.length + payload.deletedItems.length + payload.deletedSeries.length
+    const metaChanged = this.syncCursor !== payload.syncCursor || this.dbEpoch !== payload.dbEpoch
     this.syncCursor = payload.syncCursor
     this.dbEpoch = payload.dbEpoch
+    if (metaChanged) {
+      await idbSetMeta('syncCursor', this.syncCursor)
+      await idbSetMeta('dbEpoch', this.dbEpoch)
+    }
+    // S6: a zero-delta incremental pull changed nothing — skip the emit so
+    // chip subscribers don't churn (the engine skips query invalidation too).
+    const changed = full || rowsTouched > 0
+    if (changed) this.emit()
+    return changed
+  }
+
+  /** Force the next sync.pull into a full snapshot (S3): after a quarantine
+   *  the replica is diverged from server truth — dropping the cursor makes
+   *  the next pull replace it cleanly. Local rows stay readable meanwhile. */
+  async resetSyncCursorForResync(): Promise<void> {
+    this.syncCursor = 0
+    this.dbEpoch = null
     await idbSetMeta('syncCursor', this.syncCursor)
     await idbSetMeta('dbEpoch', this.dbEpoch)
-    this.emit()
   }
 
   /** Persist one locally-mutated item or template to IDB. */
@@ -285,18 +401,31 @@ class LocalStoreSingleton {
   }
 
   /** Run one of @tada/core's commands against the local replica — queries and
-   *  mutations both, so offline behavior is byte-identical to the server's. */
+   *  mutations both, so offline behavior is byte-identical to the server's.
+   *  Only the rows THIS dispatch touched (dirty tracking, M2) mirror into IDB:
+   *  typically 1–2 rows, never the whole store. Query dispatches persist
+   *  nothing unless the boot rollover sweep actually floated something. */
   async dispatchLocal(cmd: Command): Promise<CommandResult> {
     await this.ensureReady()
+    this.memory.resetDirty()
     const result = await dispatch(this.memory, cmd, this.testCtx ?? ctxNow())
-    // Mirror any rows the command touched into IDB. Cheap approach: persist
-    // the full touched row sets (the store is small — typically <10k rows).
-    if (MUTATING_OPS.has(cmd.op)) {
-      await idbPutItems([...this.memory.items.values()])
-      await idbPutSeries([...this.memory.series.values()])
-      await idbPutSnapshots([...this.memory.snapshots.values()])
-    }
+    await this.persistDirty()
     return result
+  }
+
+  /** Persist the dirty rows (M2). Every set read here was filled by the
+   *  dispatch that just ran; empty sets skip their IDB call entirely. */
+  private async persistDirty(): Promise<void> {
+    const m = this.memory
+    if (m.dirtyItems.size > 0) {
+      await idbPutItems([...m.items.values()].filter((it) => m.dirtyItems.has(it.uid)))
+    }
+    if (m.dirtySeries.size > 0) {
+      await idbPutSeries([...m.series.values()].filter((it) => m.dirtySeries.has(it.uid)))
+    }
+    if (m.dirtySnapshots.size > 0) {
+      await idbPutSnapshots([...m.snapshots.values()].filter((s) => m.dirtySnapshots.has(s.date)))
+    }
   }
 
   /** Diagnostics: raw IDB rows (tests). */
@@ -310,15 +439,18 @@ class LocalStoreSingleton {
     return { items: items.length, series: series.length, snapshots: snapshots.length, outbox: outbox.length }
   }
 
-  /** Test isolation: forget everything in memory so the next ensureReady()
-   *  re-hydrates from (a freshly recreated) IndexedDB. The pinned test clock
-   *  survives — seeding happens after reset and past-slot seeds rely on it. */
+  /** Test reset (cold-reload simulation): forget everything in memory so the
+   *  next ensureReady() re-hydrates from the CURRENT IndexedDB — callers that
+   *  also reseed IDB use the beginResetForTests/completeSeed pair instead.
+   *  The pinned test clock survives; past-slot seeds rely on it. */
   resetForTests(): void {
     this.memory.items.clear()
     this.memory.series.clear()
     this.memory.snapshots.clear()
+    this.memory.resetDirty()
     this.ready = false
     this.readyPromise = null
+    this.resetGeneration++
     this.syncCursor = 0
     this.dbEpoch = null
     this.pendingCount = 0
@@ -332,10 +464,6 @@ class LocalStoreSingleton {
     this.testCtx = ctx
   }
 }
-
-const MUTATING_OPS = new Set([
-  'add', 'done', 'cancel', 'edit', 'schedule', 'unschedule', 'defer', 'focus', 'notify', 'tag', 'link', 'followon',
-])
 
 export const localStore = new LocalStoreSingleton()
 

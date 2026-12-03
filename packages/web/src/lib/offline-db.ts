@@ -262,7 +262,12 @@ export async function outboxClear(): Promise<void> {
   await txDone(tx)
 }
 
-/** Full wipe (tests): close, delete the database, and reset the memoized connection. */
+/** Full wipe (tests): close, delete the database, and reset the memoized
+ *  connection. The delete must COMPLETE before this resolves — resolving on
+ *  `blocked` let the caller's next open bind to the OLD database (seed it)
+ *  moments before the pending delete erased it, so hydration served the
+ *  previous test's rows. A bounded timeout keeps a wedged foreign handle
+ *  from hanging tests forever. */
 export async function deleteDatabase(): Promise<void> {
   if (dbPromise) {
     try {
@@ -274,9 +279,19 @@ export async function deleteDatabase(): Promise<void> {
   }
   resetDbConnection()
   await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, 1000) // safety net — see onblocked
     const req = indexedDB.deleteDatabase(DB_NAME)
-    req.onsuccess = () => resolve()
-    req.onerror = () => reject(req.error ?? new Error('failed to delete db'))
-    req.onblocked = () => resolve() // proceed once other handles release
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    req.onerror = () => {
+      clearTimeout(timer)
+      reject(req.error ?? new Error('failed to delete db'))
+    }
+    req.onblocked = () => {
+      /* a handle outside our memoized connection is still open — onsuccess
+         fires once it releases; the timeout above is the last resort */
+    }
   })
 }
