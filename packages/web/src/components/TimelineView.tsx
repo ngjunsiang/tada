@@ -16,6 +16,7 @@ import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useT
 import { openDetail } from '../lib/detail.js'
 import type { PickRequest } from '../lib/pick.js'
 import { reportInfo } from '../lib/toast.js'
+import { confirmBlockedDone } from '../lib/confirm.js'
 import { addDays, diffDays, hhmm, todayLocal } from '../lib/time.js'
 import { parseTagTokens } from '../lib/tags.js'
 import { ruleFromPicked, weekdayCode } from '../lib/series.js'
@@ -106,6 +107,39 @@ function ChainMarks({ uid, followedFrom }: { uid: string; followedFrom?: string 
   )
 }
 
+/** §10.74: the item's still-open predecessor's title, from the shared chains
+ *  scan — undefined once the chain is clear (done/cancelled/dangling/no link). */
+function useBlockedBy(item: Item): string | undefined {
+  const chains = useChains()
+  if (item.followedFrom === undefined) return undefined
+  return chains.data?.blocked?.[item.uid]
+}
+
+/** names what a blocked row waits on, under its greyed title */
+function BlockedHint({ predecessor }: { predecessor: string }) {
+  return (
+    <div className="ui-card-blocked">
+      <span className="chain-mark" aria-hidden="true">
+        ↳
+      </span>
+      <span className="ui-card-blocked-text">waiting on “{predecessor}”</span>
+    </div>
+  )
+}
+
+/** the done tap, routed through the §10.74 confirm when a predecessor is open */
+function useGatedDone(blockedBy: string | undefined, ref: string, title: string, done: { mutate: (ref: string) => void }) {
+  return () => {
+    if (blockedBy === undefined) {
+      done.mutate(ref)
+      return
+    }
+    void confirmBlockedDone({ title, predecessor: blockedBy }).then((ok) => {
+      if (ok) done.mutate(ref)
+    })
+  }
+}
+
 function FloatingCard({
   item,
   pick,
@@ -117,6 +151,8 @@ function FloatingCard({
 }) {
   const done = useDoneMutation()
   const focus = useFocusMutation()
+  const blockedBy = useBlockedBy(item)
+  const requestDone = useGatedDone(blockedBy, item.uid, item.title, done)
   // pick mode is read-only: only title-clicks pick; every mutating affordance
   // on the card (check, star, drag) goes inert so a stray tap can't complete,
   // re-focus, or drag the item (§10.35)
@@ -128,9 +164,9 @@ function FloatingCard({
   })
 
   return (
-    <Card className="tl-card" dragging={isDragging}>
+    <Card className="tl-card" blocked={blockedBy !== undefined} dragging={isDragging}>
       <div className="ui-card-line">
-        <Check aria-label="mark done" disabled={picking} onClick={() => done.mutate(item.uid)} />
+        <Check aria-label="mark done" disabled={picking} onClick={requestDone} />
         <span
           ref={setNodeRef}
           className={`ui-card-title grab ${item.focus ? 'focused' : ''}`}
@@ -162,6 +198,7 @@ function FloatingCard({
           ★
         </Button>
       </div>
+      {blockedBy !== undefined && <BlockedHint predecessor={blockedBy} />}
       {item.tags.length > 0 && (
         <div className="ui-card-tags">
           {item.tags.slice(0, 4).map((t) => (
@@ -186,6 +223,8 @@ function ScheduledCard({
 }) {
   const complete = useDoneMutation()
   const unschedule = useTadaMutation((ref: string) => ({ op: 'unschedule', args: { ref } }), 'unscheduled — back in the floating frame')
+  const blockedBy = useBlockedBy(item)
+  const requestDone = useGatedDone(blockedBy, item.uid, item.title, complete)
   const done = Boolean(item.completedAt)
   const cancelled = item.status === 'cancelled'
   const draggable = !done && !cancelled
@@ -202,6 +241,7 @@ function ScheduledCard({
       kind={item.kind === 'event' ? 'event' : 'task'}
       done={done}
       cancelled={cancelled}
+      blocked={blockedBy !== undefined}
       dragging={isDragging}
       className="tl-card"
     >
@@ -214,7 +254,7 @@ function ScheduledCard({
           disabled={picking}
           onClick={(e) => {
             e.stopPropagation()
-            if (!done) complete.mutate(item.uid)
+            if (!done) requestDone()
           }}
         />
       )}
@@ -255,6 +295,7 @@ function ScheduledCard({
           #{t}
         </Chip>
       ))}
+      {blockedBy !== undefined && <BlockedHint predecessor={blockedBy} />}
     </Card>
   )
 }
@@ -295,10 +336,12 @@ function DeferredCard({
   onPick?: (uid: string, title: string) => void
 }) {
   const complete = useDoneMutation()
+  const blockedBy = useBlockedBy(item)
+  const requestDone = useGatedDone(blockedBy, item.uid, item.title, complete)
   // read-only pick mode (§10.35)
   const picking = Boolean(pick && onPick)
   return (
-    <Card kind={item.kind === 'event' ? 'event' : 'task'} muted className="tl-card">
+    <Card kind={item.kind === 'event' ? 'event' : 'task'} muted blocked={blockedBy !== undefined} className="tl-card">
       {item.kind === 'event' ? (
         <span className="ui-dot" aria-label="event" />
       ) : (
@@ -307,7 +350,7 @@ function DeferredCard({
           disabled={picking}
           onClick={(e) => {
             e.stopPropagation()
-            complete.mutate(item.uid)
+            requestDone()
           }}
         />
       )}
@@ -331,6 +374,7 @@ function DeferredCard({
           #{t}
         </Chip>
       ))}
+      {blockedBy !== undefined && <BlockedHint predecessor={blockedBy} />}
     </Card>
   )
 }

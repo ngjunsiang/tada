@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
 import { addDays, todayLocal } from '../src/lib/time.js'
 import { ItemDetail } from '../src/components/ItemDetail.js'
+import { setConfirmBlockedHandler, type BlockedDoneRequest } from '../src/lib/confirm.js'
 import { freshReplica, makeItem, pendingOps, pinClock } from './replica.js'
 
 vi.mock('../src/lib/detail.js', () => ({
@@ -652,5 +653,49 @@ describe('copy item link (§10.41)', () => {
     await renderDetail(makeItem())
     fireEvent.click(screen.getByRole('button', { name: 'copy link to this item' }))
     await waitFor(() => expect(toasts).toContain('could not copy — clipboard unavailable'))
+  })
+})
+
+describe('blocked done confirm (§10.74)', () => {
+  const PRED = 'aaaa7410-7410-4e6f-8000-00000000aaaa'
+
+  afterEach(() => setConfirmBlockedHandler(null))
+
+  async function renderSucc(predOver: Partial<Item> = {}) {
+    const pred = makeItem({ uid: PRED, title: 'pred task', ...predOver })
+    const succ = makeItem({ followedFrom: pred.uid })
+    await freshReplica({ items: [pred, succ] })
+    const view = render(withClient(<ItemDetail uid={succ.uid} dates={DATES} onClose={() => {}} />))
+    await screen.findByRole('button', { name: 'close' })
+    await screen.findByText((_, el) => el?.classList.contains('detail-title') === true && el.textContent?.includes(succ.title) === true)
+    return { view, succ }
+  }
+
+  it('card done on a blocked item asks first; dismissing queues nothing, confirming queues the op', async () => {
+    const { succ } = await renderSucc()
+    const reqs: BlockedDoneRequest[] = []
+    let resolve = (_ok: boolean) => {}
+    setConfirmBlockedHandler((req) => {
+      reqs.push(req)
+      return new Promise<boolean>((r) => {
+        resolve = r
+      })
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'mark done' }))
+    await waitFor(() => expect(reqs).toEqual([{ title: succ.title, predecessor: 'pred task' }]))
+    expect(await lastOp('done')).toBeNull()
+
+    resolve(true)
+    await waitFor(async () => expect((await lastOp('done'))?.args).toMatchObject({ ref: succ.uid }))
+  })
+
+  it('the follows meta marks an open predecessor; a done one carries no mark', async () => {
+    const first = await renderSucc()
+    expect(screen.getByText('not done')).toBeDefined()
+    first.view.unmount()
+
+    await renderSucc({ completedAt: '2026-10-13T09:30' })
+    expect(screen.queryByText('not done')).toBeNull()
   })
 })

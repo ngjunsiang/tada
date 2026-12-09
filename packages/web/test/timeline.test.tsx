@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import App from '../src/App.js'
@@ -6,6 +6,7 @@ import { TimelineView, dayLabel, isWeekend, nowPillFor } from '../src/components
 import { openPick } from '../src/lib/pick.js'
 import { addDays, todayLocal } from '../src/lib/time.js'
 import { freshReplica, makeItem, pendingOps, type SeedOptions } from './replica.js'
+import { setConfirmBlockedHandler, type BlockedDoneRequest } from '../src/lib/confirm.js'
 import type { Snapshot } from '@tada/core'
 
 const TODAY = todayLocal()
@@ -444,5 +445,111 @@ describe('now pill geometry (nowPillFor)', () => {
   it('works against a lowered window top (desktop scroller below the topbar)', () => {
     expect(nowPillFor(40, 60, H)).toBeNull() // just under the window's top edge, inside margin
     expect(nowPillFor(-200, 60, H)).toBe('top') // past the margin (60 - 240 = -180)
+  })
+})
+
+describe('blocked follow-on rows (§10.74)', () => {
+  const PRED = 'aaaa7410-7410-4e6f-8000-00000000aaaa'
+  const SUCC = 'aaaa7410-7410-4e6f-8000-00000000bbbb'
+
+  /** Recorder handler — the real dialog lives in App (tested below); these
+   *  drive TimelineView's gate routing directly. */
+  function recordConfirm(): { reqs: BlockedDoneRequest[]; answer: (ok: boolean) => void } {
+    const reqs: BlockedDoneRequest[] = []
+    let resolve = (_ok: boolean) => {}
+    setConfirmBlockedHandler((req) => {
+      reqs.push(req)
+      return new Promise<boolean>((r) => {
+        resolve = r
+      })
+    })
+    return { reqs, answer: (ok: boolean) => resolve(ok) }
+  }
+
+  afterEach(() => setConfirmBlockedHandler(null))
+
+  const seedBlocked = () =>
+    seedBase({
+      items: [
+        makeItem({ uid: PRED, title: 'Renew car insurance' }),
+        makeItem({ uid: SUCC, title: 'Renew road tax', followedFrom: PRED }),
+      ],
+    })
+
+  it('a row whose predecessor is still open greys out and names the wait; the clear row stays normal', async () => {
+    await seedBlocked()
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('Renew road tax')
+    const succCard = screen.getByText('Renew road tax').closest('.tl-card')!
+    await waitFor(() => expect(succCard.className).toContain('is-blocked'))
+    expect(
+      screen.getByText(
+        (_, el) => el?.classList.contains('ui-card-blocked-text') === true && el.textContent?.includes('Renew car insurance') === true,
+      ),
+    ).toBeDefined()
+    const predCard = screen.getByText('Renew car insurance').closest('.tl-card')!
+    expect(predCard.className).not.toContain('is-blocked')
+  })
+
+  it('checking a blocked row asks first — dismissing queues nothing, confirming queues done', async () => {
+    await seedBlocked()
+    const { reqs, answer } = recordConfirm()
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('Renew road tax')
+    const succCard = screen.getByText('Renew road tax').closest('.tl-card')!
+    await waitFor(() => expect(succCard.className).toContain('is-blocked'))
+
+    fireEvent.click(within(succCard).getByLabelText('mark done'))
+    await waitFor(() => expect(reqs).toEqual([{ title: 'Renew road tax', predecessor: 'Renew car insurance' }]))
+    expect(await lastOp('done')).toBeNull()
+
+    answer(false)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(await lastOp('done')).toBeNull()
+
+    fireEvent.click(within(succCard).getByLabelText('mark done'))
+    await waitFor(() => expect(reqs).toHaveLength(2))
+    answer(true)
+    await waitFor(async () => expect((await lastOp('done'))?.args).toMatchObject({ ref: SUCC }))
+  })
+
+  it('a clear chain completes without asking — a done predecessor does not block', async () => {
+    await seedBase({
+      items: [
+        makeItem({ uid: PRED, title: 'Renew car insurance', completedAt: '2026-12-04T09:30' }),
+        makeItem({ uid: SUCC, title: 'Renew road tax', followedFrom: PRED }),
+      ],
+    })
+    const { reqs, answer } = recordConfirm()
+    render(withClient(<TimelineView goDay={null} />))
+    await screen.findByText('Renew road tax')
+    const succCard = screen.getByText('Renew road tax').closest('.tl-card')!
+    fireEvent.click(within(succCard).getByLabelText('mark done'))
+    await waitFor(async () => expect((await lastOp('done'))?.args).toMatchObject({ ref: SUCC }))
+    expect(reqs).toEqual([])
+    void answer
+  })
+
+  it('full app: the confirm dialog rides above the stack — Escape dismisses as cancel, the button queues done', async () => {
+    await seedBlocked()
+    render(withClient(<App initialLaunch={null} />))
+    await screen.findByText('Renew road tax')
+    const succCard = screen.getByText('Renew road tax').closest('.tl-card')!
+    await waitFor(() => expect(succCard.className).toContain('is-blocked'))
+
+    fireEvent.click(within(succCard).getByLabelText('mark done'))
+    const dlg = await screen.findByRole('dialog', { name: 'confirm out-of-order done' })
+    expect(dlg.textContent).toContain('Renew car insurance')
+
+    // Escape is consumed by the confirm — no op queued, the dialog just closes
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'confirm out-of-order done' })).toBeNull())
+    expect(await lastOp('done')).toBeNull()
+
+    // ask again → "mark done anyway" proceeds with the same optimistic op
+    fireEvent.click(within(succCard).getByLabelText('mark done'))
+    await screen.findByRole('dialog', { name: 'confirm out-of-order done' })
+    fireEvent.click(screen.getByRole('button', { name: 'mark done anyway' }))
+    await waitFor(async () => expect((await lastOp('done'))?.args).toMatchObject({ ref: SUCC }))
   })
 })

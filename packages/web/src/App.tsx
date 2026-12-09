@@ -11,6 +11,7 @@ import { SyncButton } from './components/SyncButton.js'
 import { SyncStatusChip } from './components/SyncStatusChip.js'
 import { ThemeToggle } from './components/ThemeToggle.js'
 import { useMediaQuery, useLocalStoreVersion, useToday } from './hooks.js'
+import { setConfirmBlockedHandler, type BlockedDoneRequest } from './lib/confirm.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
 import { setAddHandler, wireLaunches, type LaunchAction } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
@@ -73,6 +74,16 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
   const [authDead, setAuthDead] = useState(false)
   /** a newer build is deployed than this page runs (§10.44): quiet banner */
   const [updateReady, setUpdateReady] = useState(false)
+  /** §10.74: the out-of-order done confirm — one small dialog above every
+   *  panel; the awaiting mutation resolves on the user's pick */
+  const [blockedDone, setBlockedDone] = useState<(BlockedDoneRequest & { resolve: (ok: boolean) => void }) | null>(null)
+  const blockedDoneRef = useRef(blockedDone)
+  blockedDoneRef.current = blockedDone
+  const closeBlockedDone = (ok: boolean) =>
+    setBlockedDone((cur) => {
+      cur?.resolve(ok)
+      return null
+    })
   const topbarRef = useRef<HTMLElement>(null)
   const qc = useQueryClient()
   // replica readiness/revision subscription: re-render when sync lands
@@ -107,6 +118,16 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
   useEffect(() => {
     setToastHandler(showToast)
     setDetailHandler((uid) => setStack((s) => [...s, { type: 'detail', uid }]))
+    // §10.74: the blocked-done confirm renders above the panel stack
+    setConfirmBlockedHandler(
+      (req) =>
+        new Promise<boolean>((resolve) => {
+          setBlockedDone((cur) => {
+            cur?.resolve(false) // a newer request replaces any open one
+            return { ...req, resolve }
+          })
+        }),
+    )
     setPickHandler((req) => {
       setStack([]) // pick happens on the timeline, not over a card
       setPick(req)
@@ -177,12 +198,17 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
 
   // Escape unwinds the panel stack one card at a time — but never while typing
   // in a field, and pick mode is cancelled first (it sits above the stack,
-  // which is empty while picking anyway)
+  // which is empty while picking anyway). The §10.74 confirm sits above even
+  // that: it consumes the press and dismisses as cancel.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       const t = e.target as HTMLElement | null
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      if (blockedDoneRef.current) {
+        closeBlockedDone(false)
+        return
+      }
       if (pick) {
         setPick(null)
         return
@@ -319,6 +345,31 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
           <Button size="sm" square aria-label="dismiss update notice" onClick={() => setUpdateReady(false)}>
             ×
           </Button>
+        </div>
+      )}
+
+      {/* §10.74: completing a follow-on whose predecessor is still open asks
+          first — one dialog, above every panel and overlay */}
+      {blockedDone && (
+        <div className="overlay overlay--confirm" onClick={() => closeBlockedDone(false)} role="presentation">
+          <div
+            className="detail-card confirm-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label="confirm out-of-order done"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="confirm-text">
+              “{blockedDone.title}” follows “{blockedDone.predecessor}”, which isn’t done yet.
+            </p>
+            <p className="confirm-question">Mark it done anyway?</p>
+            <div className="confirm-actions">
+              <Button variant="primary" autoFocus onClick={() => closeBlockedDone(true)}>
+                mark done anyway
+              </Button>
+              <Button onClick={() => closeBlockedDone(false)}>cancel</Button>
+            </div>
+          </div>
         </div>
       )}
 
