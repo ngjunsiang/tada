@@ -96,6 +96,28 @@ test('chains counts follow-ons per predecessor uid', async () => {
   assert.deepEqual(r.counts, { [a.uid]: 2, [d.uid]: 1 })
 })
 
+test('chains blocked map: an open predecessor blocks, done/cancelled/dangling do not (§10.74)', async () => {
+  const store = new InMemoryStore()
+  const open = await addItem(store, 'Open pred')
+  const doneP = await addItem(store, 'Done pred')
+  const cancelP = await addItem(store, 'Cancelled pred')
+  await run(store, { op: 'done', args: { ref: doneP.uid } })
+  await run(store, { op: 'cancel', args: { ref: cancelP.uid } })
+
+  const s1 = await run(store, { op: 'add', args: { title: 'S open', followsFrom: open.uid } })
+  if (s1.type !== 'item') throw new Error('bad type')
+  await run(store, { op: 'add', args: { title: 'S of done', followsFrom: doneP.uid } })
+  await run(store, { op: 'add', args: { title: 'S of cancelled', followsFrom: cancelP.uid } })
+  // dangling link: the predecessor file vanished after the add (sync removal)
+  const gone = await addItem(store, 'Vanishing pred')
+  await run(store, { op: 'add', args: { title: 'S dangling', followsFrom: gone.uid } })
+  store.items.delete(gone.uid)
+
+  const r = await run(store, { op: 'chains', args: {} })
+  if (r.type !== 'chains') throw new Error('bad type')
+  assert.deepEqual(r.blocked, { [s1.item.uid]: 'Open pred' })
+})
+
 test('followon attach stamps the link on the successor only', async () => {
   const store = new InMemoryStore()
   const a = await addItem(store, 'A')

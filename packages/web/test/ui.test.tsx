@@ -107,6 +107,11 @@ describe('ui primitives', () => {
     expect(cls).toContain('is-cancelled')
     expect(cls).toContain('is-dragging')
     expect(cls).not.toContain('ui-card--')
+
+    rerender(<Card muted blocked>x</Card>)
+    const cls2 = container.firstElementChild!.className
+    expect(cls2).toContain('is-muted')
+    expect(cls2).toContain('is-blocked')
   })
 
   it('Check: renders the done state and fires its label', () => {

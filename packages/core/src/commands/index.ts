@@ -57,7 +57,7 @@ export type CommandResult =
   | { type: 'today'; date: string; floating: Item[]; day: ListDayResult }
   | { type: 'review'; report: ReviewReport }
   | { type: 'search'; hits: SearchHit[] }
-  | { type: 'chains'; counts: Record<string, number> }
+  | { type: 'chains'; counts: Record<string, number>; /** §10.74: successor uid → open predecessor's title (empty once the predecessor is done/cancelled or the link dangles). */ blocked: Record<string, string> }
   | { type: 'tags'; counts: Record<string, number> }
 
 /**

@@ -8,6 +8,7 @@ import { openDetail } from '../lib/detail.js'
 import { itemHref } from '../lib/launch.js'
 import { openPick } from '../lib/pick.js'
 import { reportError, reportInfo } from '../lib/toast.js'
+import { confirmBlockedDone } from '../lib/confirm.js'
 import { linkify } from '../lib/links.js'
 import { hhmm, isPastDay, isPastStart, labelDate, labelDateShort, nowLocal, relDay, todayLocal } from '../lib/time.js'
 import { parseTagTokens, suggestTags } from '../lib/tags.js'
@@ -322,6 +323,21 @@ export function ItemDetail({
   // fetched only while the picker is open
   const tagsQ = useTags(addingTag)
   const tagSuggestions = suggestTags(tagsQ.data?.counts ?? {}, item?.tags ?? [], newTag)
+  // §10.74: completing while the chain predecessor is still open asks first —
+  // the same confirm the timeline row checks route through (UI-only; core's
+  // done stays permissive)
+  const predecessor = q.data?.predecessor
+  const predOpen = Boolean(predecessor && predecessor.completedAt === undefined && predecessor.status !== 'cancelled')
+  const requestDone = () => {
+    if (!item) return
+    if (predecessor && predOpen) {
+      void confirmBlockedDone({ title: item.title, predecessor: predecessor.title }).then((ok) => {
+        if (ok) done.mutate(item.uid)
+      })
+      return
+    }
+    done.mutate(item.uid)
+  }
 
   const body = (
     <>
@@ -360,7 +376,7 @@ export function ItemDetail({
                   the same primitive and look as the timeline rows' check:
                   interactive while completable, a filled decoration once done */}
               {canDone ? (
-                <Check aria-label="mark done" onClick={() => done.mutate(item.uid)} />
+                <Check aria-label="mark done" onClick={requestDone} />
               ) : (
                 item.completedAt && <Check on aria-hidden="true" tabIndex={-1} />
               )}
@@ -540,6 +556,11 @@ export function ItemDetail({
                       >
                         {q.data.predecessor.title}
                       </button>
+                      {predOpen && (
+                        <span className="chain-open" title="this predecessor isn't done yet">
+                          not done
+                        </span>
+                      )}
                       {canFollowon && (
                         <button
                           className="follows-insert"

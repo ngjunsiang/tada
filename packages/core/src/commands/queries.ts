@@ -145,15 +145,27 @@ export async function handleShow(store: Store, cmd: Command & { op: 'show' }) {
   }
 }
 
-/** One scan over live items: uid → number of follow-ons (PRD §10.32).
- *  Powers the timeline glyphs, including done rows whose snapshot entries
- *  carry no link fields. */
+/** One scan over live items: uid → number of follow-ons (PRD §10.32),
+ *  plus uid → predecessor title for follow-ons whose predecessor is still
+ *  open (§10.74) — powers the timeline's blocked styling and its done gate.
+ *  A predecessor blocks while it exists and is neither done nor cancelled;
+ *  dangling links and series templates never block (nothing to wait on). */
 export async function handleChains(store: Store) {
   const counts: Record<string, number> = {}
+  const byUid = new Map<string, Item>()
   for (const i of await store.listItems()) {
+    byUid.set(i.uid, i)
     if (i.followedFrom !== undefined) counts[i.followedFrom] = (counts[i.followedFrom] ?? 0) + 1
   }
-  return { type: 'chains' as const, counts }
+  const blocked: Record<string, string> = {}
+  for (const i of byUid.values()) {
+    if (i.followedFrom === undefined) continue
+    const pred = byUid.get(i.followedFrom)
+    if (!pred || pred.recurrenceRule !== undefined) continue
+    if (pred.completedAt !== undefined || pred.status === 'cancelled') continue
+    blocked[i.uid] = pred.title
+  }
+  return { type: 'chains' as const, counts, blocked }
 }
 
 /** One scan over live items + templates: tag → number of items carrying it

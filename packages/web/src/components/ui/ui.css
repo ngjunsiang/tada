@@ -113,10 +113,21 @@
 .ui-card.is-muted { opacity: var(--muted-dim); }
 .ui-card.is-done .ui-card-title,
 .ui-card.is-cancelled .ui-card-title { text-decoration: line-through; }
+/* blocked (§10.74): the predecessor is still open — grey the title, dim the
+   check, and name the wait on the line below (distinct from done's strike
+   and from deferred's whole-card dim) */
+.ui-card.is-blocked .ui-card-title { color: var(--muted); }
+.ui-card.is-blocked .ui-check { opacity: 0.45; }
 
 /* card anatomy: one main line + optional tag line */
 .ui-card-line { display: flex; align-items: center; gap: 7px; flex: 1 1 100%; min-width: 0; }
 .ui-card-tags { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: var(--sp-3); padding-left: 24px; margin-top: -2px; }
+.ui-card-blocked {
+  flex: 1 1 100%; display: flex; align-items: center; gap: 4px; min-width: 0;
+  padding-left: 24px; margin-top: -2px;
+  color: var(--muted); font-size: var(--fs-sm);
+}
+.ui-card-blocked-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ui-card-title {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
