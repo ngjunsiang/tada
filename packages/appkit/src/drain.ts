@@ -23,7 +23,6 @@ import { randomUUID } from 'node:crypto'
 
 import {
   AppkitError,
-  DrainCollisionError,
   PlatformHttpError,
   RemapReconciliationError,
 } from './errors.js'
@@ -45,9 +44,29 @@ import type {
   RemapTable,
   StoredEntityRecord,
 } from './types.js'
+// Pure guard/ordering helpers live in their own modules so the browser-lane
+// session module (src/session/, zero node: builtins) reuses the exact same
+// logic without importing this file's node:crypto dependency. The public
+// names are re-exported below — drain.ts's API is unchanged.
+import {
+  assertNoFactPayloadCollision,
+  assertNoPayloadCollision,
+} from './drain-guards.js'
+import {
+  MAX_DRAIN_BATCH_RECORDS,
+  chunkArray,
+  isCorePrefixed,
+  orderRecordsTopologically,
+} from './drain-order.js'
 
-/** Hard wire cap — `MAX_DRAIN_BATCH_RECORDS`, api/handlers/drain.py:73. */
-export const MAX_DRAIN_BATCH_RECORDS = 1000
+export {
+  assertNoFactPayloadCollision,
+  assertNoPayloadCollision,
+} from './drain-guards.js'
+export {
+  MAX_DRAIN_BATCH_RECORDS,
+  orderRecordsTopologically,
+} from './drain-order.js'
 
 export interface PendingAmend {
   internal_uuid: string
@@ -137,69 +156,6 @@ export function stripAppLocal(payload: Record<string, unknown>): Record<string, 
   return out
 }
 
-function relationTargets(payload: Record<string, unknown>): string[] {
-  const relations = payload['relations']
-  if (!Array.isArray(relations)) return []
-  const targets: string[] = []
-  for (const rel of relations) {
-    if (rel !== null && typeof rel === 'object') {
-      const target = (rel as Record<string, unknown>)['target']
-      if (typeof target === 'string' && target) targets.push(target)
-    }
-  }
-  return targets
-}
-
-function isCorePrefixed(uuid: string): boolean {
-  return uuid.startsWith('core_')
-}
-
-/**
- * Collision guard (§7.3 + api/handlers/drain.py:132-143): the app may not
- * collide with the drain-owned `drain` provenance key or the
- * `refs.<app_id>` mapping key.
- */
-export function assertNoPayloadCollision(
-  internalUuid: string,
-  payload: Record<string, unknown>,
-  appId: string,
-): void {
-  if ('drain' in payload) {
-    throw new DrainCollisionError(internalUuid, 'drain')
-  }
-  const refs = payload['refs']
-  if (refs !== null && typeof refs === 'object' && !Array.isArray(refs)) {
-    if (appId in (refs as Record<string, unknown>)) {
-      throw new DrainCollisionError(internalUuid, `refs.${appId}`)
-    }
-  }
-}
-
-/**
- * Fact-lane collision guard (slice 5.1b, decision 15): a fact's drain-owned
- * namespaces live under `payload.metadata` — `metadata.drain` and
- * `metadata.refs.<app_id>` are rejected client-side (bug-guard; the server
- * rejects them too). Non-object metadata carries no collision surface.
- */
-export function assertNoFactPayloadCollision(
-  internalUuid: string,
-  payload: Record<string, unknown>,
-  appId: string,
-): void {
-  const metadata = payload['metadata']
-  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) return
-  const md = metadata as Record<string, unknown>
-  if ('drain' in md) {
-    throw new DrainCollisionError(internalUuid, 'metadata.drain')
-  }
-  const refs = md['refs']
-  if (refs !== null && typeof refs === 'object' && !Array.isArray(refs)) {
-    if (appId in (refs as Record<string, unknown>)) {
-      throw new DrainCollisionError(internalUuid, `metadata.refs.${appId}`)
-    }
-  }
-}
-
 /**
  * Build one wire record from a stored record: strip `app_local`, enforce
  * the collision guard, and rewrite `payload.relations` targets via the
@@ -268,83 +224,6 @@ export function toDrainRecord(
   if (stored.client_created_at !== undefined) record.client_created_at = stored.client_created_at
   if (stored.client_updated_at !== undefined) record.client_updated_at = stored.client_updated_at
   return record
-}
-
-// ============================================================================
-// Topological dependency ordering (§7.3)
-// ============================================================================
-
-function drainSortKey(rec: DrainRecord): [string, string] {
-  return [rec.client_created_at ?? '', rec.internal_uuid]
-}
-
-function compareDrainRecords(a: DrainRecord, b: DrainRecord): number {
-  const ka = drainSortKey(a)
-  const kb = drainSortKey(b)
-  if (ka[0] !== kb[0]) return ka[0] < kb[0] ? -1 : 1
-  if (ka[1] !== kb[1]) return ka[1] < kb[1] ? -1 : 1
-  return 0
-}
-
-/**
- * Kahn's algorithm with a deterministic tie-break by
- * `(client_created_at, internal_uuid)`. Referenced targets come before
- * referencing records. Cycles break deterministically (smallest key
- * first) so Core answers `deferred` for the cycle members instead of the
- * SDK crashing or livelocking.
- */
-export function orderRecordsTopologically(records: DrainRecord[]): DrainRecord[] {
-  const byUuid = new Map<string, DrainRecord>()
-  for (const rec of records) byUuid.set(rec.internal_uuid, rec)
-
-  // edges: target → dependents (target must come first)
-  const dependents = new Map<string, Set<string>>()
-  const indegree = new Map<string, number>()
-  for (const rec of records) {
-    if (!indegree.has(rec.internal_uuid)) indegree.set(rec.internal_uuid, 0)
-  }
-  for (const rec of records) {
-    for (const target of relationTargets(rec.payload)) {
-      if (target === rec.internal_uuid) continue // self-relation: no ordering edge
-      if (!byUuid.has(target) || isCorePrefixed(target)) continue
-      const seen = dependents.get(target) ?? new Set<string>()
-      if (!seen.has(rec.internal_uuid)) {
-        seen.add(rec.internal_uuid)
-        dependents.set(target, seen)
-        indegree.set(rec.internal_uuid, (indegree.get(rec.internal_uuid) ?? 0) + 1)
-      }
-    }
-  }
-
-  const ready: DrainRecord[] = records.filter((r) => (indegree.get(r.internal_uuid) ?? 0) === 0)
-  const out: DrainRecord[] = []
-  const emitted = new Set<string>()
-
-  while (ready.length > 0) {
-    ready.sort(compareDrainRecords)
-    const next = ready.shift()!
-    out.push(next)
-    emitted.add(next.internal_uuid)
-    for (const dep of dependents.get(next.internal_uuid) ?? []) {
-      const d = indegree.get(dep) ?? 0
-      if (d <= 1) {
-        indegree.set(dep, 0)
-        const depRec = byUuid.get(dep)
-        if (depRec && !emitted.has(dep)) ready.push(depRec)
-      } else {
-        indegree.set(dep, d - 1)
-      }
-    }
-  }
-
-  if (out.length < records.length) {
-    // Cycle: deterministic break — emit the remainder in sort-key order.
-    const remaining = records
-      .filter((r) => !emitted.has(r.internal_uuid))
-      .sort(compareDrainRecords)
-    out.push(...remaining)
-  }
-  return out
 }
 
 // ============================================================================
@@ -839,14 +718,6 @@ function normalizeBase(url: string): string {
     throw new AppkitError('instance URL is empty', 'invalid_instance_url')
   }
   return url.replace(/\/+$/, '')
-}
-
-function chunkArray<T>(items: T[], size: number): T[][] {
-  const chunks: T[][] = []
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size))
-  }
-  return chunks
 }
 
 function tallyResults(
