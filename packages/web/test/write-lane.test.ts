@@ -24,6 +24,7 @@ import {
   translateMutation,
 } from '../src/lib/session-lane.js'
 import { queueMutation, ReadOnlyViewerError, resetSyncEngine, triggerFlush } from '../src/lib/sync-engine.js'
+import { pullCompanion } from '../src/lib/companion.js'
 import { localStore } from '../src/lib/sync-store.js'
 import { freshReplica, makeItem, pinClock } from './replica.js'
 import { deleteSessionDatabase, resetSessionDbConnection } from '../src/lib/session-idb.js'
@@ -564,6 +565,77 @@ describe('snapshotsFromFacts — the done-rails wireframe', () => {
       canonical_at: null,
     }
     expect(snapshotsFromFacts([bad])).toEqual([])
+  })
+})
+
+// ============================================================================
+// pullCompanion routing — the C5 regression (E2E S16 caught it, unit tests
+// could not: webappPull returns the STRING 'viewer' when the flag is absent,
+// and a bare truthiness check skipped the viewer pull entirely — a
+// fresh-profile companion never fetched, never saw the 401, and never raised
+// the login banner).
+// ============================================================================
+
+describe('pullCompanion routing', () => {
+  it("the 'viewer' verdict FALLS THROUGH to the 5.1b pull", async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: {} }) // nothing advertised
+    vi.stubGlobal('fetch', fetchMock)
+    await pullCompanion()
+    expect(wire.urls).toContain('/-/health') // the flip probe ran first
+    expect(wire.urls.filter((u) => u === '/mg').length).toBeGreaterThan(0) // the viewer pull RAN
+    expect(wire.urls).not.toContain('/mg/drain') // and nothing wrote
+  })
+
+  it("the 'lane' verdict replaces the pull (the fact-journal refresh is the lane's fingerprint)", async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/-/health') return jsonResponse(200, { apps: { tada: { write_lane: true } } })
+      if (url === '/mg') {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return jsonResponse(200, { ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
+      }
+      throw new Error(`pullCompanion fired a forbidden request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await pullCompanion()
+    const healthCalls = fetchMock.mock.calls.filter(([u]) => String(u) === '/-/health')
+    expect(healthCalls.length).toBeGreaterThanOrEqual(1) // the probe ran
+    expect(bodies.some((b) => b['target_type'] === 'fact')).toBe(true) // the replica refreshes the journal…
+    expect(bodies.every((b) => b['op'] === 'query')).toBe(true) // …and the lane never pulls the mg-lane shape
+  })
+})
+
+// ============================================================================
+// flushSessionLane auth-death surfacing — the C5 regression (E2E S17 caught
+// it: the post-flush convergence refresh swallowed the 401, so an
+// unauthenticated lane sat silently inert — capture surfaces live, no
+// banner, no login path).
+// ============================================================================
+
+describe('flushSessionLane auth-death surfacing', () => {
+  it('the post-flush convergence refresh propagates the 401 as authExpired', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/-/health') return jsonResponse(200, { apps: { tada: { write_lane: true } } })
+      return jsonResponse(401, { ok: false, error: { code: 'missing_auth', message: 'no session' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const outcome = await flushSessionLane()
+    expect(outcome.authExpired).toBe(true)
+    expect(outcome.flushed).toBe(0)
+  })
+
+  it('a non-auth convergence failure still keeps the flushed posture (degrade, not banner)', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/-/health') return jsonResponse(200, { apps: { tada: { write_lane: true } } })
+      if (url === '/mg') return jsonResponse(500, { ok: false, error: { code: 'http', message: 'boom' } })
+      throw new Error(`unexpected ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const outcome = await flushSessionLane()
+    expect(outcome.authExpired).toBe(false)
   })
 })
 

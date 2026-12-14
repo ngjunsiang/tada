@@ -85,7 +85,14 @@ export async function pullCompanion(): Promise<void> {
   }
   pullInFlight ??= (async () => {
     try {
-      if (await webappPull()) return // the lane flushed + refreshed itself
+      // webappPull returns the LANE DECISION ('lane' | 'viewer') — only a
+      // 'lane' verdict replaces the pull (the lane flushed + refreshed
+      // itself); 'viewer' must FALL THROUGH to the 5.1b pull below. (C5
+      // fix: a bare truthiness check treated the 'viewer' STRING as true
+      // and skipped the viewer pull entirely — a fresh-profile companion
+      // never fetched, never saw the 401, and never raised the login
+      // banner. Caught by E2E S16, pinned by the write-lane routing test.)
+      if ((await webappPull()) === 'lane') return
       localStore.setSyncStatus('syncing')
       await loadOnce()
       localStore.setSyncError(null)

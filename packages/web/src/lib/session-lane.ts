@@ -502,10 +502,15 @@ export async function flushSessionLane(): Promise<SessionFlushOutcome> {
     localStore.setSyncStatus(rejected !== null ? 'error' : (await pendingCount()) > 0 ? 'pending' : 'idle')
     // Core truth convergence: refresh right after a flush (mirrors the
     // legacy engine's post-flush pull; failures degrade to the cached view).
+    // AUTH DEATH PROPAGATES (C5 fix, E2E S17): a 401 here is the session's
+    // verdict — swallowing it left an unauthenticated lane silently inert
+    // (capture surfaces live, no banner, no login path). Other refresh
+    // failures keep the flushed posture; the next focus refreshes again.
     try {
       await sessionPull()
       if (rejected === null) localStore.setSyncStatus((await pendingCount()) > 0 ? 'pending' : 'idle')
-    } catch {
+    } catch (err) {
+      if (isUnauthorized(err) || err instanceof MgAuthError) throw err
       /* keep the flushed posture; the next focus refreshes again */
     }
     return {
