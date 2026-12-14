@@ -15,8 +15,14 @@
 # (the workers are also called "memogarden").
 #
 # Environment:
-#   TADA_E2E_SCRATCH     scratch root (default: ~/.cache/memogarden-tada-e2e)
-#   TADA_E2E_API_REPO    api checkout whose venv + code run (default: ~/memogarden/memogarden-api)
+#   TADA_E2E_SCRATCH       scratch root (default: ~/.cache/memogarden-tada-e2e)
+#   TADA_E2E_API_REPO      api checkout whose venv + code run (default: ~/memogarden/memogarden-api)
+#   TADA_E2E_PYTHONPATH    optional; added VERBATIM as PYTHONPATH inside the
+#                          scrubbed env (env -i), so a worktree checkout's
+#                          `api`/`system` packages can shadow the venv's
+#                          site-packages copies (PYTHONPATH precedes the
+#                          .pth-added site dirs). Unset ⇒ byte-identical to
+#                          the pre-5.1b behavior.
 #
 # Runs in the foreground (exec gunicorn); background it from the caller.
 set -euo pipefail
@@ -51,7 +57,9 @@ mkdir -p "$SCRATCH/data" "$SCRATCH/logs" "$SCRATCH/apps"
 [ -f "$SCRATCH/config.toml" ] || printf '[platform]\nport = 17400\n' > "$SCRATCH/config.toml"
 rm -f "$SCRATCH/gunicorn.pid"
 
-exec env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-C.UTF-8}" \
+# The scrubbed exec line, assembled so the optional PYTHONPATH pass-through
+# only ever appears when the caller set it (unset ⇒ identical argv as before).
+set -- \
   MEMOGARDEN_DATA_DIR="$SCRATCH/data" \
   MEMOGARDEN_CONFIG="$SCRATCH/config.toml" \
   MEMOGARDEN_APPS_DIR="$SCRATCH/apps" \
@@ -61,3 +69,8 @@ exec env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-C.UTF-8}" \
   MEMOGARDEN_ERROR_LOG="$SCRATCH/logs/error.log" \
   "$API_REPO/.venv/bin/gunicorn" --config "$API_REPO/gunicorn.conf.py" --chdir "$API_REPO" \
   --pythonpath "$HERE" api_scratch:application
+if [ -n "${TADA_E2E_PYTHONPATH:-}" ]; then
+  set -- PYTHONPATH="$TADA_E2E_PYTHONPATH" "$@"
+fi
+
+exec env -i PATH="$PATH" HOME="$HOME" LANG="${LANG:-C.UTF-8}" "$@"
