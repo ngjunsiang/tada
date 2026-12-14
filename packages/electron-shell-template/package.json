@@ -1,0 +1,13 @@
+{
+  "name": "@memogarden/electron-shell-template",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MemoGarden Electron shell template (spec §12.3): reusable, app-agnostic scaffold — zero app imports, zero npm dependencies, runs the system Electron binary",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && cp src/preload.cjs dist/preload.cjs && cp src/preload-factory.cjs dist/preload-factory.cjs",
+    "test": "tsx --test test/*.test.ts"
+  }
+}
