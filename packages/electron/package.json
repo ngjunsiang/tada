@@ -1,0 +1,26 @@
+{
+  "name": "@tada/electron",
+  "version": "0.2.0",
+  "private": true,
+  "description": "tada Electron vertical: appkit-backed store, legacy-store migration, notification engine, in-app TickTick sync, headless controller (slice 5.1 Slice C)",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && cp src/preload.cjs dist/preload.cjs",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@tada/core": "0.2.0",
+    "@tada/adapters": "0.2.0",
+    "@memogarden/appkit": "0.1.0",
+    "@memogarden/electron-shell-template": "0.1.0",
+    "luxon": "^3"
+  }
+}

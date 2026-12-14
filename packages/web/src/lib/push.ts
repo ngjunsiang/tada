@@ -2,7 +2,14 @@
  * Web Push enablement (PRD §6.1): ask permission, subscribe the service worker
  * under the server's VAPID key, and register the subscription server-side.
  * The server decides when to push; the SW's `push` handler displays.
+ *
+ * Electron runtime: no service worker, no VAPID, no /push/* HTTP — the same
+ * state machine maps onto the main process's native notifications instead
+ * (`tada.notifications.status` / `tada.notifications.setEnabled`), so the
+ * existing Reminder toggle UI works unchanged; heartbeat is a no-op (the
+ * main-process sweep owns desktop reminders).
  */
+import { electronNotificationsSetEnabled, electronNotificationsStatus, isElectronRuntime } from './electron-bridge.js'
 
 export type PushState = 'unsupported' | 'denied' | 'off' | 'on'
 
@@ -17,6 +24,15 @@ function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
 
 /** Current device state, used to decide whether the enable affordance shows. */
 export async function pushState(): Promise<PushState> {
+  if (isElectronRuntime()) {
+    try {
+      const st = await electronNotificationsStatus()
+      if (!st.supported) return 'unsupported'
+      return st.enabled ? 'on' : 'off'
+    } catch {
+      return 'unsupported'
+    }
+  }
   if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
     return 'unsupported'
   }
@@ -31,6 +47,11 @@ export async function pushState(): Promise<PushState> {
  * registration failure; success means the server can push to this device.
  */
 export async function enablePush(): Promise<void> {
+  if (isElectronRuntime()) {
+    const res = await electronNotificationsSetEnabled(true)
+    if (!res.ok) throw new Error(res.error.message || 'could not enable desktop notifications')
+    return
+  }
   const permission = await Notification.requestPermission()
   if (permission !== 'granted') throw new Error('notification permission was denied')
   const reg = await navigator.serviceWorker.ready
@@ -57,6 +78,14 @@ export async function enablePush(): Promise<void> {
  * swallowed. Permission stays granted, so re-enabling never re-prompts.
  */
 export async function disablePush(): Promise<void> {
+  if (isElectronRuntime()) {
+    try {
+      await electronNotificationsSetEnabled(false)
+    } catch {
+      // self-healing parity with the web lane: a failed ack is not fatal
+    }
+    return
+  }
   const reg = await navigator.serviceWorker.getRegistration()
   const sub = reg ? await reg.pushManager.getSubscription() : null
   if (!sub) return
@@ -81,6 +110,7 @@ export async function disablePush(): Promise<void> {
  * subscription: the context is demonstrably alive, it's right here.
  */
 export async function heartbeatPush(): Promise<void> {
+  if (isElectronRuntime()) return // main-process sweep owns desktop reminders
   const reg = await navigator.serviceWorker.getRegistration()
   const sub = reg ? await reg.pushManager.getSubscription() : null
   if (!sub) return

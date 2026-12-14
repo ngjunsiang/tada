@@ -1,5 +1,6 @@
 import type { CommandResult } from '@tada/core'
 import { ApiError } from './api-error.js'
+import { electronSyncTickTick, isElectronRuntime } from './electron-bridge.js'
 
 export type FloatingResult = Extract<CommandResult, { type: 'floating' }>
 export type DayResult = Extract<CommandResult, { type: 'day' }>
@@ -33,8 +34,11 @@ export { ApiError }
  *  mandatory (TickTick sync, manual reload). Regular reads + writes go
  *  through the offline-first local engine (`sync-engine.ts`). */
 export const api = {
-  /** Manual TickTick sync — not a dispatcher op; its own serve bridge endpoint. */
+  /** Manual TickTick sync — not a dispatcher op; its own serve bridge endpoint.
+   *  Electron mode: the in-app sync engine runs store-direct in the main
+   *  process (no HTTP, no /reload) — routed through the IPC bridge. */
   syncTickTick: async (): Promise<SyncTickTickResult> => {
+    if (isElectronRuntime()) return electronSyncTickTick()
     const res = await fetch('/sync/ticktick', { method: 'POST' })
     const body = (await res.json().catch(() => null)) as
       | ({ ok: true } & SyncTickTickResult)

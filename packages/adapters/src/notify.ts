@@ -18,8 +18,8 @@ import { dayOf, defaultZone, expandOccurrences, nowNaive, type Item, type Naive,
  * interaction, so waiting for items would silently never fire).
  */
 
-const GRACE_MS = 15 * 60_000
-const STATE_PRUNE_MS = 7 * 24 * 3600_000
+export const GRACE_MS = 15 * 60_000
+export const STATE_PRUNE_MS = 7 * 24 * 3600_000
 /** Retract delivery is retried (PRD §6.5): the one-shot retract push is exactly
  *  what strands a toast when a device defers it — power-saver/doze holds
  *  normal-urgency pushes for hours, a background-frozen browser context holds
@@ -28,9 +28,9 @@ const STATE_PRUNE_MS = 7 * 24 * 3600_000
  *  queued stale copy dies of age before the next retry lands. Beyond the
  *  window the mark goes quiet — a context unreachable for a full day is one
  *  the liveness TTL evicts anyway, and its toast is a manual swipe. */
-const RETRACT_RETRY_BASE_MS = 5 * 60_000
-const RETRACT_RETRY_CAP_MS = 60 * 60_000
-const RETRACT_RETRY_WINDOW_MS = 24 * 3600_000
+export const RETRACT_RETRY_BASE_MS = 5 * 60_000
+export const RETRACT_RETRY_CAP_MS = 60 * 60_000
+export const RETRACT_RETRY_WINDOW_MS = 24 * 3600_000
 const RETRACT_TTL_S = 3600
 /** A subscription is kept only while its context keeps checking in (PRD §6.5):
  *  zero liveness for this long and the sweep unsubscribes it. Delivery success
@@ -91,7 +91,7 @@ export type PushSender = (
  *  sentAt strings — `readState` normalizes them on load. A slot retracted
  *  before the retry window (2026-11-01) carries only `retractedAt`; it is
  *  read as one attempt made. */
-interface FireMark {
+export interface FireMark {
   sentAt: string
   /** First retract attempt — anchors the retry window. */
   retractedAt?: string
@@ -393,7 +393,7 @@ export async function sweepReminders(
  *  frozen — it never moves). A virtual occurrence is bound to the template's
  *  anchor + rule instead: live only while the series still generates the
  *  fired start, stale the moment the sync moves the anchor past it (§10.51). */
-async function finishedPredicate(store: Store, now: Naive): Promise<(key: string) => boolean> {
+export async function finishedPredicate(store: Store, now: Naive): Promise<(key: string) => boolean> {
   const items = await store.listItems()
   const byUid = new Map(items.map((i) => [i.uid, i]))
   const occBySlot = new Map<string, Item>()

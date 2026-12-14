@@ -1,4 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query'
+import { getElectronBridge, isElectronRuntime, type AppkitStatus } from './electron-bridge.js'
+import { openDetail } from './detail.js'
+import { applyAppkitStatus, localStore } from './sync-store.js'
 import { pullLatest } from './sync-engine.js'
 
 /**
@@ -12,8 +15,15 @@ import { pullLatest } from './sync-engine.js'
  * EventSource retry is native (3s, served header); the sw passes /events
  * through untouched (network-only). Offline: the socket simply fails and
  * retried connects stay cheap — local reads are unaffected.
+ *
+ * Electron runtime: no SSE, no HTTP. The main process pushes the same three
+ * signals over the preload bridge instead: `store-changed` (bump + invalidate
+ * — queries re-run against the main-process store over IPC), `drain-status`
+ * (fold the drain counters into the sync chip), and `navigate` (a desktop
+ * notification click lands on the item detail card).
  */
 export function watchStoreEvents(qc: QueryClient, Es?: typeof EventSource): () => void {
+  if (isElectronRuntime()) return watchElectronStoreEvents(qc)
   const Source = Es ?? (globalThis as { EventSource?: typeof EventSource }).EventSource
   // no EventSource (old jsdom hosts, exotic browsers) — live sync quietly off
   if (!Source) return () => {}
@@ -48,3 +58,41 @@ export function watchStoreEvents(qc: QueryClient, Es?: typeof EventSource): () =
 
 /** A write burst coalesces into one sync.pull wave. */
 const BURST_MS = 400
+
+/** Electron lane: main-pushed events instead of SSE (see above). */
+function watchElectronStoreEvents(qc: QueryClient): () => void {
+  const bridge = getElectronBridge()
+  if (!bridge) return () => {}
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const bump = () => {
+    timer ??= setTimeout(() => {
+      timer = null
+      localStore.bumpVersion()
+      qc.invalidateQueries()
+    }, BURST_MS)
+  }
+  const offStore = bridge.app.on('store-changed', bump)
+  const offDrain = bridge.app.on('drain-status', (payload) => {
+    if (payload && typeof payload === 'object') applyAppkitStatus(payload as AppkitStatus)
+  })
+  const offNavigate = bridge.app.on('navigate', (payload) => {
+    const path = (payload as { path?: unknown } | null)?.path
+    if (typeof path !== 'string') return
+    // notification clicks carry "/i/<ref>" — land on the item detail card
+    const m = /^\/i\/(.+)$/.exec(path)
+    if (!m) return
+    let ref = m[1]
+    try {
+      ref = decodeURIComponent(ref)
+    } catch {
+      /* keep the raw ref */
+    }
+    openDetail(ref)
+  })
+  return () => {
+    offStore()
+    offDrain()
+    offNavigate()
+    if (timer) clearTimeout(timer)
+  }
+}

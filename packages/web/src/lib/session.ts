@@ -1,3 +1,5 @@
+import { isElectronRuntime } from './electron-bridge.js'
+
 export interface SessionExpiredHandlers {
   /** Register the UI hook; App uses it to raise the non-blocking re-auth banner. */
   setSessionExpiredHandler(h: (() => void) | null): void
@@ -38,6 +40,9 @@ let probing: Promise<boolean> | null = null
  *  with redirect:'manual': an opaque redirect ⇒ session dead; anything else
  *  (server answer, network error) is a real outage and not ours to fix. */
 export async function authSessionDead(): Promise<boolean> {
+  // Electron runtime: no Cloudflare Access, no same-origin session to lose —
+  // never probes /health (the answer is always "alive").
+  if (isElectronRuntime()) return false
   probing ??= (async () => {
     try {
       const res = await fetch('/health', { redirect: 'manual', cache: 'no-store' })
@@ -57,6 +62,7 @@ export async function authSessionDead(): Promise<boolean> {
  *  pauses background sync while local offline reads + queued writes keep
  *  working from IndexedDB. */
 export function watchForAuthDeath(err: unknown): void {
+  if (isElectronRuntime()) return // no CF Access session in the Electron shell
   if (!(err instanceof TypeError)) return // fetch never left the app layer
   void authSessionDead().then((dead) => {
     if (!dead) return

@@ -11,9 +11,15 @@
  *  whenever enumeration came back empty, and the phone's 2026-11-02 17:26
  *  load went entirely unlogged — silent in both directions. Now every run
  *  reports what it saw (registration, enumeration size, enumeration error)
- *  into the journal, so the lane's next silent failure names itself. */
+ *  into the journal, so the lane's next silent failure names itself.
+ *
+ *  Electron runtime: a clean no-op — desktop notifications live in the main
+ *  process and the main process retracts its own notifications directly; the
+ *  renderer never touches HTTP /notify/stale. */
+import { isElectronRuntime } from './electron-bridge.js'
 
 export async function reconcileTray(): Promise<void> {
+  if (isElectronRuntime()) return
   const sw = navigator.serviceWorker
   if (!sw) return
   let reg: ServiceWorkerRegistration | null = null
@@ -51,6 +57,7 @@ export async function reconcileTray(): Promise<void> {
 /** Triggers: page load and every return to visibility (App effect
  *  convention — returns the cleanup). */
 export function watchTray(): () => void {
+  if (isElectronRuntime()) return () => {}
   void reconcileTray()
   const onVisible = () => {
     if (document.visibilityState === 'visible') void reconcileTray()

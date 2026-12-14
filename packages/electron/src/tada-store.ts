@@ -1,0 +1,211 @@
+/**
+ * TadaAppkitStore — `@tada/core`'s `Store` port over the §6 appkit
+ * `LocalStore` (`entities/Task|Recurrence/…`, `app_local/snapshots/…`),
+ * with the §7.2 split:
+ *   - undrained records mutate locally (the store doubles as the outbox —
+ *     works 100% offline);
+ *   - already-drained records are a read-only cache: explicit edits go to
+ *     Core FIRST (`POST /mg op:"edit"`), and only a 200 OK refreshes the
+ *     local cache. Offline (or not enrolled) they FAIL CLOSED with
+ *     `DrainedRecordReadOnlyError` — a drained record is never mutated
+ *     locally.
+ *   - non-mutating dispatcher ops run under `withReadOnlyRollover`, so the
+ *     automatic `rolloverSweep` inside `dispatch` skips drained items
+ *     instead of crashing offline reads.
+ */
+import type { LocalDate, Snapshot, SnapshotEntry, Store } from '@tada/core'
+import type { Item } from '@tada/core'
+import {
+  DrainedRecordReadOnlyError,
+  type CoreClient,
+  type LocalStore,
+  type StoredEntityRecord,
+  stripAppLocal,
+} from '@memogarden/appkit'
+import {
+  clientTimestamps,
+  entityToItem,
+  entityToTemplate,
+  itemToTaskPayload,
+  templateToRecurrencePayload,
+} from './mapping.js'
+
+export interface TadaAppkitStoreOptions {
+  localStore: LocalStore
+  /** Journal zone for snapshot files + naive→UTC conversion. */
+  zone?: string
+  /**
+   * Returns the live Core client when enrolled (connection + api key
+   * configured), else null/undefined. Consulted ONLY for already-drained
+   * record edits (§7.2).
+   */
+  getCoreClient?: () => CoreClient | null | undefined
+}
+
+const TASK_TYPE = 'Task'
+const RECURRENCE_TYPE = 'Recurrence'
+
+export class TadaAppkitStore implements Store {
+  readonly localStore: LocalStore
+  readonly zone: string
+  private readonly getCoreClient: () => CoreClient | null | undefined
+  private readOnlyRolloverMode = false
+
+  constructor(opts: TadaAppkitStoreOptions) {
+    this.localStore = opts.localStore
+    this.zone = opts.zone ?? 'Asia/Singapore'
+    this.getCoreClient = opts.getCoreClient ?? (() => null)
+  }
+
+  // -- §7.2 scoped flag -------------------------------------------------------
+
+  /**
+   * Run `fn` in read-only-rollover mode: automatic store writes made by the
+   * dispatcher's rollover sweep skip already-drained records instead of
+   * throwing, so non-mutating ops (list/show/search/review/chains/tags/
+   * inventory) never crash on offline drained stores. Undrained writes still
+   * land normally.
+   */
+  async withReadOnlyRollover<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.readOnlyRolloverMode
+    this.readOnlyRolloverMode = true
+    try {
+      return await fn()
+    } finally {
+      this.readOnlyRolloverMode = prev
+    }
+  }
+
+  // -- items -------------------------------------------------------------------
+
+  async getItem(uid: string): Promise<Item | null> {
+    const record = await this.localStore.getEntity(TASK_TYPE, uid)
+    return record ? entityToItem(record) : null
+  }
+
+  async listItems(): Promise<Item[]> {
+    return this.listMapped(TASK_TYPE, entityToItem)
+  }
+
+  async putItem(item: Item): Promise<void> {
+    await this.putMapped(item, TASK_TYPE, itemToTaskPayload)
+  }
+
+  /** Local delete — only allowed on UNDRAINED records (§7.2; drained removals go through Core). */
+  async deleteItem(uid: string): Promise<void> {
+    await this.deleteLocal(TASK_TYPE, uid)
+  }
+
+  // -- series templates --------------------------------------------------------
+
+  async getTemplate(uid: string): Promise<Item | null> {
+    const record = await this.localStore.getEntity(RECURRENCE_TYPE, uid)
+    return record ? entityToTemplate(record) : null
+  }
+
+  async listTemplates(): Promise<Item[]> {
+    return this.listMapped(RECURRENCE_TYPE, entityToTemplate)
+  }
+
+  async putTemplate(template: Item): Promise<void> {
+    await this.putMapped(template, RECURRENCE_TYPE, templateToRecurrencePayload)
+  }
+
+  async deleteTemplate(uid: string): Promise<void> {
+    await this.deleteLocal(RECURRENCE_TYPE, uid)
+  }
+
+  // -- snapshots (app_local/snapshots/<YYYY-MM-DD>.json) -----------------------
+
+  async getSnapshot(date: LocalDate): Promise<Snapshot | null> {
+    return this.localStore.readAppLocalJson<Snapshot>(`snapshots/${date}.json`)
+  }
+
+  async appendSnapshotEntries(date: LocalDate, entries: SnapshotEntry[], timeZone: string): Promise<void> {
+    const snap = (await this.getSnapshot(date)) ?? { date, timeZone, entries: [] }
+    const have = new Set(snap.entries.map((e) => e.uid))
+    snap.entries = [...snap.entries, ...entries.filter((e) => !have.has(e.uid))]
+    await this.localStore.writeAppLocalJson(`snapshots/${date}.json`, snap)
+  }
+
+  async listSnapshotDates(): Promise<LocalDate[]> {
+    const names = await this.localStore.listAppLocalFiles('snapshots')
+    return names
+      .filter((n) => n.endsWith('.json'))
+      .map((n) => n.slice(0, -'.json'.length))
+      .sort()
+  }
+
+  // -- internals -----------------------------------------------------------------
+
+  private async listMapped(
+    type: string,
+    map: (record: StoredEntityRecord) => Item,
+  ): Promise<Item[]> {
+    const uids = await this.localStore.listEntityUuids(type)
+    const out: Item[] = []
+    for (const uid of uids) {
+      const record = await this.localStore.getEntity(type, uid)
+      if (record) out.push(map(record))
+    }
+    return out
+  }
+
+  private async putMapped(
+    item: Item,
+    type: string,
+    build: (item: Item, zone: string) => Record<string, unknown>,
+  ): Promise<void> {
+    const payload = build(item, this.zone)
+    const globalUuid = await this.localStore.getGlobalUuid(item.uid)
+    if (!globalUuid) {
+      // Undrained (or brand new): local write; the store doubles as the
+      // outbox — works 100% offline.
+      const ts = clientTimestamps(item, this.zone)
+      await this.localStore.putEntity({
+        internal_uuid: item.uid,
+        type,
+        payload,
+        client_created_at: ts.client_created_at,
+        client_updated_at: ts.client_updated_at,
+      })
+      return
+    }
+    if (this.readOnlyRolloverMode) {
+      // Automatic rollover inside a non-mutating op: skip drained records
+      // instead of failing the read (§7.2).
+      return
+    }
+    // Explicit mutation of an already-drained record: Core FIRST (§7.2).
+    const client = this.getCoreClient()
+    if (!client) {
+      throw new DrainedRecordReadOnlyError(item.uid, globalUuid)
+    }
+    try {
+      await client.edit(globalUuid, { set: stripAppLocal(payload) })
+    } catch {
+      // Core unreachable / non-200: fail closed — the local read-only cache
+      // is never mutated while offline (§7.2).
+      throw new DrainedRecordReadOnlyError(item.uid, globalUuid)
+    }
+    // 200 OK → refresh the read-only local cache so it mirrors Core truth.
+    const existing = await this.localStore.getEntity(type, item.uid)
+    const ts = clientTimestamps(item, this.zone)
+    await this.localStore.refreshDrainedCache({
+      internal_uuid: item.uid,
+      type,
+      payload,
+      client_created_at: ts.client_created_at,
+      client_updated_at: ts.client_updated_at,
+      revision: existing?.revision ?? 1,
+    })
+  }
+
+  private async deleteLocal(type: string, uid: string): Promise<void> {
+    const globalUuid = await this.localStore.getGlobalUuid(uid)
+    if (globalUuid) {
+      throw new DrainedRecordReadOnlyError(uid, globalUuid)
+    }
+    await this.localStore.deleteEntity(type, uid)
+  }
+}

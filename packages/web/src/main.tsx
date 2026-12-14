@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.js'
+import { isElectronRuntime } from './lib/electron-bridge.js'
 import { launchAction } from './lib/launch.js'
 import './styles.css'
 
@@ -10,8 +11,10 @@ import './styles.css'
 const initialLaunch = launchAction(window.location.href)
 
 // PWA installability (Firefox requires a live service worker) + offline shell.
-// Best-effort: the app is fully functional without it.
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+// Best-effort: the app is fully functional without it. NEVER in Electron
+// (§12.2): the app://tada standard scheme already is a secure context, the
+// main process owns offline support, and updates ride the package manager.
+if (import.meta.env.PROD && !isElectronRuntime() && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {})
   })
