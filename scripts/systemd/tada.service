@@ -10,5 +10,12 @@ ExecStart=%h/.local/bin/tada serve --port 7427
 Restart=on-failure
 RestartSec=3
 
+# Phase-2 drain trigger credential (RFC-013 register D-2): a RESTRICTED
+# memogarden key (provider_run capability only) that lets tada poke the
+# tada provider run endpoint after mutating commands. Optional — absent
+# file = hourly heartbeat only. Mint: POST /api-keys/ (JWT) with
+# {"name": "tada-trigger", "capabilities": ["provider_run"]}.
+EnvironmentFile=-%h/.config/memogarden/agents.d/tada-serve.env
+
 [Install]
 WantedBy=default.target

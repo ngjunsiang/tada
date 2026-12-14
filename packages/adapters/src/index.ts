@@ -8,11 +8,18 @@ export { startServe, DEFAULT_PORT, type ServeHandle, type ServeOptions } from '.
 export {
   ensureVapid,
   dueReminders,
+  finishedPredicate,
   heartbeat,
   listSubscriptions,
   subscribe,
   unsubscribe,
   sweepReminders,
+  GRACE_MS,
+  STATE_PRUNE_MS,
+  RETRACT_RETRY_BASE_MS,
+  RETRACT_RETRY_CAP_MS,
+  RETRACT_RETRY_WINDOW_MS,
+  type FireMark,
   type PushSubscriptionLike,
   type ReminderPayload,
 } from './notify.js'

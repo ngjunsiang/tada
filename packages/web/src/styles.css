@@ -418,6 +418,32 @@ h4 {
   max-width: 70vw;
 }
 
+/* --- platform panel (Slice C2: Electron runtime only — the pill + popover
+   covering connection / enrollment / drain; tokens only, so night banks it) --- */
+.platform-backdrop { position: fixed; inset: 0; z-index: 44; background: transparent; }
+.platform-panel {
+  position: fixed; top: calc(var(--topbar-h, 0px) + var(--sp-4)); right: 14px; z-index: 45;
+  width: 430px; max-width: calc(100vw - 28px);
+  max-height: calc(100dvh - var(--topbar-h, 0px) - 24px); overflow-y: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-xl);
+  box-shadow: var(--shadow-3); padding: var(--sp-6);
+}
+.platform-head { display: flex; align-items: center; gap: var(--sp-5); margin-bottom: var(--sp-3); }
+.platform-title {
+  font-size: var(--fs-base); text-transform: uppercase; letter-spacing: 0.4px;
+  color: var(--muted); font-weight: 600;
+}
+.platform-head .ui-btn { margin-left: auto; }
+.platform-section { border-top: 1px solid var(--line); margin-top: var(--sp-4); padding-top: var(--sp-4); }
+.platform-section h4 { margin: 0 0 var(--sp-2); }
+.platform-url { display: flex; gap: var(--sp-3); margin-bottom: var(--sp-2); }
+.platform-url .ui-field { flex: 1; min-width: 0; }
+.platform-actions { display: flex; gap: var(--sp-4); align-items: center; flex-wrap: wrap; margin-top: var(--sp-3); }
+.platform-error { color: var(--bad); font-size: var(--fs-md); margin-top: var(--sp-2); overflow-wrap: anywhere; }
+.platform-mismatch { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); margin-top: var(--sp-2); }
+.platform-notify { display: flex; gap: var(--sp-3); align-items: center; font-size: var(--fs-md); color: var(--ink); cursor: pointer; }
+.platform-notify input { accent-color: var(--accent); }
+
 /* --- phone (installed PWA / narrow screens): page scroll, tighter gutter --- */
 @media (max-width: 720px) {
   :root { --tl-gutter: 58px; }

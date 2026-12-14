@@ -4,6 +4,7 @@ import { Button, Tab } from './components/ui/index.js'
 import { AddFloating } from './components/AddFloating.js'
 import { ErrorBoundary } from './components/ErrorBoundary.js'
 import { MenuButton } from './components/MenuButton.js'
+import { PlatformPanel, PlatformStatus } from './components/PlatformPanel.js'
 import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
@@ -12,6 +13,7 @@ import { SyncStatusChip } from './components/SyncStatusChip.js'
 import { ThemeToggle } from './components/ThemeToggle.js'
 import { useMediaQuery, useLocalStoreVersion, useToday } from './hooks.js'
 import { setConfirmBlockedHandler, type BlockedDoneRequest } from './lib/confirm.js'
+import { isElectronRuntime } from './lib/electron-bridge.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
 import { setAddHandler, wireLaunches, type LaunchAction } from './lib/launch.js'
 import { setPickHandler, type PickRequest } from './lib/pick.js'
@@ -74,6 +76,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
   const [authDead, setAuthDead] = useState(false)
   /** a newer build is deployed than this page runs (§10.44): quiet banner */
   const [updateReady, setUpdateReady] = useState(false)
+  /** Slice C2: the platform status panel (Electron runtime only) */
+  const [platformOpen, setPlatformOpen] = useState(false)
+  const electron = isElectronRuntime()
   /** §10.74: the out-of-order done confirm — one small dialog above every
    *  panel; the awaiting mutation resolves on the user's pick */
   const [blockedDone, setBlockedDone] = useState<(BlockedDoneRequest & { resolve: (ok: boolean) => void }) | null>(null)
@@ -256,6 +261,7 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
       <header className="topbar" ref={topbarRef}>
         <div className="topbar-left">
           <span className="brand">tada</span>
+          {electron && <PlatformStatus onOpen={() => setPlatformOpen(true)} />}
           <SyncStatusChip />
           <PushButton onToast={showToast} />
           <SyncButton onToast={showToast} />
@@ -372,6 +378,8 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
           </div>
         </div>
       )}
+
+      {electron && platformOpen && <PlatformPanel onClose={() => setPlatformOpen(false)} />}
 
       {toast && <div className="toast">{toast}</div>}
     </>

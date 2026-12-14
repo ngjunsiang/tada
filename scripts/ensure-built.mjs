@@ -6,11 +6,22 @@
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
-const coreEntry = new URL('../packages/core/dist/index.js', import.meta.url)
-if (existsSync(coreEntry)) {
+const required = [
+  ['@tada/core', new URL('../packages/core/dist/index.js', import.meta.url)],
+  ['@tada/adapters', new URL('../packages/adapters/dist/index.js', import.meta.url)],
+  ['@memogarden/appkit', new URL('../packages/appkit/dist/index.js', import.meta.url)],
+  ['@memogarden/electron-shell-template', new URL('../packages/electron-shell-template/dist/index.js', import.meta.url)],
+  ['@tada/electron', new URL('../packages/electron/dist/index.js', import.meta.url)],
+]
+
+const missing = required.filter(([, url]) => !existsSync(url)).map(([name]) => name)
+if (missing.length === 0) {
   process.exit(0)
 }
 
-console.error('pretest: @tada/core is unbuilt — building core + adapters (first run on this checkout only)')
-const r = spawnSync('npm', ['run', 'build', '-w', '@tada/core', '-w', '@tada/adapters'], { stdio: 'inherit' })
-process.exit(r.status ?? 1)
+console.error(`pretest: unbuilt workspace packages (${missing.join(', ')}) — building prerequisites`)
+for (const pkg of missing) {
+  const r = spawnSync('npm', ['run', 'build', '-w', pkg], { stdio: 'inherit' })
+  if ((r.status ?? 1) !== 0) process.exit(r.status ?? 1)
+}
+process.exit(0)

@@ -8,7 +8,11 @@
  *  shell-strategy deploys. The banner is the user's to act on: reload is a
  *  tap, never automatic (drafts live in open panels). Once notified about a
  *  build, that build stays notified (dismissal sticks); a different served
- *  build re-notifies. */
+ *  build re-notifies.
+ *
+ *  Electron runtime: a clean no-op (§12.2) — updates ride the package
+ *  manager, the app origin is app://tada, and the page never fetches '/'. */
+import { isElectronRuntime } from './electron-bridge.js'
 
 type UpdateHandler = () => void
 
@@ -56,6 +60,7 @@ async function checkServedBuild(): Promise<void> {
 
 /** Register the triggers; returns the cleanup (App effect convention). */
 export function watchForAppUpdates(): () => void {
+  if (isElectronRuntime()) return () => {}
   const onVisible = () => {
     if (document.visibilityState === 'visible') void checkServedBuild()
   }

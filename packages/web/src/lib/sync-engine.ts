@@ -34,6 +34,15 @@ import {
   outboxEnqueue,
   type OutboxEntry,
 } from './offline-db.js'
+import {
+  DrainedReadOnlyClientError,
+  electronAppkitStatus,
+  electronCmd,
+  electronDrainNow,
+  isElectronRuntime,
+} from './electron-bridge.js'
+import { applyAppkitStatus } from './sync-store.js'
+import { reportError } from './toast.js'
 
 /** Ops where the client mints the uid for the created entity (Layer 3). */
 interface CreateOpUidPlacement {
@@ -113,6 +122,12 @@ export async function queueMutation({ op, args }: MutationContext): Promise<Muta
 }
 
 async function runQueuedMutation(op: string, args: Record<string, unknown>): Promise<MutationOutcome> {
+  // Electron runtime: the op executes in the MAIN process against the appkit
+  // store — the main process is the outbox (§7.2), so the renderer does zero
+  // IndexedDB and zero HTTP. opId keeps the replay idempotent across the
+  // store's crash-resume; mintArgs still mints client uids so the drain
+  // identity is deterministic and the optimistic UI hooks keep working.
+  if (isElectronRuntime()) return runElectronMutation(op, args)
   const opId = uuidv7()
   const finalArgs = mintArgs(op, args)
   // Enqueue BEFORE the local apply (S1): the outbox entry is the source of
@@ -134,8 +149,36 @@ async function runQueuedMutation(op: string, args: Record<string, unknown>): Pro
   return { opId, result }
 }
 
-/** Pure query — run against the local replica without touching the outbox. */
+/** Electron mutation path: `tada.cmd` over IPC, rejecting on failure so React
+ *  Query's optimistic rollback restores the read-only cached view cleanly. A
+ *  `drained_record_readonly` rejection (§7.2: offline edits of drained
+ *  records fail closed) surfaces as DrainedReadOnlyClientError AND raises the
+ *  clear non-blocking toast here, so the feedback lands even if a caller
+ *  swallows the rejection. */
+async function runElectronMutation(op: string, args: Record<string, unknown>): Promise<MutationOutcome> {
+  const opId = uuidv7()
+  const finalArgs = mintArgs(op, args)
+  const res = await electronCmd<import('@tada/core').CommandResult>(op, finalArgs, opId)
+  if (!res.ok) {
+    if (res.code === 'drained_record_readonly') {
+      const err = new DrainedReadOnlyClientError(res.internalUuid, res.globalUuid)
+      reportError(err)
+      throw err
+    }
+    throw new Error(res.error || `command "${op}" failed`)
+  }
+  return { opId, result: res.result }
+}
+
+/** Pure query — Electron mode: straight over IPC to the main-process store
+ *  (zero IndexedDB, zero HTTP). Web mode: run against the local replica
+ *  without touching the outbox. */
 export async function queryLocal<T>(op: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (isElectronRuntime()) {
+    const res = await electronCmd<T>(op, args)
+    if (!res.ok) throw new Error(res.error || `query "${op}" failed`)
+    return res.result
+  }
   return (await localStore.dispatchLocal({ op: op as never, args } as never)) as T
 }
 
@@ -149,12 +192,55 @@ async function postCmd(entry: OutboxEntry): Promise<{ status: number; body: { ok
   return { status: res.status, body: body ?? { ok: false, error: res.statusText, code: 'http' } }
 }
 
-/** Serialized single-flight outbox flush. Failures keep remaining entries. */
+/** Serialized single-flight flush. Web mode: outbox replay over POST /cmd.
+ *  Electron mode: a manual drain trigger (§7.2) in the main process — zero
+ *  HTTP /cmd, zero /health. Failures keep remaining entries. */
 export function triggerFlush(): Promise<FlushOutcome> {
+  if (isElectronRuntime()) {
+    flushInFlight ??= runElectronFlush().finally(() => {
+      flushInFlight = null
+    })
+    return flushInFlight
+  }
   flushInFlight ??= runFlush().finally(() => {
     flushInFlight = null
   })
   return flushInFlight
+}
+
+/** Electron flush: "sync now" = drainNow in the main process (the main
+ *  process also drains on its own launch/periodic triggers and pushes
+ *  drain-status events; this only adds the explicit user gesture). A drain
+ *  with nothing pending is skipped — the status refresh is the answer. */
+async function runElectronFlush(): Promise<FlushOutcome> {
+  try {
+    const status = await electronAppkitStatus()
+    if (!status.enrolled) {
+      applyAppkitStatus(status) // local-only chip label
+      return { flushed: 0, remaining: status.pendingCount, authExpired: false }
+    }
+    if (status.pendingCount === 0) {
+      applyAppkitStatus(status)
+      return { flushed: 0, remaining: 0, authExpired: false }
+    }
+    localStore.setSyncStatus('syncing')
+    const res = await electronDrainNow()
+    if (res.ok) {
+      applyAppkitStatus(res.status)
+      return { flushed: res.summary.drained, remaining: res.status.pendingCount, authExpired: false }
+    }
+    // Failure: fold the freshest status in (its lastDrainError mirrors this
+    // failure), then make sure THIS message is what the chip shows. An
+    // instance_id_mismatch keeps its confirm gesture in the platform panel.
+    const fresh = await electronAppkitStatus()
+    applyAppkitStatus(fresh)
+    if (!localStore.snapshotState().syncError) localStore.setSyncError(res.error.message)
+    return { flushed: 0, remaining: fresh.pendingCount, authExpired: false }
+  } catch (err) {
+    localStore.setSyncStatus('error')
+    localStore.setSyncError(err instanceof Error ? err.message : 'sync failed')
+    return { flushed: 0, remaining: 0, authExpired: false }
+  }
 }
 
 /** S1: the whole drain runs under the cross-tab `tada-outbox` Web Lock, so
@@ -279,8 +365,11 @@ async function flushOutbox(): Promise<FlushOutcome> {
   return { flushed, remaining, authExpired }
 }
 
-/** Delta sync pull (Layer 4). Full snapshot on cold boot / epoch change. */
+/** Delta sync pull (Layer 4). Full snapshot on cold boot / epoch change.
+ *  Electron mode: a clean no-op — the main process owns pulls/drain; the
+ *  renderer never speaks HTTP to a server. */
 export async function pullLatest(pageOffset?: number): Promise<void> {
+  if (isElectronRuntime()) return
   await localStore.ensureReady()
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return
   pullInFlight ??= pullSync(pageOffset).finally(() => {
@@ -411,8 +500,25 @@ export function getSyncState(): LocalStoreSnapshot {
   return localStore.snapshotState()
 }
 
-/** Wire global triggers: online, visibilitychange, focus + SW outbox messages. */
+/** Wire global triggers: online, visibilitychange, focus + SW outbox messages.
+ *  Electron mode: no service worker exists — the window-level triggers stay
+ *  (they nudge the main-process drain) and the SW lane is skipped. */
 export function wireSyncTriggers(): () => void {
+  if (isElectronRuntime()) {
+    const onOnline = () => void triggerFlush()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void triggerFlush()
+    }
+    const onFocus = () => void triggerFlush()
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onFocus)
+    }
+  }
   const onOnline = () => void triggerFlush()
   const onVisible = () => {
     if (document.visibilityState === 'visible') void triggerFlush()

@@ -1,0 +1,18 @@
+# tada app manifest — MemoGarden client platform spec §4.1.
+# Validated by memogarden-api/api/apps.py load_manifest(); unknown fields
+# (e.g. local_origin) are forward-compat extras per §4.1.
+slug: tada
+name: tada
+version: 0.2.0
+description: Local-first todo app and journaling calendar
+modes: [electron]
+electron_major: ">=41 <43"   # tracks the Arch system electron major; refused at launch on mismatch (exit 2)
+local_origin: app://tada     # §12.2: one declared local origin — custom standard privileged scheme, zero loopback TCP ports
+grants:
+  request:                   # what RFC-018 native enrollment submits (§10.3)
+    grants: []               # RFC-011 grant set (read-visibility axis)
+    capabilities: [mg_api, sse, app_drain]   # restricted-key capability axis (client capability set)
+store: true                  # local JSON store + drain (§6–§7); app semver and store schema_version are independent counters
+entry:
+  webapp: packages/web/dist/             # kept populated so api/apps.py manifest validation passes if ever inspected
+  electron: packages/electron/dist/main.js

@@ -42,6 +42,7 @@ import {
   outboxAll,
   outboxCount,
 } from './offline-db.js'
+import { isElectronRuntime, type AppkitStatus } from './electron-bridge.js'
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'pending' | 'auth-expired' | 'error'
 
@@ -208,6 +209,38 @@ class LocalStoreSingleton {
     this.emit()
   }
 
+  /** Electron runtime: the main process owns the store — a pushed
+   *  `store-changed` event bumps the replica version so the chip and every
+   *  `useLocalStoreVersion` subscriber re-render (queries invalidate via the
+   *  live bridge in live.ts). */
+  bumpVersion(): void {
+    this.emit()
+  }
+
+  /** Electron runtime: fold a pushed AppkitStatus (the `drain-status` event, or
+   *  a drain result) into the sync chip state — the Electron analogue of the
+   *  outbox-count/pull bookkeeping the web engine does. An unenrolled store is
+   *  fully local-first: the chip shows the clear local-only label ('offline');
+   *  enrolled maps pending/error/idle exactly like the web outbox does. */
+  applyAppkitStatus(status: AppkitStatus): void {
+    this.pendingCount = status.pendingCount
+    if (!status.enrolled) {
+      this.syncError = null
+      this.syncStatus = 'offline'
+      this.emit()
+      return
+    }
+    if (status.lastDrainError) {
+      this.syncError = status.lastDrainError.message
+      this.syncStatus = 'error'
+      this.emit()
+      return
+    }
+    this.syncError = null
+    this.syncStatus = status.pendingCount > 0 ? 'pending' : 'idle'
+    this.emit()
+  }
+
   snapshotState(): LocalStoreSnapshot {
     return this.snapshotCache
   }
@@ -219,6 +252,16 @@ class LocalStoreSingleton {
   private seedLock: Promise<void> | null = null
 
   async ensureReady(): Promise<void> {
+    // Electron runtime: the main process owns the store — the renderer keeps
+    // no IndexedDB replica and has nothing to hydrate. Mark ready so the
+    // local-backed queries (now IPC calls through the bridge) enable at once.
+    if (isElectronRuntime()) {
+      if (!this.ready) {
+        this.ready = true
+        this.emit()
+      }
+      return
+    }
     for (;;) {
       if (this.seedLock) {
         await this.seedLock
@@ -470,6 +513,12 @@ export const localStore = new LocalStoreSingleton()
 /** UI helper for the dismissible sync-error chip. */
 export function setSyncErrorDismissed(): void {
   localStore.dismissSyncError()
+}
+
+/** Electron runtime: fold a pushed AppkitStatus into the sync chip (see the
+ *  singleton method for the mapping). */
+export function applyAppkitStatus(status: AppkitStatus): void {
+  localStore.applyAppkitStatus(status)
 }
 
 /** Direct IDB reads used by tests and hydration diagnostics. */
