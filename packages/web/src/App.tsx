@@ -1,8 +1,9 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Button, Tab } from './components/ui/index.js'
 import { AddFloating } from './components/AddFloating.js'
 import { ErrorBoundary } from './components/ErrorBoundary.js'
+import { LoginPanel } from './components/LoginPanel.js'
 import { MenuButton } from './components/MenuButton.js'
 import { PlatformPanel, PlatformStatus } from './components/PlatformPanel.js'
 import { PushButton } from './components/PushButton.js'
@@ -12,6 +13,8 @@ import { SyncButton } from './components/SyncButton.js'
 import { SyncStatusChip } from './components/SyncStatusChip.js'
 import { ThemeToggle } from './components/ThemeToggle.js'
 import { useMediaQuery, useLocalStoreVersion, useToday } from './hooks.js'
+import { isWebappMode } from './lib/base.js'
+import { pullCompanion } from './lib/companion.js'
 import { setConfirmBlockedHandler, type BlockedDoneRequest } from './lib/confirm.js'
 import { isElectronRuntime } from './lib/electron-bridge.js'
 import { openDetail, setDetailHandler } from './lib/detail.js'
@@ -20,7 +23,7 @@ import { setPickHandler, type PickRequest } from './lib/pick.js'
 import { setSessionExpiredHandler, ACCESS_LOGIN_URL } from './lib/session.js'
 import { initTheme } from './lib/theme.js'
 import { watchStoreEvents } from './lib/live.js'
-import { bindQueryClient, queueMutation, triggerFlush, wireSyncTriggers } from './lib/sync-engine.js'
+import { bindQueryClient, getSyncState, queueMutation, subscribeSyncState, triggerFlush, wireSyncTriggers } from './lib/sync-engine.js'
 import { localStore } from './lib/sync-store.js'
 import { watchTray } from './lib/tray.js'
 import { reloadIntoUpdate, setUpdateHandler, watchForAppUpdates } from './lib/update.js'
@@ -71,14 +74,21 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
   /** follow-on pick mode (§10.35): non-null = timeline title-clicks pick the
    *  link's other end; the panel stack is cleared so the timeline is the view */
   const [pick, setPick] = useState<PickRequest | null>(null)
-  /** Cloudflare Access session died (§10.36 → Layer 5): the banner now pairs
-   *  with the SyncStatusChip — non-blocking, offline work keeps flowing. */
+  /** Cloudflare Access session died (§10.36 → Layer 5) / companion BFF
+   *  session dead: the banner now pairs with the SyncStatusChip —
+   *  non-blocking, cached data stays readable, sign-in re-arms the lane. */
   const [authDead, setAuthDead] = useState(false)
   /** a newer build is deployed than this page runs (§10.44): quiet banner */
   const [updateReady, setUpdateReady] = useState(false)
   /** Slice C2: the platform status panel (Electron runtime only) */
   const [platformOpen, setPlatformOpen] = useState(false)
   const electron = isElectronRuntime()
+  /** Companion webapp (slice 5.1b): read-only viewer over the platform BFF —
+   *  no capture, no push, no TickTick lane, no SSE. */
+  const webapp = isWebappMode()
+  /** the offline-cache banner is dismissible per page view (it re-arms when
+   *  the connection drops again after a successful load) */
+  const [offlineDismissed, setOfflineDismissed] = useState(false)
   /** §10.74: the out-of-order done confirm — one small dialog above every
    *  panel; the awaiting mutation resolves on the user's pick */
   const [blockedDone, setBlockedDone] = useState<(BlockedDoneRequest & { resolve: (ok: boolean) => void }) | null>(null)
@@ -154,7 +164,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
     wireLaunches(initialLaunch !== null)
     const stopTray = watchTray()
     const stopUpdates = watchForAppUpdates()
-    const stopLive = watchStoreEvents(qc)
+    // live store events (§10.68) are a legacy-serve lane: the companion has
+    // no SSE on the platform origin — its refresh triggers are the pull
+    const stopLive = webapp ? () => {} : watchStoreEvents(qc)
     const stopSync = wireSyncTriggers()
     return () => {
       stopTray()
@@ -162,18 +174,21 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
       stopLive()
       stopSync()
     }
-  }, [])
+  }, [webapp])
 
-  // offline-first boot: hydrate the replica from IndexedDB, flush any ops
-  // left in the outbox by a previous session, then delta-sync from the server
-  // (full snapshot on cold boot / epoch change) — the flush pulls right after
-  // it empties the outbox; S3 keeps pulls deferred while ops remain pending
+  // offline-first boot: hydrate the replica from IndexedDB (the companion's
+  // cached /mg load), flush any ops left in the outbox by a previous session,
+  // then delta-sync from the server (full snapshot on cold boot / epoch
+  // change) — the flush pulls right after it empties the outbox; S3 keeps
+  // pulls deferred while ops remain pending. Companion webapp: the /mg
+  // inventory pull IS the sync (no outbox exists to flush).
   useEffect(() => {
     void localStore.ensureReady().then(() => {
       qc.invalidateQueries()
-      void triggerFlush()
+      if (webapp) void pullCompanion()
+      else void triggerFlush()
     })
-  }, [qc])
+  }, [qc, webapp])
 
   // a pick lands the link (core rejects self/cycle/replace with a conflict —
   // reported as a toast, pick mode stays off) and reopens the initiating card
@@ -263,8 +278,10 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
           <span className="brand">tada</span>
           {electron && <PlatformStatus onOpen={() => setPlatformOpen(true)} />}
           <SyncStatusChip />
-          <PushButton onToast={showToast} />
-          <SyncButton onToast={showToast} />
+          {/* the companion viewer has no push subscription and no TickTick
+              lane (§5.3): those affordances exist only in PWA/Electron */}
+          {!webapp && <PushButton onToast={showToast} />}
+          {!webapp && <SyncButton onToast={showToast} />}
           <ThemeToggle />
         </div>
         {/* phone (§10.47): the middle search track sits empty — search lives
@@ -330,7 +347,7 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
         </div>
       )}
 
-      {authDead && (
+      {authDead && !webapp && (
         <div className="pick-banner auth-banner" role="alert">
           <span className="pick-banner-text">session expired — offline work is safe; sign in to sync</span>
           <Button variant="primary" size="sm" onClick={() => window.location.assign(ACCESS_LOGIN_URL)}>
@@ -341,6 +358,28 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
           </Button>
         </div>
       )}
+
+      {/* companion BFF session dead (slice 5.1b): same non-blocking posture,
+          but the login surface is the in-app panel (POST /auth/session —
+          never a redirect); signing in re-arms the /mg pull */}
+      {authDead && webapp && (
+        <div className="pick-banner auth-banner" role="alert">
+          <span className="pick-banner-text">signed out — cached data is safe; sign in to refresh</span>
+          <Button size="sm" square aria-label="dismiss sign-in panel" onClick={() => setAuthDead(false)}>
+            ×
+          </Button>
+          <LoginPanel
+            onSignedIn={() => {
+              setAuthDead(false)
+              void pullCompanion()
+            }}
+          />
+        </div>
+      )}
+
+      {/* companion offline (§5.3 posture): the cached /mg load renders and a
+          quiet banner says so — reconnect re-probes via the pull triggers */}
+      {webapp && !authDead && <CompanionOfflineBanner onDismiss={() => setOfflineDismissed(true)} dismissed={offlineDismissed} />}
 
       {updateReady && (
         <div className="pick-banner update-banner" role="status">
@@ -393,5 +432,22 @@ export default function App({ initialLaunch = null }: { initialLaunch?: LaunchAc
         <Shell initialLaunch={initialLaunch} />
       </ErrorBoundary>
     </QueryClientProvider>
+  )
+}
+
+/** The companion's offline banner (§5.3 read-cache posture): shown only in
+ *  the webapp build while the platform is unreachable — the cached /mg load
+ *  keeps rendering underneath, and reconnect re-probes through the pull
+ *  triggers. PWA/Electron renders the SyncStatusChip instead (unchanged). */
+function CompanionOfflineBanner({ dismissed, onDismiss }: { dismissed: boolean; onDismiss: () => void }) {
+  const state = useSyncExternalStore(subscribeSyncState, getSyncState, getSyncState)
+  if (state.syncStatus !== 'offline' || dismissed) return null
+  return (
+    <div className="pick-banner offline-banner" role="status">
+      <span className="pick-banner-text">offline — showing the last synced data</span>
+      <Button size="sm" square aria-label="dismiss offline notice" onClick={onDismiss}>
+        ×
+      </Button>
+    </div>
   )
 }

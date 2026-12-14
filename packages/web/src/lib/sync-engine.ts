@@ -41,8 +41,21 @@ import {
   electronDrainNow,
   isElectronRuntime,
 } from './electron-bridge.js'
+import { isWebappMode } from './base.js'
 import { applyAppkitStatus } from './sync-store.js'
 import { reportError } from './toast.js'
+import { pullCompanion, wireCompanionTriggers } from './companion.js'
+
+/** The read-only viewer's mutation guard (slice 5.1b decision 17): the
+ *  companion webapp has NO write lane (§5.3 — no drain, no /cmd). The
+ *  mutation hooks neutralize affordances before this point; the guard is the
+ *  data-layer backstop — nothing may enqueue or dispatch a write. */
+export class ReadOnlyViewerError extends Error {
+  constructor() {
+    super('read-only viewer — capture and edits happen in the desktop app')
+    this.name = 'ReadOnlyViewerError'
+  }
+}
 
 /** Ops where the client mints the uid for the created entity (Layer 3). */
 interface CreateOpUidPlacement {
@@ -122,6 +135,10 @@ export async function queueMutation({ op, args }: MutationContext): Promise<Muta
 }
 
 async function runQueuedMutation(op: string, args: Record<string, unknown>): Promise<MutationOutcome> {
+  // Companion webapp (read-only viewer): no write lane exists — reject BEFORE
+  // any outbox enqueue or local apply, so no ghost state can diverge from the
+  // Core view. The UI hooks keep this from ever firing; it is the backstop.
+  if (isWebappMode()) throw new ReadOnlyViewerError()
   // Electron runtime: the op executes in the MAIN process against the appkit
   // store — the main process is the outbox (§7.2), so the renderer does zero
   // IndexedDB and zero HTTP. opId keeps the replay idempotent across the
@@ -192,10 +209,21 @@ async function postCmd(entry: OutboxEntry): Promise<{ status: number; body: { ok
   return { status: res.status, body: body ?? { ok: false, error: res.statusText, code: 'http' } }
 }
 
-/** Serialized single-flight flush. Web mode: outbox replay over POST /cmd.
- *  Electron mode: a manual drain trigger (§7.2) in the main process — zero
- *  HTTP /cmd, zero /health. Failures keep remaining entries. */
+/** Serialized single-flight flush. Companion webapp mode: nothing to flush
+ *  (no outbox, no /cmd) — the trigger doubles as a pull nudge. Web mode:
+ *  outbox replay over POST /cmd. Electron mode: a manual drain trigger (§7.2)
+ *  in the main process — zero HTTP /cmd, zero /health. Failures keep
+ *  remaining entries. */
 export function triggerFlush(): Promise<FlushOutcome> {
+  if (isWebappMode()) {
+    flushInFlight ??= (async (): Promise<FlushOutcome> => {
+      await pullCompanion()
+      return { flushed: 0, remaining: 0, authExpired: localStore.snapshotState().syncStatus === 'auth-expired' }
+    })().finally(() => {
+      flushInFlight = null
+    })
+    return flushInFlight
+  }
   if (isElectronRuntime()) {
     flushInFlight ??= runElectronFlush().finally(() => {
       flushInFlight = null
@@ -366,9 +394,11 @@ async function flushOutbox(): Promise<FlushOutcome> {
 }
 
 /** Delta sync pull (Layer 4). Full snapshot on cold boot / epoch change.
- *  Electron mode: a clean no-op — the main process owns pulls/drain; the
- *  renderer never speaks HTTP to a server. */
+ *  Companion webapp mode: the /mg inventory lane (companion.ts) — same
+ *  replica, no /cmd. Electron mode: a clean no-op — the main process owns
+ *  pulls/drain; the renderer never speaks HTTP to a server. */
 export async function pullLatest(pageOffset?: number): Promise<void> {
+  if (isWebappMode()) return pullCompanion()
   if (isElectronRuntime()) return
   await localStore.ensureReady()
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return
@@ -501,9 +531,12 @@ export function getSyncState(): LocalStoreSnapshot {
 }
 
 /** Wire global triggers: online, visibilitychange, focus + SW outbox messages.
+ *  Companion webapp mode: the viewer's own trigger set (companion.ts) — a
+ *  comeback re-probes the session through a pull; no SW outbox lane.
  *  Electron mode: no service worker exists — the window-level triggers stay
  *  (they nudge the main-process drain) and the SW lane is skipped. */
 export function wireSyncTriggers(): () => void {
+  if (isWebappMode()) return wireCompanionTriggers()
   if (isElectronRuntime()) {
     const onOnline = () => void triggerFlush()
     const onVisible = () => {
