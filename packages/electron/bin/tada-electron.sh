@@ -25,7 +25,7 @@ resolve_electron() {
 }
 
 BIN="$(resolve_electron)"
-ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../../.." && pwd)"
 MAIN="$ROOT/packages/electron/dist/main.js"
 
 if [ ! -f "$MAIN" ]; then
