@@ -19,6 +19,7 @@ import { entityToItem, entityToTemplate, mgQueryAll, MgAuthError } from './mg.js
 import { authSessionDead } from './session.js'
 import { invalidateReadQueries } from './sync-engine.js'
 import { localStore } from './sync-store.js'
+import { webappPull } from './session-lane.js'
 
 let pullInFlight: Promise<void> | null = null
 
@@ -69,7 +70,12 @@ async function loadOnce(): Promise<CompanionLoad> {
 /** The webapp's pull trigger (the sync-engine's `pullLatest` for the webapp
  *  runtime): single-flight, offline-aware, and fold-everything-into-status —
  *  failures never blank loaded views, they only drive the status chip and
- *  the auth/offline banners. */
+ *  the auth/offline banners.
+ *
+ *  Slice 5.1c C4: the flip flag is re-probed first (boot + every comeback);
+ *  when the instance advertises the write lane the pull IS the lane's
+ *  flush+refresh (session-lane.ts webappPull), otherwise the 5.1b viewer
+ *  pull below runs unchanged. */
 export async function pullCompanion(): Promise<void> {
   if (!isWebappMode()) return // never in the PWA/Electron builds
   await localStore.ensureReady()
@@ -79,6 +85,7 @@ export async function pullCompanion(): Promise<void> {
   }
   pullInFlight ??= (async () => {
     try {
+      if (await webappPull()) return // the lane flushed + refreshed itself
       localStore.setSyncStatus('syncing')
       await loadOnce()
       localStore.setSyncError(null)

@@ -14,6 +14,7 @@ import {
 } from './lib/theme.js'
 import { nowLocal, todayLocal } from './lib/time.js'
 import { reportError, reportInfo } from './lib/toast.js'
+import { getWriteLaneState, subscribeWriteLane } from './lib/write-lane.js'
 
 /** Offline-first reads: every query runs @tada/core's own handler against the
  *  local replica (MemoryStore hydrated from IndexedDB). `networkMode: 'always'`
@@ -131,7 +132,13 @@ export function useToday(): string {
  *  §10.35 pick-mode pattern, applied for the viewer's whole lifetime. The
  *  override happens BEFORE useMutation's onMutate, so the optimistic
  *  replays can never touch the replica; queueMutation's ReadOnlyViewerError
- *  is the data-layer backstop behind it. */
+ *  is the data-layer backstop behind it.
+ *
+ *  Slice 5.1c C4: the posture applies ONLY while the write lane is inactive
+ *  (webapp without an advertised flip). When the instance advertises the
+ *  flipped lane the hooks go live — capture surfaces render enabled and
+ *  queue through the C4 outbox. The hook subscription re-renders every
+ *  consumer when the flag probe settles (boot) or flips. */
 const READ_ONLY_MSG = 'read-only viewer — capture and edits happen in the desktop app'
 
 function inertMutation<M extends { mutate: (v: never) => void; mutateAsync: (v: never) => Promise<unknown> }>(m: M): M {
@@ -145,14 +152,31 @@ function inertMutation<M extends { mutate: (v: never) => void; mutateAsync: (v: 
   } as M
 }
 
+/** Reactive write-lane flag (webapp mode only): true when the instance
+ *  advertises the flipped write lane AND the probe has settled. PWA/Electron
+ *  builds: always false (no platform origin, no lane). */
+export function useWriteLaneActive(): boolean {
+  const state = useSyncExternalStore(subscribeWriteLane, getWriteLaneState, getWriteLaneState)
+  return isWebappMode() && state.active
+}
+
+/** The viewer posture (5.1b): webapp AND no advertised write lane. Pre-probe
+ *  (boot) this is true — the safe default. */
+export function useViewerReadOnly(): boolean {
+  const active = useWriteLaneActive()
+  return isWebappMode() && !active
+}
+
 /**
  * Offline-first mutation: applies through @tada/core's own command handlers
  * on the local replica (instant UI), enqueues the op in the persistent outbox
  * (replayed with opId by the sync engine), then invalidates local reads.
  * Server errors surface later through the sync status — never blanking views.
- * Companion webapp: inert (read-only viewer — see inertMutation).
+ * Companion webapp: inert while the write lane is inactive (read-only
+ * viewer — see inertMutation).
  */
 export function useTadaMutation<A>(fn: (input: A) => { op: string; args: Record<string, unknown> }, successMsg?: string) {
+  const viewer = useViewerReadOnly()
   const mutation = useMutation({
     mutationFn: async (input: A) => {
       const { op, args } = fn(input)
@@ -164,14 +188,15 @@ export function useTadaMutation<A>(fn: (input: A) => { op: string; args: Record<
     },
     onError: reportError,
   })
-  return isWebappMode() ? inertMutation(mutation) : mutation
+  return viewer ? inertMutation(mutation) : mutation
 }
 
 /** done with instant feedback: the local replica applies the op via core's
  *  handler on click; the outbox replays it to the server when reachable.
- *  Companion webapp: inert (read-only viewer). */
+ *  Companion webapp: inert while the write lane is inactive. */
 export function useDoneMutation() {
   const qc = useQueryClient()
+  const viewer = useViewerReadOnly()
   const mutation = useMutation({
     mutationFn: (ref: string) => queueMutation({ op: 'done', args: { ref } }),
     onMutate: (ref: string) => applyOptimisticDone(qc, ref, nowLocal()),
@@ -181,14 +206,16 @@ export function useDoneMutation() {
     },
     onSuccess: () => invalidateReadQueries(),
   })
-  return isWebappMode() ? inertMutation(mutation) : mutation
+  return viewer ? inertMutation(mutation) : mutation
 }
 
 /** ★ focus, same instant-feedback pattern as done: the star fills on click,
  *  the local replica confirms, the outbox replays. `next` is explicit so what
- *  the user sees is exactly what gets queued. Companion webapp: inert. */
+ *  the user sees is exactly what gets queued. Companion webapp: inert while
+ *  the write lane is inactive. */
 export function useFocusMutation() {
   const qc = useQueryClient()
+  const viewer = useViewerReadOnly()
   const mutation = useMutation({
     mutationFn: (input: { ref: string; next: boolean }) => queueMutation({ op: 'focus', args: { ref: input.ref, on: input.next } }),
     onMutate: (input: { ref: string; next: boolean }) => applyOptimisticFocus(qc, input.ref, input.next),
@@ -198,7 +225,7 @@ export function useFocusMutation() {
     },
     onSuccess: () => invalidateReadQueries(),
   })
-  return isWebappMode() ? inertMutation(mutation) : mutation
+  return viewer ? inertMutation(mutation) : mutation
 }
 
 /** Local replica readiness + revision subscription — components re-render on

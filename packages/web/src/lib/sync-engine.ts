@@ -45,15 +45,31 @@ import { isWebappMode } from './base.js'
 import { applyAppkitStatus } from './sync-store.js'
 import { reportError } from './toast.js'
 import { pullCompanion, wireCompanionTriggers } from './companion.js'
+import { enqueueEffects, flushSessionLane, translateMutation } from './session-lane.js'
+import { writeLaneActive } from './write-lane.js'
 
 /** The read-only viewer's mutation guard (slice 5.1b decision 17): the
  *  companion webapp has NO write lane (§5.3 — no drain, no /cmd). The
  *  mutation hooks neutralize affordances before this point; the guard is the
- *  data-layer backstop — nothing may enqueue or dispatch a write. */
+ *  data-layer backstop — nothing may enqueue or dispatch a write. Slice
+ *  5.1c C4: when the instance advertises the flipped write lane (§7.2
+ *  Core-era flip) the guard steps aside — the lane below is the write path. */
 export class ReadOnlyViewerError extends Error {
   constructor() {
     super('read-only viewer — capture and edits happen in the desktop app')
     this.name = 'ReadOnlyViewerError'
+  }
+}
+
+/** Dead-code backstop (C4): a platform-mode page must NEVER fire /cmd or
+ *  sync.pull — the viewer and the write lane both speak /mg + /mg/drain
+ *  only. Nothing reaches these gates while the branch structure holds; the
+ *  gate makes any future regression loud instead of silently leaking the
+ *  legacy wire vocabulary onto the platform origin. */
+export class WebappLaneViolationError extends Error {
+  constructor(what: string) {
+    super(`${what} is dead in platform mode — the webapp speaks /mg + /mg/drain only (§5.2/§7.3)`)
+    this.name = 'WebappLaneViolationError'
   }
 }
 
@@ -135,10 +151,15 @@ export async function queueMutation({ op, args }: MutationContext): Promise<Muta
 }
 
 async function runQueuedMutation(op: string, args: Record<string, unknown>): Promise<MutationOutcome> {
-  // Companion webapp (read-only viewer): no write lane exists — reject BEFORE
-  // any outbox enqueue or local apply, so no ghost state can diverge from the
-  // Core view. The UI hooks keep this from ever firing; it is the backstop.
-  if (isWebappMode()) throw new ReadOnlyViewerError()
+  // Companion webapp: the 5.1b viewer rejects BEFORE any outbox enqueue or
+  // local apply (no ghost state can diverge from the Core view); the C4
+  // write lane — only when the instance advertises it — takes the branch
+  // below instead. The UI hooks keep the viewer case from ever firing; this
+  // is the backstop.
+  if (isWebappMode()) {
+    if (!writeLaneActive()) throw new ReadOnlyViewerError()
+    return runWebappLaneMutation(op, args)
+  }
   // Electron runtime: the op executes in the MAIN process against the appkit
   // store — the main process is the outbox (§7.2), so the renderer does zero
   // IndexedDB and zero HTTP. opId keeps the replay idempotent across the
@@ -187,6 +208,33 @@ async function runElectronMutation(op: string, args: Record<string, unknown>): P
   return { opId, result: res.result }
 }
 
+/** C4 write-lane mutation path (webapp + advertised flip, §7.2 Core era):
+ *  the op applies optimistically to the tada replica exactly as in the PWA
+ *  (instant UI), then the applied op is TRANSLATED into drain-wire effects
+ *  (entity create / full-mirror amend / Event-Note fact pair — session-lane
+ *  translateMutation) and enqueued in the C3 outbox journal (IndexedDB,
+ *  persist-before-send). The flush is the replay through the session-drain
+ *  lane; client-minted internal uuids are the idempotency identity (the
+ *  legacy opId's role), so replaying after a crash double-mints nothing.
+ *  A locally-rejected op never enqueues (translation runs after the local
+ *  apply), and the next sessionPull's full replace heals any crash window
+ *  between the local apply and the enqueue (the S1 ghost-state hazard
+ *  self-heals — no cursor to reset). */
+async function runWebappLaneMutation(op: string, args: Record<string, unknown>): Promise<MutationOutcome> {
+  const opId = uuidv7()
+  const finalArgs = mintArgs(op, args)
+  // Uids mintArgs ADDED (absent in the caller's args) are the created rows —
+  // the create/amend discriminator in the translation.
+  const mintedUids =
+    typeof finalArgs['uid'] === 'string' && args['uid'] === undefined ? [finalArgs['uid'] as string] : []
+  const result = await localStore.dispatchLocal({ op: op as never, args: finalArgs } as never)
+  const effects = await translateMutation(op, finalArgs, mintedUids, result)
+  if (effects.length > 0) await enqueueEffects(effects)
+  await localStore.persistOutboxCount()
+  void triggerFlush()
+  return { opId, result }
+}
+
 /** Pure query — Electron mode: straight over IPC to the main-process store
  *  (zero IndexedDB, zero HTTP). Web mode: run against the local replica
  *  without touching the outbox. */
@@ -209,13 +257,23 @@ async function postCmd(entry: OutboxEntry): Promise<{ status: number; body: { ok
   return { status: res.status, body: body ?? { ok: false, error: res.statusText, code: 'http' } }
 }
 
-/** Serialized single-flight flush. Companion webapp mode: nothing to flush
- *  (no outbox, no /cmd) — the trigger doubles as a pull nudge. Web mode:
- *  outbox replay over POST /cmd. Electron mode: a manual drain trigger (§7.2)
- *  in the main process — zero HTTP /cmd, zero /health. Failures keep
- *  remaining entries. */
+/** Serialized single-flight flush. Companion webapp mode: the write lane
+ *  (C4, when advertised) replays the outbox through the session-drain lane
+ *  and refreshes from Core; the pre-flip viewer has nothing to flush (no
+ *  outbox, no /cmd) — the trigger doubles as a pull nudge. Web mode: outbox
+ *  replay over POST /cmd. Electron mode: a manual drain trigger (§7.2) in
+ *  the main process — zero HTTP /cmd, zero /health. Failures keep remaining
+ *  entries. */
 export function triggerFlush(): Promise<FlushOutcome> {
   if (isWebappMode()) {
+    if (writeLaneActive()) {
+      flushInFlight ??= flushSessionLane()
+        .then((outcome): FlushOutcome => ({ flushed: outcome.flushed, remaining: outcome.remaining, authExpired: outcome.authExpired }))
+        .finally(() => {
+          flushInFlight = null
+        })
+      return flushInFlight
+    }
     flushInFlight ??= (async (): Promise<FlushOutcome> => {
       await pullCompanion()
       return { flushed: 0, remaining: 0, authExpired: localStore.snapshotState().syncStatus === 'auth-expired' }
@@ -275,6 +333,7 @@ async function runElectronFlush(): Promise<FlushOutcome> {
  *  two tabs can never replay the same outbox concurrently. Graceful fallback
  *  where navigator.locks is unavailable (old browsers, test hosts). */
 async function runFlush(): Promise<FlushOutcome> {
+  if (isWebappMode()) throw new WebappLaneViolationError('POST /cmd (flushOutbox)')
   await localStore.ensureReady()
   const locks = (typeof navigator !== 'undefined' ? navigator.locks : undefined) as
     | { request?: (name: string, cb: () => Promise<FlushOutcome>) => Promise<FlushOutcome> }
@@ -415,6 +474,7 @@ interface AccumulatedFull {
 }
 
 async function pullSync(pageOffset?: number): Promise<void> {
+  if (isWebappMode()) throw new WebappLaneViolationError('sync.pull')
   let offset = pageOffset
   try {
     // S3: never pull while ops are pending — the server's answer would
