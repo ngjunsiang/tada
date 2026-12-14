@@ -32,12 +32,16 @@ import type { LocalStore } from './store.js'
 import type {
   ConnectionRegistry,
 } from './connection.js'
+import {
+  isFactRecordType,
+} from './types.js'
 import type {
   DrainLogEntry,
   DrainRecord,
   DrainResponse,
   DrainResultStatus,
   DrainSummary,
+  FactDrainRecord,
   RemapTable,
   StoredEntityRecord,
 } from './types.js'
@@ -55,6 +59,30 @@ export interface PendingAmend {
 export interface DrainNowOptions {
   /** Explicit amend queue; requires `allowAmend` on the client (§7.3 op:"amend"). */
   amends?: PendingAmend[]
+}
+
+/**
+ * Optional fact-source hook (slice 5.1b, decision 11): produces immutable
+ * Event/Note fact records that merge into the pending set BEFORE topological
+ * ordering — a fact record referencing another in-batch record via
+ * `payload.relations` orders after its target (Kahn, §7.3), which is how a
+ * Note lands after its Event.
+ *
+ * Contract:
+ * - `collect()` returns only fact-shaped records (`type` Event/Note,
+ *   `op:"create"`); anything else fails the run loudly (app bug).
+ * - Records are re-emitted every run until their containing batch is acked
+ *   (the source owns its own cursor); the server dedupes via
+ *   `metadata.refs.<app_id>` replay / cross-lane adopt, so crash replays
+ *   re-emitting identical records are safe.
+ * - `onBatchAcked` fires AFTER the batch's `acked` drain_log entry is
+ *   fsynced (write-after-ack, §7.5 discipline). It receives the batch's
+ *   full result list — mapped/duplicate entries are terminal successes;
+ *   deferred/rejected records stay un-acked and will re-arrive.
+ */
+export interface DrainFactSource {
+  collect(): Promise<FactDrainRecord[]>
+  onBatchAcked?(results: DrainResultStatus[]): Promise<void>
 }
 
 export interface DrainClientOptions {
@@ -85,6 +113,12 @@ export interface DrainClientOptions {
       start_index?: number
     }): Promise<unknown>
   }
+  /**
+   * Optional fact-source hook (slice 5.1b, decision 11): its records merge
+   * into the pending set BEFORE topological ordering; its `onBatchAcked`
+   * fires after each containing batch is acked (write-after-ack).
+   */
+  factSource?: DrainFactSource
   onDrainComplete?: (summary: DrainSummary) => void
   onDrainError?: (err: unknown) => void
 }
@@ -142,11 +176,45 @@ export function assertNoPayloadCollision(
 }
 
 /**
+ * Fact-lane collision guard (slice 5.1b, decision 15): a fact's drain-owned
+ * namespaces live under `payload.metadata` — `metadata.drain` and
+ * `metadata.refs.<app_id>` are rejected client-side (bug-guard; the server
+ * rejects them too). Non-object metadata carries no collision surface.
+ */
+export function assertNoFactPayloadCollision(
+  internalUuid: string,
+  payload: Record<string, unknown>,
+  appId: string,
+): void {
+  const metadata = payload['metadata']
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) return
+  const md = metadata as Record<string, unknown>
+  if ('drain' in md) {
+    throw new DrainCollisionError(internalUuid, 'metadata.drain')
+  }
+  const refs = md['refs']
+  if (refs !== null && typeof refs === 'object' && !Array.isArray(refs)) {
+    if (appId in (refs as Record<string, unknown>)) {
+      throw new DrainCollisionError(internalUuid, `metadata.refs.${appId}`)
+    }
+  }
+}
+
+/**
  * Build one wire record from a stored record: strip `app_local`, enforce
  * the collision guard, and rewrite `payload.relations` targets via the
  * remap (§7.3). Targets that are neither in the remap nor in the local
  * store are OMITTED (orphan internal refs would defer the whole record on
  * Core forever); raw payload string fields stay untouched.
+ *
+ * Fact records (`type` Event/Note — slice 5.1b) take the fact branch: the
+ * payload is the closed `{data, metadata, canonical_at?, relations?}`
+ * shape and passes through verbatim (no `app_local` to strip; unknown
+ * payload keys are a server-side reject), the collision guard checks
+ * `metadata.drain` / `metadata.refs.<app_id>` instead of the top-level
+ * namespaces, and the relation rewrite is IDENTICAL — remap values may be
+ * `soil_`-prefixed for facts and `core_`-prefixed for entities; the
+ * rewrite is value-agnostic.
  */
 export function toDrainRecord(
   stored: {
@@ -158,8 +226,13 @@ export function toDrainRecord(
   },
   opts: { appId: string; remap: RemapTable; knownInternal: Set<string>; op: 'create' | 'amend' },
 ): DrainRecord {
-  const payload = stripAppLocal(stored.payload)
-  assertNoPayloadCollision(stored.internal_uuid, payload, opts.appId)
+  const isFact = isFactRecordType(stored.type)
+  const payload = isFact ? { ...stored.payload } : stripAppLocal(stored.payload)
+  if (isFact) {
+    assertNoFactPayloadCollision(stored.internal_uuid, payload, opts.appId)
+  } else {
+    assertNoPayloadCollision(stored.internal_uuid, payload, opts.appId)
+  }
 
   const relations = payload['relations']
   if (Array.isArray(relations)) {
@@ -292,6 +365,7 @@ export class DrainClient {
   private readonly registry?: ConnectionRegistry
   private readonly slug?: string
   private readonly core?: DrainClientOptions['core']
+  private readonly factSource?: DrainFactSource
   private readonly onDrainComplete?: (summary: DrainSummary) => void
   private readonly onDrainError?: (err: unknown) => void
 
@@ -311,6 +385,7 @@ export class DrainClient {
     this.registry = opts.registry
     this.slug = opts.slug
     this.core = opts.core
+    this.factSource = opts.factSource
     this.onDrainComplete = opts.onDrainComplete
     this.onDrainError = opts.onDrainError
   }
@@ -376,6 +451,8 @@ export class DrainClient {
       rejected: [],
       batchesSent: 0,
       replayedBatches: 0,
+      factsDrained: 0,
+      factsDuplicates: 0,
     }
 
     // 2. Crash-resume (§7.5): replay every `sent` batch without a matching
@@ -395,6 +472,35 @@ export class DrainClient {
     for (const rec of stored) {
       if (remap[rec.internal_uuid]) continue // drained → read-only cache (§7.2)
       creates.push(toDrainRecord(rec, { appId: this.appId, remap, knownInternal, op: 'create' }))
+    }
+
+    // 4b. Fact records (slice 5.1b, decision 11) — collected AFTER the
+    //     entity pending set so `knownInternal` covers both lanes for the
+    //     in-batch relation keep. NOTE: facts are NOT skipped when already
+    //     remapped — the fact source owns its cursor and may legitimately
+    //     lag the remap (crash between ack and cursor write); re-sending
+    //     is idempotent server-side (`duplicate` via refs replay / adopt),
+    //     and the resulting ack is what lets the cursor advance. Skipping
+    //     remapped facts here would wedge the cursor forever.
+    const factCreates: DrainRecord[] = []
+    if (this.factSource) {
+      const collected = await this.factSource.collect()
+      for (const fact of collected) {
+        if (!isFactRecordType(fact.type) || fact.op !== 'create') {
+          throw new AppkitError(
+            `fact source produced a non-fact record (${fact.type} op ${String(fact.op)}) — ` +
+              `the fact lane carries immutable Event/Note creates only`,
+            'invalid_fact_record',
+          )
+        }
+      }
+      // Cover the fact uuids BEFORE building records: a Note's contained_by
+      // target is the Event's internal uuid from the SAME collection — it
+      // must count as in-batch, not orphan.
+      for (const fact of collected) knownInternal.add(fact.internal_uuid)
+      for (const fact of collected) {
+        factCreates.push(toDrainRecord(fact, { appId: this.appId, remap, knownInternal, op: 'create' }))
+      }
     }
 
     const amends: DrainRecord[] = []
@@ -425,8 +531,8 @@ export class DrainClient {
       }
     }
 
-    // 5. Order, chunk, send.
-    const ordered = orderRecordsTopologically([...creates, ...amends])
+    // 5. Order (facts merged BEFORE ordering — decision 11), chunk, send.
+    const ordered = orderRecordsTopologically([...creates, ...factCreates, ...amends])
     for (const chunk of chunkArray(ordered, this.maxBatchSize)) {
       const batchId = randomUUID()
       await this.sendBatch(instanceUrl, apiKey, batchId, chunk, { summary })
@@ -497,21 +603,35 @@ export class DrainClient {
 
     let mappings: RemapTable = { ...fromLog }
     if (this.core) {
+      // Slice 5.1b (decision 13): the re-derivation covers BOTH lanes —
+      // entities (`data.refs.<app_id>`) AND facts (`metadata.refs.<app_id>`,
+      // values `soil_`-prefixed). Same fail-closed contract: only when
+      // NOTHING is derivable (empty log AND both lookups failed) does this
+      // throw RemapReconciliationError; a partial derivation (one lookup
+      // failed) proceeds, because re-sending the missing lane is
+      // idempotent server-side (`duplicate` via refs replay).
+      const failures: string[] = []
       try {
-        const fromCore = await this.lookupCoreMappings(instanceUrl, apiKey)
+        const fromCore = await this.lookupCoreEntityMappings(instanceUrl, apiKey)
         mappings = { ...mappings, ...fromCore }
       } catch (cause) {
-        if (Object.keys(fromLog).length === 0) {
-          throw new RemapReconciliationError(
-            `remap.json is lost, drain_log.ndjson carries acked batches but no ` +
-              `derivable global uuids, and the Core-side lookup failed: ${
-                cause instanceof Error ? cause.message : String(cause)
-              }`,
-          )
-        }
-        // Log-derived mappings are complete by construction (every acked
-        // mapped/duplicate result carries its global uuid) — proceed.
+        failures.push(`entity lookup: ${cause instanceof Error ? cause.message : String(cause)}`)
       }
+      try {
+        const fromFacts = await this.lookupCoreFactMappings(instanceUrl, apiKey)
+        mappings = { ...mappings, ...fromFacts }
+      } catch (cause) {
+        failures.push(`fact lookup: ${cause instanceof Error ? cause.message : String(cause)}`)
+      }
+      if (failures.length === 2 && Object.keys(fromLog).length === 0) {
+        throw new RemapReconciliationError(
+          `remap.json is lost, drain_log.ndjson carries acked batches but no ` +
+            `derivable global uuids, and the Core-side lookups failed — ` +
+            `${failures.join('; ')}`,
+        )
+      }
+      // Log-derived mappings are complete by construction (every acked
+      // mapped/duplicate result carries its global uuid) — proceed.
     }
     if (Object.keys(mappings).length === 0) {
       throw new RemapReconciliationError(
@@ -521,8 +641,11 @@ export class DrainClient {
     await this.store.recordRemap(mappings)
   }
 
-  /** Core-side reconciliation: paginate `POST /mg op:"query"` and read `refs.<app_id>`. */
-  private async lookupCoreMappings(
+  /**
+   * Core-side reconciliation, entity lane: paginate `POST /mg op:"query"`
+   * and read `data.refs.<app_id>`.
+   */
+  private async lookupCoreEntityMappings(
     instanceUrl: string,
     apiKey: string,
   ): Promise<RemapTable> {
@@ -554,6 +677,56 @@ export class DrainClient {
             : undefined
         const internal = refs?.[this.appId]
         const uuid = typeof ent.uuid === 'string' ? ent.uuid : undefined
+        if (typeof internal === 'string' && internal && uuid) {
+          out[internal] = uuid
+        }
+      }
+      if (list.length < pageSize) break
+      start += pageSize
+    }
+    return out
+  }
+
+  /**
+   * Core-side reconciliation, fact lane (slice 5.1b, decision 13): paginate
+   * `POST /mg op:"query"` with `target_type:"fact"` narrowed to this app's
+   * facts (`filters: {"metadata.source": appId}` — drained facts carry
+   * `metadata.source === app_id`, importer facts lack `metadata.refs`) and
+   * read `metadata.refs.<app_id>`. Values are `soil_`-prefixed globals.
+   */
+  private async lookupCoreFactMappings(
+    instanceUrl: string,
+    apiKey: string,
+  ): Promise<RemapTable> {
+    if (!this.core) throw new AppkitError('no core client wired', 'core_not_wired')
+    const out: RemapTable = {}
+    const pageSize = 100
+    let start = 0
+    for (;;) {
+      const result = (await this.core.query({
+        target_type: 'fact',
+        filters: { 'metadata.source': this.appId },
+        count: pageSize,
+        start_index: start,
+      })) as { results?: unknown[]; facts?: unknown[] }
+      const list = Array.isArray(result?.results)
+        ? result.results
+        : Array.isArray(result?.facts)
+          ? result.facts
+          : []
+      for (const item of list) {
+        if (item === null || typeof item !== 'object') continue
+        const fact = item as Record<string, unknown>
+        const metadata =
+          fact.metadata !== null && typeof fact.metadata === 'object'
+            ? (fact.metadata as Record<string, unknown>)
+            : fact
+        const refs =
+          metadata.refs !== null && typeof metadata.refs === 'object'
+            ? (metadata.refs as Record<string, unknown>)
+            : undefined
+        const internal = refs?.[this.appId]
+        const uuid = typeof fact.uuid === 'string' ? fact.uuid : undefined
         if (typeof internal === 'string' && internal && uuid) {
           out[internal] = uuid
         }
@@ -620,7 +793,9 @@ export class DrainClient {
     }
     const results = parsed.results
 
-    // §7.4: persist the mapping BEFORE acknowledging the batch.
+    // §7.4: persist the mapping BEFORE acknowledging the batch. Remap
+    // VALUES may be `core_`-prefixed (entities) or `soil_`-prefixed
+    // (facts, slice 5.1b) — the table is value-agnostic.
     const mappings: RemapTable = {}
     for (const result of results) {
       if (
@@ -642,7 +817,14 @@ export class DrainClient {
 
     if (summary) {
       summary.batchesSent++
-      tallyResults(results, summary)
+      tallyResults(results, summary, factUuidsOf(records))
+    }
+
+    // Write-after-ack hook (slice 5.1b, decision 14): fires only after the
+    // fsync'd `acked` entry stands — a crash before the source's own cursor
+    // write still replays duplicate-safely.
+    if (this.factSource?.onBatchAcked) {
+      await this.factSource.onBatchAcked(results)
     }
     return results
   }
@@ -667,14 +849,21 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks
 }
 
-function tallyResults(results: DrainResultStatus[], summary: DrainSummary): void {
+function tallyResults(
+  results: DrainResultStatus[],
+  summary: DrainSummary,
+  factUuids: Set<string>,
+): void {
   for (const result of results) {
+    const isFact = factUuids.has(result.internal_uuid)
     switch (result.status) {
       case 'mapped':
         summary.drained++
+        if (isFact) summary.factsDrained = (summary.factsDrained ?? 0) + 1
         break
       case 'duplicate':
         summary.duplicates++
+        if (isFact) summary.factsDuplicates = (summary.factsDuplicates ?? 0) + 1
         break
       case 'deferred':
         summary.deferred++
@@ -687,4 +876,13 @@ function tallyResults(results: DrainResultStatus[], summary: DrainSummary): void
         break
     }
   }
+}
+
+/** The set of fact-lane internal uuids among the batch records (for summary tallying). */
+function factUuidsOf(records: DrainRecord[]): Set<string> {
+  const out = new Set<string>()
+  for (const rec of records) {
+    if (isFactRecordType(rec.type)) out.add(rec.internal_uuid)
+  }
+  return out
 }

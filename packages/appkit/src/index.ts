@@ -36,6 +36,7 @@ export type {
   DrainResponse,
   DrainLogEntry,
   DrainSummary,
+  FactDrainRecord,
   InstanceEntry,
   InstanceRegistryFile,
   IdentityMode,
@@ -45,6 +46,7 @@ export type {
   ClaimOutcome,
   NativeEnrollmentRequest,
 } from './types.js'
+export { DRAINABLE_FACT_TYPES, isFactRecordType } from './types.js'
 
 // store (§6)
 export {
@@ -66,11 +68,13 @@ export {
   stripAppLocal,
   toDrainRecord,
   assertNoPayloadCollision,
+  assertNoFactPayloadCollision,
   orderRecordsTopologically,
 } from './drain.js'
 export type {
   DrainClientOptions,
   DrainNowOptions,
+  DrainFactSource,
   PendingAmend,
 } from './drain.js'
 

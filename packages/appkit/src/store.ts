@@ -135,6 +135,37 @@ function validateType(value: string): string {
 }
 
 /**
+ * Remap-key validation (§7.4): keys are INTERNAL uuids and never become
+ * file path segments, so unlike {@link validateSegment} they admit the
+ * composite deterministic fact-uuid form `<uid>::<day>[::note]`
+ * (slice 5.1b, decision 12) — colons included. Still refused: non-strings,
+ * empty keys, control characters, overlong keys, and the §6.2 `core_`
+ * global-uuid prefix (the store never mints global-format internal ids).
+ */
+function validateRemapKey(internal: string): string {
+  if (typeof internal !== 'string' || internal.length === 0) {
+    throw new AppkitError('remap key must be a non-empty string', 'invalid_remap')
+  }
+  if (internal.length > 512) {
+    throw new AppkitError(
+      `remap key exceeds 512 characters: ${internal.slice(0, 64)}…`,
+      'invalid_remap',
+    )
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f]/.test(internal)) {
+    throw new AppkitError('remap key must not contain control characters', 'invalid_remap')
+  }
+  if (/^core_/i.test(internal)) {
+    throw new AppkitError(
+      `remap key must not carry the core_ global-uuid prefix (§6.2): ${JSON.stringify(internal)}`,
+      'invalid_remap',
+    )
+  }
+  return internal
+}
+
+/**
  * Resolve `relPath` under `baseDir`, refusing traversal (absolute paths,
  * `..` segments, control chars) — the resolved path must stay inside
  * `baseDir`. This is the app_local / tmp gate: files MUST NOT escape the
@@ -824,7 +855,7 @@ export class LocalStore {
     }
     const current = await this.getRemap()
     for (const [internal, global] of Object.entries(mappings)) {
-      validateSegment(internal, 'internal uuid')
+      validateRemapKey(internal)
       if (typeof global !== 'string' || !global) {
         throw new AppkitError(`invalid global uuid for ${internal}`, 'invalid_remap')
       }
