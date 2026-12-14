@@ -158,17 +158,13 @@ export class CoreReplicaClient {
       pages: 0,
       refreshedAt: new Date().toISOString(),
     }
-    const touched: string[] = []
 
     for (const type of this.entityTypes) {
       const rows = await this.queryPages(base, { op: 'query', type }, summary)
       const records: ReplicaRecord[] = []
       for (const row of rows) {
         const record = this.rowToRecord(row, 'entity', summary)
-        if (record) {
-          records.push(record)
-          touched.push(record.uuid)
-        }
+        if (record) records.push(record)
       }
       await this.storage.putReplicaRecords(records)
       summary.entities += records.length
@@ -183,10 +179,7 @@ export class CoreReplicaClient {
       const records: ReplicaRecord[] = []
       for (const row of rows) {
         const record = this.rowToRecord(row, 'fact', summary)
-        if (record) {
-          records.push(record)
-          touched.push(record.uuid)
-        }
+        if (record) records.push(record)
       }
       await this.storage.putReplicaRecords(records)
       summary.facts += records.length
