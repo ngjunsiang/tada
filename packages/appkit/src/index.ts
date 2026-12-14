@@ -124,3 +124,36 @@ export {
   satisfiesMajorRange,
   validateElectronMajor,
 } from './electron-major.js'
+
+// session adapter (§5.2 — webapp replica + outbox write lane)
+export {
+  CoreReplicaClient,
+  LAST_REFRESH_META_KEY,
+  OutboxClient,
+  buildCreateEffect,
+  buildEditEffect,
+  buildFactPairEffect,
+  eventInternalUuid,
+  noteInternalUuid,
+  InMemorySessionStorage,
+  MAX_QUERY_PAGE_RECORDS,
+} from './session/index.js'
+export type {
+  CoreReplicaClientOptions,
+  CreateEffectInput,
+  CsrfProvider,
+  EditEffectInput,
+  FactPairEffectInput,
+  OutboxClientOptions,
+  OutboxEffect,
+  OutboxEffectKind,
+  OutboxFlushSummary,
+  OutboxJournalEntry,
+  RefreshTrigger,
+  ReplicaChange,
+  ReplicaKind,
+  ReplicaRecord,
+  ReplicaRefreshSummary,
+  SessionClientOptionsBase,
+  SessionStorageAdapter,
+} from './session/index.js'

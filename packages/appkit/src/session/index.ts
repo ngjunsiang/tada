@@ -1,0 +1,59 @@
+/**
+ * The `session` adapter (client-platform spec §5.2, `provisional
+ * (2026-12-14)`): the webapp write lane's SDK half, shared by the tada and
+ * billy webapps through `@memogarden/appkit`.
+ *
+ * - {@link CoreReplicaClient} — the replica: hydrate/refresh from `/mg`
+ *   queries keyed on GLOBAL uuids from birth, refresh-on-focus/visibility
+ *   via injected {@link RefreshTrigger}s, a plain read model
+ *   (get/byType/all/subscribe).
+ * - {@link OutboxClient} — the write lane: translated effects
+ *   (create/edit/fact-pair builders), a crash-safe journal
+ *   (persist-before-send / mark-after-ack), idempotent replay through the
+ *   session-drain lane (`POST /mg/drain` + `X-MG-CSRF`), chunked ≤1000,
+ *   topo-ordered, with results fed back to the replica key space.
+ * - {@link InMemorySessionStorage} — the reference storage backend for
+ *   tests; the browser IndexedDB binding is the caller's (C4).
+ *
+ * APP-AGNOSTIC, zero npm deps, zero `@tada/*` imports, zero `node:`
+ * builtins — transport and storage are INJECTED.
+ */
+
+export {
+  CoreReplicaClient,
+  LAST_REFRESH_META_KEY,
+} from './replica.js'
+export type { CoreReplicaClientOptions } from './replica.js'
+
+export {
+  OutboxClient,
+  buildCreateEffect,
+  buildEditEffect,
+  buildFactPairEffect,
+  eventInternalUuid,
+  noteInternalUuid,
+} from './outbox.js'
+export type {
+  CreateEffectInput,
+  EditEffectInput,
+  FactPairEffectInput,
+  OutboxClientOptions,
+} from './outbox.js'
+
+export { InMemorySessionStorage } from './storage-memory.js'
+export { MAX_QUERY_PAGE_RECORDS } from './limits.js'
+
+export type {
+  CsrfProvider,
+  OutboxEffect,
+  OutboxEffectKind,
+  OutboxFlushSummary,
+  OutboxJournalEntry,
+  RefreshTrigger,
+  ReplicaChange,
+  ReplicaKind,
+  ReplicaRecord,
+  ReplicaRefreshSummary,
+  SessionClientOptionsBase,
+  SessionStorageAdapter,
+} from './types.js'
