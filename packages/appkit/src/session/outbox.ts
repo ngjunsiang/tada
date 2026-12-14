@@ -696,6 +696,36 @@ export class OutboxClient {
 
   // -- journal reads -----------------------------------------------------------
 
+  /**
+   * Settle a still-`pending` (never-sent) journal entry as `rejected` — the
+   * write-lane caller's rollback when a locally-rejected op must not replay
+   * (the webapp enqueues BEFORE its local apply per S1, then discards on the
+   * apply's domain rejection so a locally-invalid op never drains). The
+   * entry is kept and flagged (never replayed, surfaced in the journal) —
+   * the same posture as server-rejected effects; the caller's `reason`
+   * lands in `last_error`.
+   *
+   * Only `pending` entries are discardable: a `sent` entry may already be on
+   * the wire (its replay is how the §7.5 crash window converges), and
+   * `applied`/`rejected` entries are settled journal history. Returns true
+   * when the entry was discarded, false when it was absent or not pending —
+   * the caller decides whether false is a bug.
+   */
+  async discardPending(effectId: string, reason = 'discarded before send'): Promise<boolean> {
+    if (typeof effectId !== 'string' || effectId === '') {
+      throw new AppkitError('discardPending requires a non-empty effect_id', 'invalid_effect')
+    }
+    const entry = await this.storage.getOutboxEntry(effectId)
+    if (!entry || entry.state !== 'pending') return false
+    await this.storage.putOutboxEntry({
+      ...entry,
+      state: 'rejected',
+      settled_at: new Date().toISOString(),
+      last_error: reason,
+    })
+    return true
+  }
+
   /** The full journal (seq order) — rejected entries are read here. */
   entries(): Promise<OutboxJournalEntry[]> {
     return this.storage.listOutboxEntries()

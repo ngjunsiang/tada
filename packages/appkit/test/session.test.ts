@@ -805,7 +805,7 @@ function makeOutboxHarness(platform: MockPlatform, storage: SessionStorageAdapte
     onReplicaChange: (keys, reason) => changes.push({ keys, reason }),
     ...opts,
   })
-  return { outbox, changes }
+  return { outbox, changes, storage }
 }
 
 test('enqueue create: durable journal entry + optimistic replica row keyed on the client-minted uuid', async () => {
@@ -1389,4 +1389,54 @@ test('an outbox onError listener observes flush failures without replacing the t
   platform.state.failNext = new Error('down')
   await assert.rejects(outbox.flush(), /down/)
   assert.equal(seen.length, 1)
+})
+
+// ============================================================================
+// discardPending (slice 5.1c C4 — the webapp write lane's local-rejection
+// rollback: enqueue-before-apply per S1, discard when the local apply
+// rejects so a locally-invalid op never drains)
+// ============================================================================
+
+test('discardPending settles a pending entry rejected (kept, flagged, never replayed)', async () => {
+  const platform = mockPlatform(undefined)
+  const { outbox, storage } = makeOutboxHarness(platform, new InMemorySessionStorage())
+  const entry = await outbox.enqueue(
+    buildCreateEffect('tada', { internalUuid: 'mint-d1', type: 'Task', data: {} }),
+  )
+  const discarded = await outbox.discardPending(entry.effect_id, 'local dispatch rejected: title must not be empty')
+  assert.equal(discarded, true)
+  const settled = await storage.getOutboxEntry(entry.effect_id)
+  assert.equal(settled?.state, 'rejected')
+  assert.equal(settled?.last_error, 'local dispatch rejected: title must not be empty')
+  assert.ok(typeof settled?.settled_at === 'string')
+  // never replayed: flush has nothing queued to send
+  const summary = await outbox.flush()
+  assert.equal(summary.batchesSent, 0)
+  assert.equal(platform.state.received.length, 0)
+})
+
+test('discardPending refuses sent, applied, rejected, and unknown entries (returns false, no mutation)', async () => {
+  const platform = mockPlatform(undefined)
+  const { outbox, storage } = makeOutboxHarness(platform, new InMemorySessionStorage())
+  const entry = await outbox.enqueue(
+    buildCreateEffect('tada', { internalUuid: 'mint-d2', type: 'Task', data: {} }),
+  )
+  // unknown id → false
+  assert.equal(await outbox.discardPending('entity-create:nope'), false)
+  // applied entry → false (settled history is not discardable)
+  const summary = await outbox.flush()
+  assert.equal(summary.applied, 1)
+  assert.equal(await outbox.discardPending(entry.effect_id), false)
+  assert.equal((await storage.getOutboxEntry(entry.effect_id))?.state, 'applied')
+  // rejected entry → false
+  const j2 = await outbox.enqueue(
+    buildCreateEffect('tada', { internalUuid: 'mint-d3', type: 'Task', data: {} }),
+  )
+  assert.equal(await outbox.discardPending(j2.effect_id, 'x'), true)
+  assert.equal(await outbox.discardPending(j2.effect_id, 'y'), false)
+  const settled = await storage.getOutboxEntry(j2.effect_id)
+  assert.equal(settled?.state, 'rejected')
+  assert.equal(settled?.last_error, 'x') // the first discard's reason stands
+  // empty id is a loud caller bug
+  await assert.rejects(outbox.discardPending(''), /non-empty effect_id/)
 })
