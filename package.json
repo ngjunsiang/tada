@@ -18,6 +18,7 @@
     "electron": "packages/electron/bin/tada-electron.sh",
     "migrate": "node scripts/migrate-tada-store.mjs",
     "verify-migration": "node scripts/verify-tada-migration.mjs",
+    "e2e:electron": "xvfb-run -a node scripts/e2e-electron.mjs",
     "web:dev": "npm run dev -w @tada/web"
   },
   "devDependencies": {

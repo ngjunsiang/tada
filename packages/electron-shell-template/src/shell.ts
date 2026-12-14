@@ -220,15 +220,19 @@ export async function bootElectronShell(
     throw new ElectronMajorMismatchError(verdict);
   }
 
-  // 2. Appendix-A memory levers BEFORE whenReady.
-  const memoryLevers: MemoryLeverOptions = {
-    ...(config.memoryLevers ?? {}),
-  };
-  applyMemoryLevers(electron.app, memoryLevers);
-
-  // 3. Privileged scheme BEFORE whenReady (§12.2).
+  // 2–3. Appendix-A memory levers + privileged scheme BEFORE whenReady (§12.2).
+  // If the host app already applied them synchronously before its own async
+  // pre-window setup (e.g. LocalStore.open), app.isReady() may already be true.
   const scheme = config.scheme ?? DEFAULT_SCHEME;
-  registerAppScheme(electron.protocol, scheme);
+  const appWithReady = electron.app as unknown as { isReady?: () => boolean };
+  const alreadyReady = typeof appWithReady.isReady === 'function' && appWithReady.isReady();
+  if (!alreadyReady) {
+    const memoryLevers: MemoryLeverOptions = {
+      ...(config.memoryLevers ?? {}),
+    };
+    applyMemoryLevers(electron.app, memoryLevers);
+    registerAppScheme(electron.protocol, scheme);
+  }
 
   await electron.app.whenReady();
 

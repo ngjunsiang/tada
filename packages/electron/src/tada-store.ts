@@ -13,6 +13,8 @@
  *     automatic `rolloverSweep` inside `dispatch` skips drained items
  *     instead of crashing offline reads.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
+
 import type { LocalDate, Snapshot, SnapshotEntry, Store } from '@tada/core'
 import type { Item } from '@tada/core'
 import {
@@ -45,11 +47,18 @@ export interface TadaAppkitStoreOptions {
 const TASK_TYPE = 'Task'
 const RECURRENCE_TYPE = 'Recurrence'
 
+/**
+ * AsyncLocalStorage-scoped read-only-rollover flag: `withReadOnlyRollover`
+ * wraps `fn` so the flag survives dispatcher hops across `Promise` boundaries
+ * (a plain instance field would LEAK to concurrent sibling async contexts —
+ * e.g. the launch drain racing an offline `edit`).
+ */
+const readOnlyRolloverAls = new AsyncLocalStorage<boolean>()
+
 export class TadaAppkitStore implements Store {
   readonly localStore: LocalStore
   readonly zone: string
   private readonly getCoreClient: () => CoreClient | null | undefined
-  private readOnlyRolloverMode = false
 
   constructor(opts: TadaAppkitStoreOptions) {
     this.localStore = opts.localStore
@@ -67,13 +76,7 @@ export class TadaAppkitStore implements Store {
    * land normally.
    */
   async withReadOnlyRollover<T>(fn: () => Promise<T>): Promise<T> {
-    const prev = this.readOnlyRolloverMode
-    this.readOnlyRolloverMode = true
-    try {
-      return await fn()
-    } finally {
-      this.readOnlyRolloverMode = prev
-    }
+    return await readOnlyRolloverAls.run(true, fn)
   }
 
   // -- items -------------------------------------------------------------------
@@ -171,7 +174,7 @@ export class TadaAppkitStore implements Store {
       })
       return
     }
-    if (this.readOnlyRolloverMode) {
+    if (readOnlyRolloverAls.getStore() === true) {
       // Automatic rollover inside a non-mutating op: skip drained records
       // instead of failing the read (§7.2).
       return

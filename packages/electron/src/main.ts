@@ -38,9 +38,11 @@
  * unconditional: basic_text keyring is ALWAYS refused, and the real
  * Electron Notification + real ticktick-cli binary are used.
  */
+import * as fs from 'node:fs'
 import * as fsp from 'node:fs/promises'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as electron from 'electron'
 
 import {
   ConnectionRegistry,
@@ -52,9 +54,10 @@ import {
   type CredentialAdapter,
 } from '@memogarden/appkit'
 import {
+  applyMemoryLevers,
   bootElectronShell,
   closeAndDestroyWindow,
-  readManifestElectronMajor,
+  registerAppScheme,
   validateElectronMajor,
   type ElectronRuntime,
   type ElectronWindowInstance,
@@ -70,7 +73,7 @@ import {
 } from './notifications.js'
 import { TickTickSyncEngine } from './ticktick.js'
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const CREDENTIAL_KEY = 'memogarden:api-key'
 const DEFAULT_ZONE = 'Asia/Singapore'
 
@@ -82,8 +85,6 @@ function fileExists(file: string): Promise<boolean> {
 }
 
 async function boot(): Promise<void> {
-  const electron = await import('electron')
-
   const testMode = process.env['TADA_ELECTRON_TEST_MODE'] === '1'
   const allowBasicTextForTesting =
     testMode && process.env['TADA_ELECTRON_ALLOW_BASIC_TEXT_KEYRING'] === '1'
@@ -98,15 +99,17 @@ async function boot(): Promise<void> {
   const drainRaw = Number(process.env['TADA_ELECTRON_DRAIN_INTERVAL_MS'] ?? '60000')
   const drainIntervalMs = Number.isFinite(drainRaw) && drainRaw >= 0 ? drainRaw : 60_000
 
-  // 1. §4.1 electron_major gate — BEFORE the single-instance lock, the
-  //    store open, or any safeStorage touch: a major mismatch must exit 2
-  //    cleanly and immediately, with zero side effects. (The shell
-  //    re-validates idempotently later; this early gate owns the guarantee.)
+  // 1. §4.1 electron_major gate — synchronously BEFORE the single-instance
+  //    lock, memory levers, scheme registration, store open, or safeStorage:
+  //    a major mismatch exits code 2 immediately with zero side effects.
   const manifestPath = path.join(REPO_ROOT, 'memogarden.app.yaml')
   const majorRange = process.env['TADA_ELECTRON_MAJOR_RANGE']
-  const earlyRange =
-    majorRange ??
-    ((await fileExists(manifestPath)) ? (await readManifestElectronMajor(manifestPath)).electronMajor : undefined)
+  let earlyRange = majorRange
+  if (!earlyRange && fs.existsSync(manifestPath)) {
+    const raw = fs.readFileSync(manifestPath, 'utf8')
+    const m = raw.match(/^\s*electron_major:\s*["']?([^"'\n#]+?)["']?\s*(?:#.*)?$/m)
+    if (m?.[1]) earlyRange = m[1].trim()
+  }
   if (typeof earlyRange === 'string' && earlyRange.trim() !== '') {
     const verdict = validateElectronMajor(process.versions['electron'], earlyRange)
     if (!verdict.ok) {
@@ -116,22 +119,23 @@ async function boot(): Promise<void> {
     }
   }
 
-  // 2. userData isolation BEFORE the single-instance lock: the lock file
-  //    lives under userData, so scratch/E2E launches (their own store dir)
-  //    get their own lock and never collide with a live user instance or
-  //    write into ~/.config/Electron.
+  // 2. userData isolation + single-instance lock + Appendix-A memory levers +
+  //    app:// privileged scheme — ALL synchronously BEFORE any `await`, so
+  //    Electron's `ready` event cannot fire before disableHardwareAcceleration()
+  //    or registerSchemesAsPrivileged().
   if (typeof electron.app.setPath === 'function') {
     const userDataDir = path.join(storeDir, 'app_local', 'electron-userdata')
-    await fsp.mkdir(userDataDir, { recursive: true })
+    fs.mkdirSync(userDataDir, { recursive: true })
     electron.app.setPath('userData', userDataDir)
   }
 
-  // Single instance: a second launch must never open a second writer on the
-  // same §6 store root.
   if (electron.app.requestSingleInstanceLock && !electron.app.requestSingleInstanceLock()) {
     electron.app.quit()
     return
   }
+
+  applyMemoryLevers(electron.app)
+  registerAppScheme(electron.protocol, 'app')
 
   // Platform layers (§6–§8, §10.3).
   const localStore = await LocalStore.open({ appSlug: 'tada', rootDir: storeDir })

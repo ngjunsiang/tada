@@ -160,6 +160,60 @@ refreshed via `POST /reload` after each run.
   (`PT1H`) or shorthand (`90`, `45m`, `1h30m`, `2d`).
 - Exit codes: 0 ok · 1 command error · 2 usage.
 
+## Electron desktop app (MemoGarden client platform)
+
+tada also runs as a local-first Electron desktop app built on the MemoGarden
+client platform (`memogarden.app.yaml`, `app://tada` origin, zero open loopback
+TCP ports, OS-keyring credential storage, and one-way Core drain).
+
+### Additional layout
+
+```
+memogarden.app.yaml                  App manifest (slug: tada, electron_major: ">=41 <43")
+packages/
+  appkit/                            @memogarden/appkit — §6 local JSON store, §7 drain,
+                                     §8 connection registry, §10.3 RFC-018 enrollment,
+                                     OS-keyring credential adapter.
+  electron-shell-template/           @memogarden/electron-shell-template — §12.3 shell
+                                     scaffold, Appendix-A memory levers, electron_major gate.
+  electron/                          @tada/electron — main process, TadaAppkitStore,
+                                     20 s desktop notification sweep, in-app TickTick sync,
+                                     and legacy-store migration/verifier.
+scripts/
+  migrate-tada-store.mjs             One-time legacy store → §6 store migration CLI.
+  verify-tada-migration.mjs          Read-only migration verifier (Document 2).
+  e2e-electron.mjs                   Full Playwright _electron E2E (S1–S13).
+  e2e-scratch/                       Scratch MemoGarden platform harness (ports 17400/18600).
+```
+
+### Running & migrating
+
+- **Requirement**: system `electron41` package (`/usr/lib/electron41/electron`,
+  manifest `electron_major: ">=41 <43"`).
+- **Launch**: `npm run build && npm run electron` (reads/writes
+  `~/.local/share/memogarden/tada/` by default; override with
+  `TADA_ELECTRON_STORE_DIR`).
+- **One-time store migration** (see
+  `notes/tada-electron-migration-verification-recipe.md` in the MemoGarden
+  workspace for the full verification recipe; legacy `~/.local/share/tada/` is
+  kept untouched on disk until you confirm cutover):
+
+```sh
+npm run migrate -- --source ~/.local/share/tada --target ~/.local/share/memogarden/tada
+npm run verify-migration -- --source ~/.local/share/tada --target ~/.local/share/memogarden/tada
+```
+
+- **Full E2E** (boots a scratch MemoGarden platform on `127.0.0.1:17400`/`18600`
+  with all state under `~/.cache/memogarden-tada-e2e`; never touches live data or
+  production ports):
+
+```sh
+npm run e2e:electron
+```
+
+`tada serve` and the web/PWA mode remain in place and unchanged until operator
+cutover.
+
 ## Known limitations
 
 - uid prefixes can be ambiguous for items created within the same
