@@ -13,6 +13,7 @@
  *  Electron runtime: a clean no-op (§12.2) — updates ride the package
  *  manager, the app origin is app://tada, and the page never fetches '/'. */
 import { isElectronRuntime } from './electron-bridge.js'
+import { isWebappMode } from './base.js'
 
 type UpdateHandler = () => void
 
@@ -58,9 +59,13 @@ async function checkServedBuild(): Promise<void> {
   }
 }
 
-/** Register the triggers; returns the cleanup (App effect convention). */
+/** Register the triggers; returns the cleanup (App effect convention).
+ *  Companion webapp: no shell-poll update watch — the path-scoped worker's
+ *  build-hash reinstall owns deploy pickup there (and '/' is the platform
+ *  root on that origin, not the app shell). */
 export function watchForAppUpdates(): () => void {
   if (isElectronRuntime()) return () => {}
+  if (isWebappMode()) return () => {}
   const onVisible = () => {
     if (document.visibilityState === 'visible') void checkServedBuild()
   }

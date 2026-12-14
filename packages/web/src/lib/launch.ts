@@ -6,8 +6,19 @@
  *  Android), and every item is addressable at `/i/<uid>` (relative path;
  *  absolute = origin + path), each delivered either as a real navigation
  *  (cold start, or a browser without launchQueue) or through the launchQueue
- *  when the app is already running. */
+ *  when the app is already running.
+ *
+ *  Companion webapp (slice 5.1b): the same paths live UNDER the app base
+ *  (/apps/tada/i/<uid>), so matching and minting strip/apply APP_BASE; with
+ *  the default build's base '/' this is byte-identical to the legacy
+ *  behavior. The viewer is read-only: add launches report the capture home
+ *  (the desktop app) instead of opening the add card. */
+import { APP_BASE, isWebappMode } from './base.js'
 import { openDetail } from './detail.js'
+import { reportInfo } from './toast.js'
+
+/** The read-only affordance toast (kept here + hooks.ts in step). */
+export const READ_ONLY_MSG = 'read-only viewer — capture and edits happen in the desktop app'
 
 declare global {
   interface Window {
@@ -26,9 +37,23 @@ export function setAddHandler(h: AddHandler | null): void {
 /** Open the add-floating view — idempotent: already open ⇒ no-op, so a second
  *  launcher tap neither clears the draft nor stacks another card. A share
  *  landing while it's open (text given) swaps the draft to the shared text;
- *  the bare form (launcher tap) never touches it. */
+ *  the bare form (launcher tap) never touches it. Companion webapp: no
+ *  capture lane — a no-op with the read-only toast. */
 export function openAddFloating(text?: string): void {
+  if (isWebappMode()) {
+    reportInfo(READ_ONLY_MSG)
+    return
+  }
   handler?.(text)
+}
+
+/** The app-relative view path of a URL: strip the app base ('/apps/tada/')
+ *  and return what remains, or null when the URL is outside the app. The
+ *  default base '/' strips nothing — every absolute path is app-relative. */
+function appRelative(pathname: string): string | null {
+  if (APP_BASE === '/') return pathname
+  if (pathname.startsWith(APP_BASE)) return pathname.slice(APP_BASE.length - 1)
+  return null
 }
 
 /** What does this URL ask the app to do? Unknown URLs (start_url, plain
@@ -43,9 +68,10 @@ export function launchAction(href: string): LaunchAction | null {
     const url = new URL(href, window.location.origin)
     const text = url.searchParams.get('text') ?? undefined
     if (url.searchParams.get('add') === 'floating') return { view: 'add-floating', text }
-    if (url.pathname === '/add') return { view: 'add-floating', text }
-    if (url.pathname.startsWith('/i/')) {
-      const ref = decodeURIComponent(url.pathname.slice(3))
+    const path = appRelative(url.pathname)
+    if (path === '/add') return { view: 'add-floating', text }
+    if (path?.startsWith('/i/')) {
+      const ref = decodeURIComponent(path.slice(3))
       if (ref !== '') return { view: 'item', ref }
     }
   } catch {
@@ -57,7 +83,7 @@ export function launchAction(href: string): LaunchAction | null {
 /** The item's canonical URL path (§10.41). Uids need no escaping; the ref
  *  slot stays raw so the `<uid>@<start>` form survives round-trips. */
 export function itemPath(ref: string): string {
-  return `/i/${ref}`
+  return `${APP_BASE}i/${ref}`
 }
 
 /** Absolute form for sharing outside the app: origin + path. */
@@ -84,5 +110,5 @@ export function wireLaunches(preConsumed = false): void {
     if (action.view === 'add-floating') openAddFloating(action.text)
     else openDetail(action.ref)
   }
-  window.history.replaceState(null, '', '/')
+  window.history.replaceState(null, '', APP_BASE)
 }

@@ -13,6 +13,7 @@ import {
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
 import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
+import { isWebappMode } from '../lib/base.js'
 import { openDetail } from '../lib/detail.js'
 import type { PickRequest } from '../lib/pick.js'
 import { reportInfo } from '../lib/toast.js'
@@ -160,7 +161,7 @@ function FloatingCard({
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `fl-${item.uid}`,
     data: { uid: item.uid, title: item.title, floating: true } satisfies TlDragData,
-    disabled: picking,
+    disabled: picking || isWebappMode(), // viewer: no drag-to-schedule (§5.3)
   })
 
   return (
@@ -233,7 +234,7 @@ function ScheduledCard({
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `sc-${item.uid}`,
     data: { uid: item.uid, title: item.title, floating: false, time: item.start ? hhmm(item.start) : undefined } satisfies TlDragData,
-    disabled: !draggable || picking,
+    disabled: !draggable || picking || isWebappMode(), // viewer: no reschedule drag
   })
 
   return (
@@ -275,7 +276,7 @@ function ScheduledCard({
           ≡
         </span>
       )}
-      {draggable && item.kind === 'task' && (
+      {draggable && item.kind === 'task' && !isWebappMode() && (
         <Button
           variant="ghost"
           size="xs"
@@ -568,7 +569,7 @@ function DayGroup({
           <span className="tl-dayname">{dayLabel(date)}</span>
           {!open && rows.length > 0 && <Chip count tone="accent">{rows.length}</Chip>}
         </button>
-        {variant !== 'past' && !day.isLoading &&
+        {variant !== 'past' && !day.isLoading && !isWebappMode() &&
           (adding ? (
             <form
               className={`tl-addform${repeats ? ' is-series' : ''}`}
@@ -700,27 +701,29 @@ function FrameSection({
         <Chip count>{items.length}</Chip>
         {frameDrop.isOver && <span className="tl-frame-hint">drop to pull back afloat ↩</span>}
       </div>
-      <form
-        className="add-form"
-        onSubmit={(e) => {
-          e.preventDefault()
-          const { title, tags } = parseTagTokens(newTitle)
-          if (!title) return
-          add.mutate({ title, tags })
-          setNewTitle('')
-        }}
-      >
-        <Input
-          type="text"
-          size="md"
-          placeholder="add a floating item…"
-          value={newTitle}
-          onChange={(e) => setNewTitle(e.target.value)}
-        />
-        <Button variant="primary" type="submit" disabled={!parseTagTokens(newTitle).title.trim()}>
-          add
-        </Button>
-      </form>
+      {!isWebappMode() && (
+        <form
+          className="add-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            const { title, tags } = parseTagTokens(newTitle)
+            if (!title) return
+            add.mutate({ title, tags })
+            setNewTitle('')
+          }}
+        >
+          <Input
+            type="text"
+            size="md"
+            placeholder="add a floating item…"
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+          />
+          <Button variant="primary" type="submit" disabled={!parseTagTokens(newTitle).title.trim()}>
+            add
+          </Button>
+        </form>
+      )}
       <div className="tl-frame-list">
         {loading && <div className="loading">loading…</div>}
         {error ? <div className="error-line">{String(error)}</div> : null}
@@ -729,7 +732,9 @@ function FrameSection({
           <FloatingCard key={it.uid} item={it} pick={pick} onPick={onPick} />
         ))}
       </div>
-      <div className="tl-frame-hintbar">drag a title onto a day to schedule · drag a scheduled item back here to unschedule</div>
+      {!isWebappMode() && (
+        <div className="tl-frame-hintbar">drag a title onto a day to schedule · drag a scheduled item back here to unschedule</div>
+      )}
     </section>
   )
 }
