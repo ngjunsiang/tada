@@ -111,7 +111,7 @@ async function precacheShell() {
 
 /** One-origin hygiene: clear THIS app's stale caches (the tada-companion-
  *  prefix) and nothing else; sibling apps and the platform share this
- *  CacheStorage. The legacy PWA worker's tada-shell-*/tada-runtime-* caches
+ *  CacheStorage. The legacy PWA worker's tada-shell / tada-runtime caches
  *  belong to a different origin (the old deployment host) and can never be
  *  seen here. */
 self.addEventListener('activate', (event) => {

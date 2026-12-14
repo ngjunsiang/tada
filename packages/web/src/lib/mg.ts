@@ -27,8 +27,10 @@ import { bffIntrospect, cachedCsrfToken, raiseSessionDead, watchForAuthDeath } f
 
 const MG_PATH = '/mg'
 const MG_TIMEOUT_MS = 15_000
-/** Page size for the two inventory queries (Task, Recurrence). */
-const PAGE_COUNT = 500
+/** Page size for the two inventory queries (Task, Recurrence). The api's
+ *  QueryRequest caps count at 100 (schemas/semantic.py `le=100`) — a larger
+ *  page 400s the whole pull. */
+const PAGE_COUNT = 100
 
 /** The zone tada has always run in (packages/electron/src/mapping.ts
  *  DEFAULT_TADA_ZONE — sync-ticktick's JOURNAL_ZONE): the fallback when a
