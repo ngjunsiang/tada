@@ -4,14 +4,20 @@
  * with the §7.2 split:
  *   - undrained records mutate locally (the store doubles as the outbox —
  *     works 100% offline);
- *   - already-drained records are a read-only cache: explicit edits go to
- *     Core FIRST (`POST /mg op:"edit"`), and only a 200 OK refreshes the
- *     local cache. Offline (or not enrolled) they FAIL CLOSED with
- *     `DrainedRecordReadOnlyError` — a drained record is never mutated
- *     locally.
+ *   - PRE-FLIP: already-drained records are a read-only cache: explicit
+ *     edits go to Core FIRST (`POST /mg op:"edit"`), and only a 200 OK
+ *     refreshes the local cache. Offline (or not enrolled) they FAIL
+ *     CLOSED with `DrainedRecordReadOnlyError` — a drained record is never
+ *     mutated locally.
+ *   - POST-FLIP (slice 5.1c C4; `flip.json` present — spec §7.2 Core-era
+ *     flip, §8 ruling 3): §6 is demoted to cache + outbox — drained-record
+ *     edits apply OPTIMISTICALLY to the local copy (refreshDrainedCache)
+ *     and queue a redrain `amend` (the injected queue) so the next drain
+ *     trigger converges Core. Core is the truth; the cache refreshes from
+ *     Core reads (cache-refresh.ts).
  *   - non-mutating dispatcher ops run under `withReadOnlyRollover`, so the
  *     automatic `rolloverSweep` inside `dispatch` skips drained items
- *     instead of crashing offline reads.
+ *     instead of crashing offline reads (both eras).
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 
@@ -21,6 +27,7 @@ import {
   DrainedRecordReadOnlyError,
   type CoreClient,
   type LocalStore,
+  type PendingAmend,
   type StoredEntityRecord,
   stripAppLocal,
 } from '@memogarden/appkit'
@@ -39,9 +46,21 @@ export interface TadaAppkitStoreOptions {
   /**
    * Returns the live Core client when enrolled (connection + api key
    * configured), else null/undefined. Consulted ONLY for already-drained
-   * record edits (§7.2).
+   * record edits pre-flip (§7.2).
    */
   getCoreClient?: () => CoreClient | null | undefined
+  /**
+   * POST-FLIP MODE (C4): `flip.json` present. Drained-record edits apply
+   * optimistically + queue a redrain amend instead of the Core-first
+   * edit. Absent (default) = the pre-flip behavior exactly.
+   */
+  postFlip?: boolean
+  /**
+   * The redrain amend queue (post-flip only): the store pushes a
+   * full-mirror `PendingAmend` per drained-record edit; the controller
+   * feeds `drainNow({amends})` on the existing app-key lane.
+   */
+  redrainQueue?: { push(amend: PendingAmend): Promise<void> }
 }
 
 const TASK_TYPE = 'Task'
@@ -58,12 +77,20 @@ const readOnlyRolloverAls = new AsyncLocalStorage<boolean>()
 export class TadaAppkitStore implements Store {
   readonly localStore: LocalStore
   readonly zone: string
+  /** POST-FLIP MODE (§7.2 Core-era flip — flip.json present at boot). */
+  readonly postFlip: boolean
   private readonly getCoreClient: () => CoreClient | null | undefined
+  private readonly redrainQueue: { push(amend: PendingAmend): Promise<void> } | null
 
   constructor(opts: TadaAppkitStoreOptions) {
     this.localStore = opts.localStore
     this.zone = opts.zone ?? 'Asia/Singapore'
+    this.postFlip = opts.postFlip ?? false
     this.getCoreClient = opts.getCoreClient ?? (() => null)
+    this.redrainQueue = opts.redrainQueue ?? null
+    if (this.postFlip && !this.redrainQueue) {
+      throw new Error('postFlip requires a redrainQueue — drained-record edits must queue a redrain amend')
+    }
   }
 
   // -- §7.2 scoped flag -------------------------------------------------------
@@ -176,7 +203,32 @@ export class TadaAppkitStore implements Store {
     }
     if (readOnlyRolloverAls.getStore() === true) {
       // Automatic rollover inside a non-mutating op: skip drained records
-      // instead of failing the read (§7.2).
+      // instead of failing the read (§7.2). Both eras — a sweep write to a
+      // drained record would spam redrain amends post-flip.
+      return
+    }
+    if (this.postFlip) {
+      // POST-FLIP (C4, §8 ruling 3): "local write + queued redrain" — the
+      // edit applies optimistically to the local §6 copy NOW (the record is
+      // drained, so refreshDrainedCache is the sanctioned write) and queues
+      // a full-mirror amend on the existing app-key drain lane; Core is the
+      // truth and the cache converges via the cache-refresh re-pull.
+      const existing = await this.localStore.getEntity(type, item.uid)
+      const ts = clientTimestamps(item, this.zone)
+      await this.localStore.refreshDrainedCache({
+        internal_uuid: item.uid,
+        type,
+        payload,
+        client_created_at: ts.client_created_at,
+        client_updated_at: ts.client_updated_at,
+        revision: existing?.revision ?? 1,
+      })
+      await this.redrainQueue!.push({
+        internal_uuid: item.uid,
+        type,
+        payload: stripAppLocal(payload),
+        client_updated_at: ts.client_updated_at,
+      })
       return
     }
     // Explicit mutation of an already-drained record: Core FIRST (§7.2).

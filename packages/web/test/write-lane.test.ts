@@ -1,0 +1,653 @@
+/** The webapp write lane (slice 5.1c C4; spec §5.2/§7.2/§7.3): the flip
+ *  flag contract (absent = 5.1b viewer bit-for-bit; advertised = capture
+ *  surfaces + outbox), the platform-mode dead-code gates (NO /cmd or
+ *  sync.pull request may fire from a platform page), the op→effect
+ *  translation (create / full-mirror amend / Event-Note fact pair), replay
+ *  through a MOCKED session-drain wire (no live platform), the offline
+ *  queue + reconnect replay, and the auth-death pause. */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setWebappModeForTests } from '../src/lib/base.js'
+import {
+  getWriteLaneState,
+  refreshWriteLaneFlag,
+  setWriteLaneForTests,
+  subscribeWriteLane,
+  writeLaneFromHealth,
+} from '../src/lib/write-lane.js'
+import {
+  flushSessionLane,
+  naiveToUtcIso,
+  resetSessionLane,
+  sessionLane,
+  sessionPull,
+  snapshotsFromFacts,
+  translateMutation,
+} from '../src/lib/session-lane.js'
+import { queueMutation, ReadOnlyViewerError, resetSyncEngine, triggerFlush } from '../src/lib/sync-engine.js'
+import { pullCompanion } from '../src/lib/companion.js'
+import { localStore } from '../src/lib/sync-store.js'
+import { freshReplica, makeItem, pinClock } from './replica.js'
+import { deleteSessionDatabase, resetSessionDbConnection } from '../src/lib/session-idb.js'
+import type { ReplicaRecord } from '@memogarden/appkit/session'
+
+function jsonResponse(status: number, body: unknown): Response {
+  const text = JSON.stringify(body)
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    type: 'default',
+    statusText: status === 200 ? 'OK' : 'ERR',
+    text: async () => text,
+    json: async () => body,
+  } as unknown as Response
+}
+
+interface Wire {
+  urls: string[]
+  drainBodies: Array<Record<string, unknown>>
+  queryAnswers: Array<Record<string, unknown>>
+}
+
+/** A mock platform wire: GET /-/health, POST /mg (query), POST /mg/drain.
+ *  ANY other URL (esp. /cmd, sync.pull) FAILS THE TEST — the platform page
+ *  speaks /mg + /mg/drain only. */
+function makePlatformWire(opts: { health?: unknown; failDrain?: boolean } = {}): { wire: Wire; fetchMock: ReturnType<typeof vi.fn> } {
+  const wire: Wire = { urls: [], drainBodies: [], queryAnswers: [] }
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    wire.urls.push(url)
+    if (url === '/-/health') return jsonResponse(200, opts.health ?? {})
+    if (url === '/mg') {
+      const body = JSON.parse(String(init?.body)) as { op: string; type?: string; target_type?: string }
+      if (body.op !== 'query') throw new Error(`unexpected /mg op ${body.op}`)
+      const answer = wire.queryAnswers.shift() ?? { ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } }
+      return jsonResponse(200, answer)
+    }
+    if (url === '/mg/drain') {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      wire.drainBodies.push(body)
+      if (opts.failDrain) throw new TypeError('network down')
+      const records = body.records as Array<{ internal_uuid: string; type: string; op: string }>
+      const results = records.map((r) => ({
+        internal_uuid: r.internal_uuid,
+        status: 'mapped',
+        global_uuid: r.type === 'Event' || r.type === 'Note' ? `soil_${r.internal_uuid.slice(0, 8)}` : `core_${r.internal_uuid.slice(0, 8)}`,
+      }))
+      // the drain wire answers the BARE {batch_id, results} report (api/handlers/drain.py)
+      return jsonResponse(200, { batch_id: body.batch_id, results })
+    }
+    throw new Error(`platform page fired a forbidden request: ${url}`)
+  })
+  return { wire, fetchMock }
+}
+
+/** One drained Task entity row in the /mg query answer shape. */
+function taskRow(sourceId: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    uuid: `core_${sourceId.slice(0, 8)}`,
+    type: 'Task',
+    data: {
+      source_id: sourceId,
+      title: 'From Core',
+      kind: 'task',
+      status: 'confirmed',
+      start_at: null,
+      duration: null,
+      time_zone: 'Asia/Singapore',
+      appear_after: null,
+      notify: null,
+      focus: null,
+      tags: [],
+      recurrence_of: null,
+      follows_from: null,
+      refs: { tada: sourceId },
+    },
+    metadata: null,
+    created_at: '2026-12-14T02:00:00Z',
+    updated_at: '2026-12-14T02:00:00Z',
+    ...over,
+  }
+}
+
+
+/** jsdom-safe onLine stub (defineProperty; restore after each test). */
+let onLinePatched = false
+const originalOnLine = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine')
+function setOnLine(v: boolean): void {
+  Object.defineProperty(navigator, 'onLine', { value: v, configurable: true })
+  onLinePatched = true
+}
+function restoreOnLine(): void {
+  if (onLinePatched) {
+    delete (navigator as { onLine?: unknown }).onLine
+    onLinePatched = false
+  }
+}
+
+beforeEach(async () => {
+  setWebappModeForTests(true)
+  setWriteLaneForTests(null)
+  resetSyncEngine()
+  resetSessionLane()
+  await deleteSessionDatabase()
+  await freshReplica()
+})
+
+afterEach(async () => {
+  restoreOnLine()
+  vi.unstubAllGlobals()
+  resetSyncEngine()
+  resetSessionLane()
+  setWriteLaneForTests(null)
+  setWebappModeForTests(null)
+  resetSessionDbConnection()
+})
+
+// ============================================================================
+// The flip flag (write-lane.ts)
+// ============================================================================
+
+describe('writeLaneFromHealth — the advertisement contract', () => {
+  it('true only for apps.tada.write_lane === true', () => {
+    expect(writeLaneFromHealth({ apps: { tada: { write_lane: true } } })).toBe(true)
+    expect(writeLaneFromHealth({ apps: { tada: { write_lane: false } } })).toBe(false)
+    expect(writeLaneFromHealth({ apps: { tada: {} } })).toBe(false)
+    expect(writeLaneFromHealth({ apps: {} })).toBe(false)
+    expect(writeLaneFromHealth({})).toBe(false) // pre-C4 payload — no apps key
+    expect(writeLaneFromHealth({ apps: { billy: { write_lane: true } } })).toBe(false)
+    expect(writeLaneFromHealth(null)).toBe(false)
+    expect(writeLaneFromHealth('garbage')).toBe(false)
+  })
+})
+
+describe('refreshWriteLaneFlag — boot + comeback probe', () => {
+  it('webapp mode: /-/health advertises the lane → active + subscribers notified', async () => {
+    const { fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', fetchMock)
+    const seen: boolean[] = []
+    subscribeWriteLane(() => seen.push(getWriteLaneState().active))
+    expect(await refreshWriteLaneFlag()).toBe(true)
+    expect(getWriteLaneState()).toEqual({ active: true, ready: true })
+    expect(seen).toEqual([true])
+  })
+
+  it('absent flag (pre-C4 payload): probe settles ready with active=false', async () => {
+    const { fetchMock } = makePlatformWire({ health: { status: 'ok' } })
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await refreshWriteLaneFlag()).toBe(false)
+    expect(getWriteLaneState()).toEqual({ active: false, ready: true })
+  })
+
+  it('network failure keeps the previous verdict and still settles ready', async () => {
+    const { fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', fetchMock)
+    await refreshWriteLaneFlag()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('down')
+      }),
+    )
+    expect(await refreshWriteLaneFlag()).toBe(true) // previous verdict stands
+  })
+
+  it('non-webapp builds never probe (no platform origin)', async () => {
+    setWebappModeForTests(false)
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    expect(await refreshWriteLaneFlag()).toBe(false)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(getWriteLaneState().ready).toBe(false)
+  })
+})
+
+// ============================================================================
+// Gating: viewer bit-for-bit vs the live lane
+// ============================================================================
+
+describe('gating — absent flag is the 5.1b viewer, advertised flag opens the lane', () => {
+  it('absent flag: queueMutation rejects ReadOnlyViewerError and nothing is written', async () => {
+    const { fetchMock } = makePlatformWire()
+    vi.stubGlobal('fetch', fetchMock)
+    await freshReplica({ items: [makeItem()] })
+    await expect(queueMutation({ op: 'focus', args: { ref: makeItem().uid, on: true } })).rejects.toBeInstanceOf(
+      ReadOnlyViewerError,
+    )
+    expect((await localStore.memory.getItem(makeItem().uid))?.focus).toBeUndefined()
+    expect((await sessionLane().outbox.pending()).length).toBe(0)
+    expect(fetchMock).not.toHaveBeenCalled() // the backstop rejects before any wire traffic
+  })
+
+  it('advertised flag: an add applies locally AND enqueues a Task create effect', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    wire.queryAnswers.push({ ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    const { result } = await queueMutation({ op: 'add', args: { title: 'phone capture' } })
+    const item = (result as { item: { uid: string } }).item
+    expect(item.uid).toBeTruthy()
+    expect(await localStore.memory.getItem(item.uid)).not.toBeNull() // optimistic UI apply
+    const pending = await sessionLane().outbox.pending()
+    expect(pending.length).toBe(1)
+    expect(pending[0].kind).toBe('entity-create')
+    expect(pending[0].records[0].internal_uuid).toBe(item.uid)
+    // replay through the session-drain lane — never /cmd
+    await triggerFlush()
+    expect(wire.drainBodies.length).toBe(1)
+    expect(wire.drainBodies[0]['app_id']).toBe('tada')
+    const record = (wire.drainBodies[0]['records'] as Array<Record<string, unknown>>)[0]
+    expect(record['op']).toBe('create')
+    expect(record['type']).toBe('Task')
+    expect((record['payload'] as Record<string, unknown>)['source_id']).toBe(item.uid)
+    expect(wire.urls.every((u) => u === '/-/health' || u === '/mg' || u === '/mg/drain')).toBe(true)
+  })
+
+  it('the dead-code gates: no /cmd or sync.pull request can fire in platform mode', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    wire.queryAnswers.push({ ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    await triggerFlush() // lane path: drain + query only
+    await triggerFlush() // viewer-path call shape too (flag off is covered above)
+    expect(wire.urls.filter((u) => u === '/cmd')).toEqual([])
+    expect(JSON.stringify(wire.urls)).not.toContain('/cmd')
+  })
+})
+
+// ============================================================================
+// Op → effect translation
+// ============================================================================
+
+describe('translateMutation — the drain-wire shapes', () => {
+  it('done: full-mirror amend + Event fact pair (metadata.status/resolved_at, canonical_at)', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem({ notes: 'shaped notes', start: '2026-12-15T09:00', duration: 'PT1H' })
+    await freshReplica({ items: [item] })
+    pinClock('2026-12-15T10:00')
+    const result = { type: 'done', item, snapshotDate: '2026-12-15', alreadyDone: false, materialized: false }
+    // mirror the dispatcher: done writes the snapshot entry the pair is built from
+    await localStore.memory.appendSnapshotEntries('2026-12-15', [
+      { uid: item.uid, kind: 'task', title: item.title, outcome: 'done', at: '2026-12-15T10:00', tags: [], start: '2026-12-15T09:00', duration: 'PT1H', notes: 'shaped notes' },
+    ], 'Asia/Singapore')
+    const effects = await translateMutation('done', { ref: item.uid }, [], result)
+    expect(effects.length).toBe(2)
+    const [amend, pair] = effects
+    expect(amend.kind).toBe('entity-edit')
+    const amendSet = amend.records[0].payload as Record<string, unknown>
+    expect(amendSet['source_id']).toBe(item.uid)
+    expect(amendSet['title']).toBe(item.title)
+    const event = pair.records[0]
+    expect(pair.kind).toBe('fact-pair')
+    expect(event.type).toBe('Event')
+    expect(event.internal_uuid).toBe(`${item.uid}::2026-12-15`)
+    const eventPayload = event.payload as Record<string, unknown>
+    expect(eventPayload['metadata']).toEqual({
+      source: 'tada',
+      day: '2026-12-15',
+      status: 'completed',
+      resolved_at: naiveToUtcIso('2026-12-15T10:00', 'Asia/Singapore'),
+    })
+    expect(typeof eventPayload['canonical_at']).toBe('string')
+    // notes ride the Note half with the contained_by relation
+    expect(pair.records.length).toBe(2)
+    const note = pair.records[1]
+    expect(note.type).toBe('Note')
+    expect((note.payload as Record<string, unknown>)['data']).toEqual({ description: 'shaped notes' })
+    expect((note.payload as Record<string, unknown>)['relations']).toEqual([
+      { relation_type: 'contained_by', target: `${item.uid}::2026-12-15` },
+    ])
+  })
+
+  it('done on an already-done item: no new fact pair', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem()
+    await freshReplica({ items: [item] })
+    const effects = await translateMutation(
+      'done',
+      { ref: item.uid },
+      [],
+      { type: 'done', item, snapshotDate: '2026-12-15', alreadyDone: true, materialized: false },
+    )
+    expect(effects.length).toBe(1) // the amend only — no duplicate fact
+    expect(effects[0].kind).toBe('entity-edit')
+  })
+
+  it('add with rrule: a Recurrence create; the minted uid is the create identity', async () => {
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    const { result } = await queueMutation({ op: 'add', args: { title: 'water ferns', rrule: 'FREQ=DAILY;INTERVAL=2' } })
+    const template = (result as { item: { uid: string }; isTemplate?: boolean }).item
+    const pending = await sessionLane().outbox.pending()
+    expect(pending.length).toBe(1)
+    expect(pending[0].records[0].type).toBe('Recurrence')
+    expect((pending[0].records[0].payload as Record<string, unknown>)['rrule']).toBe('FREQ=DAILY;INTERVAL=2')
+    expect(pending[0].records[0].internal_uuid).toBe(template.uid)
+  })
+
+  it('cancel: status edit + cancelled fact pair', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem()
+    await freshReplica({ items: [item] })
+    pinClock('2026-12-15T10:00')
+    await localStore.memory.appendSnapshotEntries('2026-12-15', [
+      { uid: item.uid, kind: 'task', title: item.title, outcome: 'cancelled', at: '2026-12-15T10:00', tags: [] },
+    ], 'Asia/Singapore')
+    // mirror the dispatcher: cancel wrote the cancelled item + the snapshot entry
+    const cancelledItem = { ...item, status: 'cancelled' as const, updatedAt: '2026-12-15T10:00' }
+    await localStore.memory.putItem(cancelledItem)
+    const effects = await translateMutation(
+      'cancel',
+      { ref: item.uid },
+      [],
+      { type: 'item', item: cancelledItem, snapshotDate: '2026-12-15' },
+    )
+    expect(effects.length).toBe(2)
+    expect((effects[0].records[0].payload as Record<string, unknown>)['status']).toBe('cancelled')
+    expect((effects[1].records[0].payload as Record<string, unknown>)['metadata']).toMatchObject({
+      source: 'tada',
+      day: '2026-12-15',
+      status: 'cancelled',
+    })
+  })
+
+  it('amend addressing: refs-preferred, core_-fallback, pending-internal for offline creates', async () => {
+    setWriteLaneForTests(true)
+    // a hydrated record WITH the drain mapping → refs-preferred
+    const drainedRow: ReplicaRecord = {
+      uuid: 'core_drained1',
+      kind: 'entity',
+      type: 'Task',
+      data: { source_id: makeItem().uid, title: 'x' },
+      metadata: null,
+      created_at: null,
+      updated_at: null,
+      client_ref: makeItem().uid,
+    }
+    // (the storage adapter is shared between replica and outbox — seed through the lane's storage;
+    //  freshReplica resets only the TADA replica db, the session db persists across it)
+    const { outbox } = sessionLane()
+    const storage = (outbox as unknown as { storage: import('@memogarden/appkit').SessionStorageAdapter }).storage
+    // a hydrated record WITHOUT a ref (importer-era) → core_-fallback
+    const importerRow: ReplicaRecord = {
+      uuid: 'core_importer1',
+      kind: 'entity',
+      type: 'Task',
+      data: { source_id: '11111111-1111-4e6f-8000-00000000abc2', title: 'y' },
+      metadata: null,
+      created_at: null,
+      updated_at: null,
+    }
+    await storage.putReplicaRecord(drainedRow)
+    await storage.putReplicaRecord(importerRow)
+    const seeded = makeItem()
+    await freshReplica({ items: [seeded, makeItem({ uid: '11111111-1111-4e6f-8000-00000000abc2', title: 'y' }), makeItem({ uid: 'abcd1234-4d5a-4e6f-8000-00000000abcd', title: 'pending' })] })
+    const effects = await translateMutation('focus', { ref: seeded.uid, on: true }, [], {
+      type: 'item',
+      item: { ...seeded, focus: true },
+    })
+    expect(effects[0].kind).toBe('entity-edit')
+    expect(effects[0].records[0].internal_uuid).toBe(seeded.uid) // the original internal uuid (refs-replay)
+    const effects2 = await translateMutation('focus', { ref: '11111111-1111-4e6f-8000-00000000abc2', on: true }, [], {
+      type: 'item',
+      item: makeItem({ uid: '11111111-1111-4e6f-8000-00000000abc2', focus: true }),
+    })
+    expect(effects2[0].records[0].internal_uuid).toBe('core_importer1') // the global uuid (C2 contract)
+    // an unknown record (offline create still pending) → the pending internal uuid
+    const minted = 'abcd1234-4d5a-4e6f-8000-00000000abcd'
+    const effects3 = await translateMutation('focus', { ref: minted, on: true }, [], {
+      type: 'item',
+      item: makeItem({ uid: minted, focus: true }),
+    })
+    expect(effects3[0].records[0].internal_uuid).toBe(minted)
+  })
+})
+
+// ============================================================================
+// Replay, offline queue, auth death
+// ============================================================================
+
+describe('flushSessionLane — replay, offline, auth pause', () => {
+  it('offline: writes queue, nothing fires; reconnect replays and refreshes', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    wire.queryAnswers.push({ ok: true, result: { results: [taskRow('cccc1111-1111-4e6f-8000-000000000001')], total: 1, start_index: 0, count: 1 } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    setOnLine(false)
+    await queueMutation({ op: 'add', args: { title: 'queued offline' } })
+    await triggerFlush()
+    expect(localStore.snapshotState().syncStatus).toBe('offline')
+    expect(wire.drainBodies.length).toBe(0) // nothing fired
+    expect((await sessionLane().outbox.pending()).length).toBe(1)
+    // reconnect: the comeback replay
+    setOnLine(true)
+    await triggerFlush()
+    expect(wire.drainBodies.length).toBe(1)
+    expect((await sessionLane().outbox.pending()).length).toBe(0)
+    expect(localStore.snapshotState().syncStatus).toBe('idle')
+  })
+
+  it('transport death + dead session: the outbox pauses (auth-expired), entries stay', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } }, failDrain: true })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    // the session probe is dead too: /auth/session answers 401
+    const baseFetch = fetchMock.getMockImplementation()!
+    const fetchWithSession = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/auth/session') return jsonResponse(401, { error: { code: 'missing_auth' } })
+      return baseFetch(input, init)
+    })
+    vi.stubGlobal('fetch', fetchWithSession)
+    await queueMutation({ op: 'add', args: { title: 'paused mid-flight' } })
+    // queueMutation already triggerFlush()ed into the dead wire — wait it out
+    await vi.waitFor(() => expect(localStore.snapshotState().syncStatus).toBe('auth-expired'))
+    expect((await sessionLane().outbox.pending()).length).toBe(1) // kept, replayable
+    // the attempt went out (the transport died mid-flight) — the entry is
+    // still queued, not settled: the replay on a live session is its convergence
+    expect(wire.drainBodies.length).toBe(1)
+  })
+
+  it('rejected effects surface in the non-blocking banner and are never replayed', async () => {
+    const wire = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', wire.fetchMock)
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    // a drain that rejects every record
+    const baseFetch = wire.fetchMock.getMockImplementation()!
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === '/mg/drain') {
+          const body = JSON.parse(String(init?.body)) as { records: Array<{ internal_uuid: string }> }
+          return jsonResponse(200, {
+            batch_id: 'b',
+            results: body.records.map((r) => ({ internal_uuid: r.internal_uuid, status: 'rejected', reason: 'schema validation: nope' })),
+          })
+        }
+        return baseFetch(input, init)
+      }),
+    )
+    await queueMutation({ op: 'add', args: { title: 'doomed' } })
+    await triggerFlush()
+    const state = localStore.snapshotState()
+    expect(state.syncError).toContain('rejected')
+    const journal = await sessionLane().outbox.entries()
+    expect(journal[0]?.state).toBe('rejected')
+    // never replayed: a healthy wire still has nothing queued
+    const second = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', second.fetchMock)
+    second.wire.queryAnswers.push({ ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
+    await triggerFlush()
+    expect(second.wire.drainBodies.length).toBe(0)
+    expect(localStore.snapshotState().syncError).toContain('rejected')
+  })
+
+  it('a successful flush converges the replica from Core (projection incl. optimistic rows)', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    const coreUid = 'cccc9999-9999-4e6f-8000-000000000009'
+    wire.queryAnswers.push({ ok: true, result: { results: [taskRow(coreUid)], total: 1, start_index: 0, count: 1 } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    await sessionPull()
+    expect(await localStore.memory.getItem(coreUid)).not.toBeNull() // projected into the tada replica
+    expect(localStore.snapshotState().syncStatus).toBe('idle')
+  })
+})
+
+// ============================================================================
+// Facts wireframe (R1)
+// ============================================================================
+
+describe('snapshotsFromFacts — the done-rails wireframe', () => {
+  it('Event facts become snapshot entries on their day; Notes ride along as notes', () => {
+    const eventRow: ReplicaRecord = {
+      uuid: 'soil_evt1',
+      kind: 'fact',
+      type: 'Event',
+      data: {
+        source_id: 'abcd1234-4d5a-4e6f-8000-00000000aa01',
+        title: 'finished thing',
+        kind: 'task',
+        start_at: naiveToUtcIso('2026-12-14T09:00', 'Asia/Singapore'),
+        duration: 'PT1H',
+        tags: ['garden'],
+      },
+      metadata: { source: 'tada', day: '2026-12-14', status: 'completed', resolved_at: naiveToUtcIso('2026-12-14T10:00', 'Asia/Singapore') },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    const noteRow: ReplicaRecord = {
+      uuid: 'soil_note1',
+      kind: 'fact',
+      type: 'Note',
+      data: { description: 'the why', relations: [{ relation_type: 'contained_by', target: 'soil_evt1' }] },
+      metadata: { source: 'tada', day: '2026-12-14', task_source_id: 'abcd1234-4d5a-4e6f-8000-00000000aa01' },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    const cancelledRow: ReplicaRecord = {
+      uuid: 'soil_evt2',
+      kind: 'fact',
+      type: 'Event',
+      data: { source_id: 'abcd1234-4d5a-4e6f-8000-00000000aa02', title: 'not today', kind: 'task' },
+      metadata: { source: 'tada', day: '2026-12-14', status: 'cancelled', resolved_at: naiveToUtcIso('2026-12-14T11:00', 'Asia/Singapore') },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    const snaps = snapshotsFromFacts([eventRow, noteRow, cancelledRow])
+    expect(snaps.length).toBe(1)
+    expect(snaps[0].date).toBe('2026-12-14')
+    expect(snaps[0].entries.length).toBe(2)
+    const done = snaps[0].entries.find((e) => e.uid === eventRow.data['source_id'])!
+    expect(done.outcome).toBe('done')
+    expect(done.at).toBe('2026-12-14T10:00')
+    expect(done.notes).toBe('the why')
+    expect(done.start).toBe('2026-12-14T09:00')
+    expect(done.tags).toEqual(['garden'])
+    const cancelled = snaps[0].entries.find((e) => e.uid === cancelledRow.data['source_id'])!
+    expect(cancelled.outcome).toBe('cancelled')
+  })
+
+  it('rows without a day/status contract are skipped (degrade-not-fabricate)', () => {
+    const bad: ReplicaRecord = {
+      uuid: 'soil_bad',
+      kind: 'fact',
+      type: 'Event',
+      data: { source_id: 'x', title: 'no day' },
+      metadata: { source: 'tada' },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    expect(snapshotsFromFacts([bad])).toEqual([])
+  })
+})
+
+// ============================================================================
+// pullCompanion routing — the C5 regression (E2E S16 caught it, unit tests
+// could not: webappPull returns the STRING 'viewer' when the flag is absent,
+// and a bare truthiness check skipped the viewer pull entirely — a
+// fresh-profile companion never fetched, never saw the 401, and never raised
+// the login banner).
+// ============================================================================
+
+describe('pullCompanion routing', () => {
+  it("the 'viewer' verdict FALLS THROUGH to the 5.1b pull", async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: {} }) // nothing advertised
+    vi.stubGlobal('fetch', fetchMock)
+    await pullCompanion()
+    expect(wire.urls).toContain('/-/health') // the flip probe ran first
+    expect(wire.urls.filter((u) => u === '/mg').length).toBeGreaterThan(0) // the viewer pull RAN
+    expect(wire.urls).not.toContain('/mg/drain') // and nothing wrote
+  })
+
+  it("the 'lane' verdict replaces the pull (the fact-journal refresh is the lane's fingerprint)", async () => {
+    const bodies: Array<Record<string, unknown>> = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url === '/-/health') return jsonResponse(200, { apps: { tada: { write_lane: true } } })
+      if (url === '/mg') {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+        return jsonResponse(200, { ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
+      }
+      throw new Error(`pullCompanion fired a forbidden request: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await pullCompanion()
+    const healthCalls = fetchMock.mock.calls.filter(([u]) => String(u) === '/-/health')
+    expect(healthCalls.length).toBeGreaterThanOrEqual(1) // the probe ran
+    expect(bodies.some((b) => b['target_type'] === 'fact')).toBe(true) // the replica refreshes the journal…
+    expect(bodies.every((b) => b['op'] === 'query')).toBe(true) // …and the lane never pulls the mg-lane shape
+  })
+})
+
+// ============================================================================
+// flushSessionLane auth-death surfacing — the C5 regression (E2E S17 caught
+// it: the post-flush convergence refresh swallowed the 401, so an
+// unauthenticated lane sat silently inert — capture surfaces live, no
+// banner, no login path).
+// ============================================================================
+
+describe('flushSessionLane auth-death surfacing', () => {
+  it('the post-flush convergence refresh propagates the 401 as authExpired', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/-/health') return jsonResponse(200, { apps: { tada: { write_lane: true } } })
+      return jsonResponse(401, { ok: false, error: { code: 'missing_auth', message: 'no session' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const outcome = await flushSessionLane()
+    expect(outcome.authExpired).toBe(true)
+    expect(outcome.flushed).toBe(0)
+  })
+
+  it('a non-auth convergence failure still keeps the flushed posture (degrade, not banner)', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/-/health') return jsonResponse(200, { apps: { tada: { write_lane: true } } })
+      if (url === '/mg') return jsonResponse(500, { ok: false, error: { code: 'http', message: 'boom' } })
+      throw new Error(`unexpected ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const outcome = await flushSessionLane()
+    expect(outcome.authExpired).toBe(false)
+  })
+})
+
+// ============================================================================
+// naiveToUtcIso — the wire shape
+// ============================================================================
+
+describe('naiveToUtcIso', () => {
+  it('converts a zone wall time to UTC ISO with the +00:00 suffix', () => {
+    expect(naiveToUtcIso('2026-12-15T09:00', 'Asia/Singapore')).toBe('2026-12-15T01:00:00+00:00')
+    expect(naiveToUtcIso('2026-12-15T09:00', 'UTC')).toBe('2026-12-15T09:00:00+00:00')
+    expect(naiveToUtcIso('garbage', 'Asia/Singapore')).toBeNull()
+    expect(naiveToUtcIso('2026-12-15', 'Asia/Singapore')).toBeNull()
+  })
+})

@@ -67,6 +67,9 @@ import { CachedStore } from '@tada/adapters'
 import { TadaAppkitStore } from './tada-store.js'
 import { TadaElectronController } from './controller.js'
 import { SnapshotFactFeeder } from './fact-feeder.js'
+import { readFlipState } from './flip-state.js'
+import { RedrainAmendQueue } from './redrain.js'
+import { CacheRefresher } from './cache-refresh.js'
 import {
   ElectronNotificationEngine,
   type CreateNotification,
@@ -172,8 +175,30 @@ async function boot(): Promise<void> {
   }
   const getCoreClient = (): CoreClient | null => (enrolled.value ? coreClient : null)
 
+  // The Core-era flip state (slice 5.1c C4, §7.2): the operator-run flip
+  // tooling writes app_local/flip.json after a verified full drain. Absent
+  // = exactly the pre-flip behavior; present = POST-FLIP MODE — §6 demoted
+  // to cache + outbox (optimistic local writes + queued redrain amends via
+  // the app-key drain lane) and the cache-refresh re-pull authorized. The
+  // flip is one-way: nothing here removes the file.
+  const flipState = await readFlipState(localStore)
+  const postFlip = flipState !== null
+  const redrainQueue = new RedrainAmendQueue({ localStore, appId: 'tada' })
+  if (postFlip) {
+    const queued = await redrainQueue.load()
+    process.stdout.write(
+      `[tada-electron] POST-FLIP MODE (flipped_at ${flipState.flipped_at}) — §6 demoted to cache + outbox` +
+        (queued > 0 ? `, ${queued} redrain amend(s) queued\n` : '\n'),
+    )
+  }
+
   // Stores.
-  const tadaStore = new TadaAppkitStore({ localStore, zone: DEFAULT_ZONE, getCoreClient })
+  const tadaStore = new TadaAppkitStore({
+    localStore,
+    zone: DEFAULT_ZONE,
+    getCoreClient,
+    ...(postFlip ? { postFlip: true, redrainQueue } : {}),
+  })
   const cachedStore = CachedStore.over(tadaStore)
 
   // Engines (gesture lambdas defer to the controller via a ref set below —
@@ -304,6 +329,27 @@ async function boot(): Promise<void> {
     closeWindow: () => {
       if (winRef.win) closeAndDestroyWindow(winRef.win)
     },
+    ...(postFlip
+      ? {
+          redrainQueue,
+          cacheRefresh: new CacheRefresher({
+            localStore,
+            appId: 'tada',
+            entityTypes: ['Task', 'Recurrence'],
+            core: {
+              query: async (opts) =>
+                coreClient.query({
+                  target_type: (opts.target_type as 'entity' | 'fact' | undefined) ?? 'entity',
+                  ...(opts.type !== undefined && opts.type !== null ? { type: opts.type } : {}),
+                  ...(opts.filters ? { filters: opts.filters } : {}),
+                  ...(opts.count !== undefined ? { count: opts.count } : {}),
+                  ...(opts.start_index !== undefined ? { start_index: opts.start_index } : {}),
+                }),
+            },
+            log: (message) => process.stderr.write(`[tada-electron] ${message}\n`),
+          }),
+        }
+      : {}),
   })
   controllerRef = controller
   await controller.prepare()

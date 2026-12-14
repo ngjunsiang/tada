@@ -2,7 +2,7 @@
   "name": "@memogarden/appkit",
   "version": "0.1.0",
   "private": true,
-  "description": "MemoGarden platform SDK: local JSON store, drain client, enrollment, credentials, connection registry, discovery (client-platform spec §5)",
+  "description": "MemoGarden platform SDK: local JSON store, drain client, enrollment, credentials, connection registry, discovery (client-platform spec \u00a75)",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./session": {
+      "types": "./dist/session/index.d.ts",
+      "default": "./dist/session/index.js"
     }
   },
   "scripts": {

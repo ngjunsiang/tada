@@ -13,7 +13,7 @@ import {
 import type { Item, Occurrence, SnapshotEntry } from '@tada/core'
 import { Button, Card, Check, Chip, Input } from './ui/index.js'
 import { useChains, useDay, useDoneMutation, useFloating, useFocusMutation, useTadaMutation, useToday } from '../hooks.js'
-import { isWebappMode } from '../lib/base.js'
+import { useViewerReadOnly } from '../hooks.js'
 import { openDetail } from '../lib/detail.js'
 import type { PickRequest } from '../lib/pick.js'
 import { reportInfo } from '../lib/toast.js'
@@ -157,11 +157,12 @@ function FloatingCard({
   // pick mode is read-only: only title-clicks pick; every mutating affordance
   // on the card (check, star, drag) goes inert so a stray tap can't complete,
   // re-focus, or drag the item (§10.35)
+  const viewer = useViewerReadOnly() // C4: live capture surfaces once the flip is advertised
   const picking = Boolean(pick && onPick)
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `fl-${item.uid}`,
     data: { uid: item.uid, title: item.title, floating: true } satisfies TlDragData,
-    disabled: picking || isWebappMode(), // viewer: no drag-to-schedule (§5.3)
+    disabled: picking || viewer, // viewer: no drag-to-schedule (§5.3)
   })
 
   return (
@@ -230,11 +231,12 @@ function ScheduledCard({
   const cancelled = item.status === 'cancelled'
   const draggable = !done && !cancelled
   // read-only pick mode (§10.35): the check and ↩ go inert, drag switches off
+  const viewer = useViewerReadOnly()
   const picking = Boolean(pick && onPick)
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `sc-${item.uid}`,
     data: { uid: item.uid, title: item.title, floating: false, time: item.start ? hhmm(item.start) : undefined } satisfies TlDragData,
-    disabled: !draggable || picking || isWebappMode(), // viewer: no reschedule drag
+    disabled: !draggable || picking || viewer, // viewer: no reschedule drag
   })
 
   return (
@@ -276,7 +278,7 @@ function ScheduledCard({
           ≡
         </span>
       )}
-      {draggable && item.kind === 'task' && !isWebappMode() && (
+      {draggable && item.kind === 'task' && !viewer && (
         <Button
           variant="ghost"
           size="xs"
@@ -480,6 +482,7 @@ function DayGroup({
   onPick?: (uid: string, title: string) => void
 }) {
   const day = useDay(date)
+  const viewer = useViewerReadOnly()
   const [open, setOpen] = useState(true)
   const [adding, setAdding] = useState(false)
   const [addTitle, setAddTitle] = useState('')
@@ -569,7 +572,7 @@ function DayGroup({
           <span className="tl-dayname">{dayLabel(date)}</span>
           {!open && rows.length > 0 && <Chip count tone="accent">{rows.length}</Chip>}
         </button>
-        {variant !== 'past' && !day.isLoading && !isWebappMode() &&
+        {variant !== 'past' && !day.isLoading && !viewer &&
           (adding ? (
             <form
               className={`tl-addform${repeats ? ' is-series' : ''}`}
@@ -687,6 +690,7 @@ function FrameSection({
   // "#tag" tokens ride along on the title — the add form parses them out
   const add = useTadaMutation((input: { title: string; tags: string[] }) => ({ op: 'add', args: input }))
   const [newTitle, setNewTitle] = useState('')
+  const viewer = useViewerReadOnly()
 
   return (
     <section
@@ -701,7 +705,7 @@ function FrameSection({
         <Chip count>{items.length}</Chip>
         {frameDrop.isOver && <span className="tl-frame-hint">drop to pull back afloat ↩</span>}
       </div>
-      {!isWebappMode() && (
+      {!viewer && (
         <form
           className="add-form"
           onSubmit={(e) => {
@@ -732,7 +736,7 @@ function FrameSection({
           <FloatingCard key={it.uid} item={it} pick={pick} onPick={onPick} />
         ))}
       </div>
-      {!isWebappMode() && (
+      {!viewer && (
         <div className="tl-frame-hintbar">drag a title onto a day to schedule · drag a scheduled item back here to unschedule</div>
       )}
     </section>

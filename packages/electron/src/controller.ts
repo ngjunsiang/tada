@@ -51,6 +51,7 @@ import {
   type IdentityMode,
   type InstanceEntry,
   type LocalStore,
+  type PendingAmend,
 } from '@memogarden/appkit'
 import type { ElectronNotificationEngine } from './notifications.js'
 import type { SyncCounts, TickTickSyncEngine } from './ticktick.js'
@@ -155,6 +156,18 @@ export interface TadaElectronControllerOptions {
   closeWindow?: () => void
   /** Injectable fetch for `/-/health` probes; defaults to globalThis.fetch. */
   healthFetch?: FetchLike
+  /**
+   * POST-FLIP only (C4): the persisted redrain amend queue — every drain
+   * run takes its entries as `drainNow({amends})` and restores them when
+   * the run throws. Absent (pre-flip) = plain `drainNow()`.
+   */
+  redrainQueue?: { takeAll(): PendingAmend[]; restore(amends: PendingAmend[]): Promise<void> }
+  /**
+   * POST-FLIP only (C4): the cache-refresh re-pull (Core reads refresh the
+   * §6 cache on launch + after successful drains). Failures keep local —
+   * the refresher never throws into the trigger's caller.
+   */
+  cacheRefresh?: { refresh(): Promise<unknown> }
 }
 
 type WindowGetter = () => { isDestroyed(): boolean; webContents: { send(channel: string, payload: unknown): void } } | null | undefined
@@ -222,12 +235,14 @@ export class TadaElectronController {
 
   // -- lifecycle -----------------------------------------------------------------
 
-  /** Launch triggers (§7.2): non-blocking drain + periodic drain + 20s sweep. */
+  /** Launch triggers (§7.2): non-blocking drain + periodic drain + 20s sweep.
+   *  POST-FLIP (C4): the launch also fires the cache-refresh re-pull. */
   start(): void {
     const intervalMs = this.opts.drainIntervalMs ?? 60_000
     if (intervalMs > 0) this.opts.drainClient.startPeriodic(intervalMs)
     this.opts.notifications.start(20_000)
     this.drainNowNonBlocking()
+    this.refreshCacheBestEffort()
   }
 
   stop(): void {
@@ -235,23 +250,52 @@ export class TadaElectronController {
     this.opts.notifications.stop()
   }
 
-  /** Non-blocking drain check; safe when not enrolled (error lands in status). */
+  /** POST-FLIP cache-refresh re-pull (launch + post-drain cadence): Core
+   *  reads refresh the local cache; failures keep local + log (the
+   *  refresher never throws). Skipped when not enrolled — a keyless query
+   *  can only fail. */
+  private refreshCacheBestEffort(): void {
+    if (!this.opts.cacheRefresh) return
+    if (this.opts.getCoreClient() === null) return
+    void this.opts.cacheRefresh.refresh().catch(() => {
+      /* the refresher degrades internally; this is belt and braces */
+    })
+  }
+
+  /** Non-blocking drain check; safe when not enrolled (error lands in status).
+   *  POST-FLIP: carries the redrain amends — taken from the persisted queue,
+   *  restored on a thrown run (a rejected amend inside a completed run is
+   *  NOT restored: permanently invalid payloads would loop forever, and the
+   *  rejection rides the DrainSummary). */
   drainNowNonBlocking(): void {
-    void this.opts.drainClient.drainNow().then(
-      (summary) => void this.recordDrainOutcome(summary),
-      (err: unknown) => void this.recordDrainFailure(err),
-    )
+    const amends = this.opts.redrainQueue ? this.opts.redrainQueue.takeAll() : []
+    const onErr = (err: unknown): Promise<AppkitStatus> =>
+      this.opts.redrainQueue && amends.length > 0
+        ? this.opts.redrainQueue
+            .restore(amends)
+            .catch(() => {})
+            .then(() => this.recordDrainFailure(err))
+        : this.recordDrainFailure(err)
+    void this.opts.drainClient
+      .drainNow(amends.length > 0 ? { amends } : {})
+      .then((summary) => this.recordDrainOutcome(summary), onErr)
+      .catch(() => {
+        /* the failure paths above never reject */
+      })
   }
 
   /**
    * Record any drain outcome (manual, launch, periodic — main.ts wires the
    * DrainClient callbacks here too) and push the FULL AppkitStatus on
    * 'drain-status' so every subscriber sees one consistent snapshot.
+   * POST-FLIP: a successful run also fires the cache-refresh re-pull (Core
+   * truth converges the local cache, including the just-amended records).
    */
   async recordDrainOutcome(summary: DrainSummary): Promise<AppkitStatus> {
     this.lastDrainSummary = summary
     this.lastDrainAt = this.clock().toISOString()
     this.lastDrainError = null
+    this.refreshCacheBestEffort()
     const status = await this.getStatus()
     this.emit('drain-status', status)
     return status
@@ -379,11 +423,15 @@ export class TadaElectronController {
     | { ok: true; summary: DrainSummaryUi; status: AppkitStatus }
     | { ok: false; error: AppkitErrorPayload }
   > {
+    const amends = this.opts.redrainQueue ? this.opts.redrainQueue.takeAll() : []
     try {
-      const summary = await this.opts.drainClient.drainNow()
+      const summary = await this.opts.drainClient.drainNow(amends.length > 0 ? { amends } : {})
       const status = await this.recordDrainOutcome(summary)
       return { ok: true, summary: summaryForUi(summary), status }
     } catch (err) {
+      if (this.opts.redrainQueue && amends.length > 0) {
+        await this.opts.redrainQueue.restore(amends).catch(() => {})
+      }
       await this.recordDrainFailure(err)
       return { ok: false, error: this.errorOf(err, 'drain_failed') }
     }

@@ -174,24 +174,36 @@ memogarden.app.yaml                  App manifest (slug: tada, modes: [electron,
 packages/
   appkit/                            @memogarden/appkit — §6 local JSON store, §7 drain
                                      (entities + snapshot facts), §8 connection registry,
-                                     §10.3 RFC-018 enrollment, OS-keyring credential adapter.
+                                     §10.3 RFC-018 enrollment, OS-keyring credential adapter,
+                                     §5.2 session adapter (CoreReplicaClient + outbox replay
+                                     client, browser-clean `@memogarden/appkit/session` subpath).
   electron-shell-template/           @memogarden/electron-shell-template — §12.3 shell
                                      scaffold, Appendix-A memory levers, electron_major gate.
   electron/                          @tada/electron — main process, TadaAppkitStore,
                                      snapshot fact feeder (app_local/snapshots → Event/Note
                                      fact records + drain-facts cursor), 20 s desktop
-                                     notification sweep, in-app TickTick sync, and
-                                     legacy-store migration/verifier.
+                                     notification sweep, in-app TickTick sync, §7.2 flip
+                                     state + post-flip mode (cache + redrain outbox +
+                                     cache-refresh re-pull), and legacy-store
+                                     migration/verifier.
   web/                               @tada/web — dual build: `dist/` (root-anchored,
                                      Electron runtime + legacy PWA) and `dist-webapp/`
-                                     (`/apps/tada/`-anchored companion viewer, built with
-                                     `npm run build:webapp -w @tada/web`).
+                                     (`/apps/tada/`-anchored companion, built with
+                                     `npm run build:webapp -w @tada/web`); the webapp write
+                                     lane (flip flag, IDB session storage, translated-
+                                     effect outbox, session-drain replay) activates only
+                                     when the instance advertises it.
 scripts/
   migrate-tada-store.mjs             One-time legacy store → §6 store migration CLI.
   verify-tada-migration.mjs          Read-only migration verifier (Document 2).
   package-app.mjs                    Package dist-webapp/ + manifest → apps-root `tada/`.
+  flip-tada.mjs                      §7.2 Core-era flip tooling (operator): full-drain
+                                     gate (--verify) + one-way flip (--flip) + printed
+                                     manual steps. Scratch-safe by construction (--store).
   e2e-electron.mjs                   Full Playwright E2E (S1–S13 electron; S14–S16 fact
-                                     drain, adopt/replay, companion hosting + login).
+                                     drain, adopt/replay, companion hosting + login;
+                                     S17–S19 session-lane write path, flip gate + desktop
+                                     post-flip, viewer-before-flip regression).
   e2e-scratch/                       Scratch MemoGarden platform harness (ports 17400/18600).
 ```
 
@@ -214,18 +226,34 @@ npm run verify-migration -- --source ~/.local/share/tada --target ~/.local/share
 
 - **Full E2E** (boots a scratch MemoGarden platform on `127.0.0.1:17400`/`18600`
   with all state under `~/.cache/memogarden-tada-e2e`; never touches live data or
-  production ports). Steps S14–S16 (slice 5.1b) need the platform fact-drain
-  lane, which lives on the slice's api/system worktrees — point the harness at
+  production ports; the flip tooling runs in scratch-fixture mode only). Steps
+  S14–S19 (slices 5.1b/5.1c) need the platform fact-drain + session-drain
+  lanes, which live on the slices' api/system worktrees — point the harness at
   them via the boot harness' env pass-throughs:
 
 ```sh
 npm run e2e:electron   # S1–S13 run against any MemoGarden platform
 TADA_E2E_API_REPO=/path/to/api-worktree \
 TADA_E2E_PYTHONPATH=/path/to/api-worktree:/path/to/system-worktree \
-  npm run e2e:electron # full S1–S16 (fact lane live; S14 asserts positively on
-                       # metadata.refs.tada/metadata.drain, which only worktree
-                       # code writes)
+  npm run e2e:electron # full S1–S19 (fact + session lanes live; S14/S17 assert
+                       # positively on metadata.refs.tada/metadata.drain and
+                       # data.drain.lane/actor, which only worktree code writes)
 ```
+
+The three 5.1c steps: **S17** flips the scratch config (`[apps.tada]
+write_lane = true`), then drives the companion's session-lane write path end
+to end in headless Chromium (create/edit/complete → `POST /mg/drain` with
+`data.drain.lane: "session"` + actor stamps → the Event/Note fact pair → a
+lost-response outbox replay that must stay duplicate-free → logout/login
+persistence). **S18** mirrors that completion into the desktop snapshot
+journal, seeds a pending entity, and walks the flip tooling: `--verify` FAILS
+on pending>0 → drain → `--verify` PASSES → refusal checks (unacked-drain
+fixture, one-way second run) → `--flip` writes `app_local/flip.json` on the
+scratch store → the desktop boots POST-FLIP (banner + cache-refresh re-pull
+adopting a Core-side reset) → an optimistic edit queues a redrain amend that
+`drainNow` lands in Core. **S19** strips the config line and proves the
+viewer-before-flip regression: health omits `apps`, capture surfaces hidden,
+detail mutations inert, ZERO `POST /mg/drain`.
 
 `tada serve` and the web/PWA mode remain in place and unchanged until operator
 cutover.
@@ -249,23 +277,66 @@ Before minting, the platform ADOPTS any importer-lane fact with the same
 transition window without double-minting; adopted facts land in `remap.json`
 with their existing `soil_` uuid exactly like minted ones.
 
-### Companion webapp (MemoGarden platform, slice 5.1b)
+### Companion webapp (MemoGarden platform, slice 5.1b + 5.1c)
 
-The same React UI also builds as a platform-hosted, read-only **viewer**:
+The same React UI also builds as a platform-hosted **webapp**:
 `npm run build:webapp -w @tada/web` produces `dist-webapp/` anchored at
 `/apps/tada/` (single `APP_BASE` source anchors the vite base, the
 path-scoped service worker, and the webapp manifest), and
 `node scripts/package-app.mjs` packages it with `memogarden.app.yaml`
 (`modes: [electron, webapp]`, `entry.webapp: dist-webapp/`) into an
 apps-root install. Login is the platform BFF cookie lane (`POST
-/auth/session`); data is read over `POST /mg` queries of the drained
-Task/Recurrence entities, cached offline in the replica's IndexedDB. No
-writes, no push, no capture surfaces — capture stays on the desktop Electron
-app, and (v1, entities-only) past-day done rails are empty and
-desktop-completed tasks render open because completion history lives in Core
-as Event/Note facts; fact hydration lands with 5.1c's CoreReplicaClient.
-Install (operator, overlap window): copy `build/apps/tada` into the platform
-apps root (or point `[platform] apps_dir` at it) and reload the api.
+/auth/session`).
+
+Until the instance flips tada, the webapp is the **5.1b read-only viewer**,
+bit for bit: data reads over `POST /mg` queries of the drained
+Task/Recurrence entities, cached offline in the replica's IndexedDB; no
+writes, no push, no capture surfaces. After the flip (below) the **write
+lane** activates: capture surfaces (quick-add forms, done/focus/unschedule,
+drags, detail-card edits) go live and every mutation takes the
+§5.2 session path. Facts render as a v1 wireframe in both postures: the
+Event/Note journal projects onto snapshot days (done rails reflect completed
+history); they are not a full fidelity view.
+
+### Webapp write lane (slice 5.1c)
+
+The flip flag: `GET /-/health` (origin root, unauthenticated) is probed at
+boot + on every comeback (online / visibility / focus). The lane is active
+ONLY when the instance advertises `apps.tada.write_lane === true` (the
+operator's `config.toml` line — see the flip tooling); absent = the viewer
+posture. When active, mutations run entirely client-side first
+(optimistic local apply), translate into §7.3 drain records (entity creates
+under client-minted uuids, full-mirror amends, Event/Note fact pairs with
+deterministic `<uid>::<day>` keys), persist in an IndexedDB outbox journal
+(persist-at-enqueue, mark-`sent`-before-POST, settle-after-ack), and replay
+through `POST /mg/drain` on the session lane (same-origin Referer binding,
+cookie + CSRF). Core is truth: after every flush the replica re-pulls
+(global-uuid keyed; `data.refs.tada` recovered as `client_ref` so later
+edits address the refs-replay form). Auth death pauses the outbox with the
+login banner; rejected effects surface in a non-blocking banner and are
+never replayed. `POST /cmd` and `sync.pull` are hard-gated dead on platform
+pages.
+
+### Desktop post-flip mode + flip tooling (slice 5.1c)
+
+`node scripts/flip-tada.mjs --verify --store <store root> --core-url <instance>
+[--api-key …|MG_API_KEY]` runs the §7.2 full-drain gate (pending == 0,
+deferred == 0, feeder cursor past the newest snapshot day, Core fact set ==
+the expected deterministic set) and prints PASS/FAIL evidence;
+`--flip` re-verifies in the same run and writes `app_local/flip.json`
+(one-way; refuses twice, refuses on an unacked drain batch, refuses a
+missing/corrupt store). Operator cutover mechanics live in the MemoGarden
+workspace runbook (`notes/tada-flip-runbook.md`).
+
+With `flip.json` present the desktop boots POST-FLIP (banner in the main log):
+the §6 store demotes to a cache + outbox. A drained-record edit applies
+optimistically and queues a full-mirror amend (`app_local/redrain-amends.json`)
+that the next drain redrains through the existing app-key lane; a
+cache-refresh re-pull (`POST /mg` reads, paged ≤100) runs at launch + after
+drains and adopts Core-side changes into the local copy — remapped records
+only (foreign/cross-device records are skipped and counted; adopting them
+needs the §15 multi-device design). Un-flipping is a manual operator action;
+malformed flip files read as absent (fail-safe).
 
 ## Known limitations
 
