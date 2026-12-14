@@ -9,3 +9,6 @@ dist/
 
 # runtime sqlite DB — machine-local state, never commit
 /soil.db
+
+# python bytecode from the scratch harness
+__pycache__/
