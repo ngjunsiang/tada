@@ -23,6 +23,22 @@ export {
 // store (§6 + §7.2)
 export { TadaAppkitStore, type TadaAppkitStoreOptions } from './tada-store.js'
 
+// snapshot fact feeder (slice 5.1b — DrainFactSource over app_local/snapshots)
+// (its own naiveToUtcIso lives unexported here — mapping.js already exports
+// that name; import from the module directly when needed)
+export {
+  SnapshotFactFeeder,
+  CURSOR_FILE,
+  normalizeCursor,
+  eventInternalUuid,
+  noteInternalUuid,
+  parseFactInternalUuid,
+  endsAtUtcIso,
+  translateSnapshotEntry,
+  type DrainFactsCursor,
+  type SnapshotFactFeederOptions,
+} from './fact-feeder.js'
+
 // migration + verifier (§13.2 + recipe)
 export {
   migrateLegacyTadaStore,

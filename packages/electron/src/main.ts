@@ -66,6 +66,7 @@ import { CachedStore } from '@tada/adapters'
 
 import { TadaAppkitStore } from './tada-store.js'
 import { TadaElectronController } from './controller.js'
+import { SnapshotFactFeeder } from './fact-feeder.js'
 import {
   ElectronNotificationEngine,
   type CreateNotification,
@@ -250,6 +251,11 @@ async function boot(): Promise<void> {
   // never hide).
   const winRef: { win: ElectronWindowInstance | null } = { win: null }
 
+  // Snapshot fact feeder (slice 5.1b): feeds app_local/snapshots into the
+  // drain as Event/Note facts through the DrainClient's fact-source hook;
+  // every trigger (launch / periodic / manual) picks it up unchanged.
+  const factFeeder = new SnapshotFactFeeder({ localStore, appId: 'tada' })
+
   // Drain client (§7.2–§7.5); background/periodic outcomes ride the
   // controller's recording lane, which pushes the FULL AppkitStatus on
   // 'drain-status' (matching PlatformPanel's direct-payload consumption).
@@ -261,12 +267,17 @@ async function boot(): Promise<void> {
     getApiKey: async () => (await credentials.getSecret(CREDENTIAL_KEY)) ?? '',
     registry,
     slug: 'tada',
+    factSource: factFeeder,
     // DrainClientOptions.core declares the loose query shape; CoreClient's
-    // target_type is the strict literal union — adapt explicitly.
+    // target_type is the strict literal union — adapt explicitly. The
+    // §7.4 reconciliation also queries FACTS (target_type "fact" +
+    // metadata.* filters), so type/filters pass through too (slice 5.1b).
     core: {
       query: async (opts) =>
         coreClient.query({
-          target_type: (opts.target_type as 'entity' | undefined) ?? 'entity',
+          target_type: (opts.target_type as 'entity' | 'fact' | undefined) ?? 'entity',
+          ...(opts.type !== undefined && opts.type !== null ? { type: opts.type } : {}),
+          ...(opts.filters ? { filters: opts.filters } : {}),
           ...(opts.count !== undefined ? { count: opts.count } : {}),
           ...(opts.start_index !== undefined ? { start_index: opts.start_index } : {}),
         }),
