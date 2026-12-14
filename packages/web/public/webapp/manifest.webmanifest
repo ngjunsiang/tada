@@ -1,0 +1,19 @@
+{
+  "name": "tada",
+  "short_name": "tada",
+  "description": "tada companion — read-only viewer on the MemoGarden platform",
+  "start_url": "/apps/tada/",
+  "scope": "/apps/tada/",
+  "id": "/apps/tada/",
+  "display": "standalone",
+  "background_color": "#f6f4f0",
+  "theme_color": "#b45309",
+  "icons": [
+    { "src": "/apps/tada/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/apps/tada/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/apps/tada/icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/apps/tada/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/apps/tada/icons/monochrome-192.png", "sizes": "192x192", "type": "image/png", "purpose": "monochrome" },
+    { "src": "/apps/tada/icons/monochrome-512.png", "sizes": "512x512", "type": "image/png", "purpose": "monochrome" }
+  ]
+}

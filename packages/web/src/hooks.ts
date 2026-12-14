@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { FloatingResult, DayResult, ReviewResult, SearchResult, ChainsResult, TagsResult, ItemResult, DoneResult } from './lib/api.js'
 import { applyOptimisticDone, applyOptimisticFocus, restoreRollback, type Rollback } from './lib/optimistic.js'
+import { isWebappMode } from './lib/base.js'
 import { localStore } from './lib/sync-store.js'
 import { invalidateReadQueries, queryLocal, queueMutation } from './lib/sync-engine.js'
 import {
@@ -125,14 +126,34 @@ export function useToday(): string {
   return today
 }
 
+/** The companion webapp's read-only affordance posture (slice 5.1b): every
+ *  mutating affordance on a card stays visible but INERT — the established
+ *  §10.35 pick-mode pattern, applied for the viewer's whole lifetime. The
+ *  override happens BEFORE useMutation's onMutate, so the optimistic
+ *  replays can never touch the replica; queueMutation's ReadOnlyViewerError
+ *  is the data-layer backstop behind it. */
+const READ_ONLY_MSG = 'read-only viewer — capture and edits happen in the desktop app'
+
+function inertMutation<M extends { mutate: (v: never) => void; mutateAsync: (v: never) => Promise<unknown> }>(m: M): M {
+  return {
+    ...m,
+    mutate: () => reportInfo(READ_ONLY_MSG),
+    mutateAsync: async () => {
+      reportInfo(READ_ONLY_MSG)
+      throw new Error(READ_ONLY_MSG)
+    },
+  } as M
+}
+
 /**
  * Offline-first mutation: applies through @tada/core's own command handlers
  * on the local replica (instant UI), enqueues the op in the persistent outbox
  * (replayed with opId by the sync engine), then invalidates local reads.
  * Server errors surface later through the sync status — never blanking views.
+ * Companion webapp: inert (read-only viewer — see inertMutation).
  */
 export function useTadaMutation<A>(fn: (input: A) => { op: string; args: Record<string, unknown> }, successMsg?: string) {
-  return useMutation({
+  const mutation = useMutation({
     mutationFn: async (input: A) => {
       const { op, args } = fn(input)
       return queueMutation({ op, args })
@@ -143,13 +164,15 @@ export function useTadaMutation<A>(fn: (input: A) => { op: string; args: Record<
     },
     onError: reportError,
   })
+  return isWebappMode() ? inertMutation(mutation) : mutation
 }
 
 /** done with instant feedback: the local replica applies the op via core's
- *  handler on click; the outbox replays it to the server when reachable. */
+ *  handler on click; the outbox replays it to the server when reachable.
+ *  Companion webapp: inert (read-only viewer). */
 export function useDoneMutation() {
   const qc = useQueryClient()
-  return useMutation({
+  const mutation = useMutation({
     mutationFn: (ref: string) => queueMutation({ op: 'done', args: { ref } }),
     onMutate: (ref: string) => applyOptimisticDone(qc, ref, nowLocal()),
     onError: (error: unknown, _ref: string, rollback: Rollback[] | undefined) => {
@@ -158,14 +181,15 @@ export function useDoneMutation() {
     },
     onSuccess: () => invalidateReadQueries(),
   })
+  return isWebappMode() ? inertMutation(mutation) : mutation
 }
 
 /** ★ focus, same instant-feedback pattern as done: the star fills on click,
  *  the local replica confirms, the outbox replays. `next` is explicit so what
- *  the user sees is exactly what gets queued. */
+ *  the user sees is exactly what gets queued. Companion webapp: inert. */
 export function useFocusMutation() {
   const qc = useQueryClient()
-  return useMutation({
+  const mutation = useMutation({
     mutationFn: (input: { ref: string; next: boolean }) => queueMutation({ op: 'focus', args: { ref: input.ref, on: input.next } }),
     onMutate: (input: { ref: string; next: boolean }) => applyOptimisticFocus(qc, input.ref, input.next),
     onError: (error: unknown, _input: { ref: string; next: boolean }, rollback: Rollback[] | undefined) => {
@@ -174,6 +198,7 @@ export function useFocusMutation() {
     },
     onSuccess: () => invalidateReadQueries(),
   })
+  return isWebappMode() ? inertMutation(mutation) : mutation
 }
 
 /** Local replica readiness + revision subscription — components re-render on

@@ -17,9 +17,11 @@
  *  process and the main process retracts its own notifications directly; the
  *  renderer never touches HTTP /notify/stale. */
 import { isElectronRuntime } from './electron-bridge.js'
+import { isWebappMode } from './base.js'
 
 export async function reconcileTray(): Promise<void> {
   if (isElectronRuntime()) return
+  if (isWebappMode()) return // the companion has no reminder push to reconcile
   const sw = navigator.serviceWorker
   if (!sw) return
   let reg: ServiceWorkerRegistration | null = null
@@ -58,6 +60,7 @@ export async function reconcileTray(): Promise<void> {
  *  convention — returns the cleanup). */
 export function watchTray(): () => void {
   if (isElectronRuntime()) return () => {}
+  if (isWebappMode()) return () => {}
   void reconcileTray()
   const onVisible = () => {
     if (document.visibilityState === 'visible') void reconcileTray()

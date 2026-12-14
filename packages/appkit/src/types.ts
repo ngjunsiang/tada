@@ -63,12 +63,49 @@ export interface DrainRecord {
   client_updated_at?: string
 }
 
+/**
+ * Record types the platform routes down the FACT lane of `POST /mg/drain`
+ * (slice 5.1b, design decisions 1–2: `DRAINABLE_FACT_TYPES`). Mirrored
+ * from the landed api handler — facts are immutable (`op:"create"` only)
+ * and their drain-owned namespaces live under `payload.metadata`
+ * (`metadata.refs.<app_id>`, `metadata.drain`), not at the payload top
+ * level like entities.
+ */
+export const DRAINABLE_FACT_TYPES: ReadonlySet<string> = new Set(['Event', 'Note'])
+
+/** True when `type` drains as an immutable soil fact (Event/Note lane). */
+export function isFactRecordType(type: string): boolean {
+  return DRAINABLE_FACT_TYPES.has(type)
+}
+
+/**
+ * One fact record produced by a {@link DrainFactSource} (slice 5.1b,
+ * decisions 2 + 11): the CLOSED payload shape the api enforces —
+ * `{data, metadata?, canonical_at?, relations?}`; unknown payload keys are
+ * rejected server-side. `internal_uuid` is the app's deterministic id; the
+ * importer identity (adopt key) rides `payload.data.source_id` (Event) /
+ * `payload.metadata.task_source_id` (Note) + `payload.metadata.day`.
+ */
+export interface FactDrainRecord {
+  internal_uuid: string
+  type: 'Event' | 'Note'
+  op: 'create'
+  payload: {
+    data: Record<string, unknown>
+    metadata?: Record<string, unknown>
+    canonical_at?: string
+    relations?: Array<{ relation_type: string; target: string }>
+  }
+}
+
 /** One per-record result from the drain report (§7.3). */
 export interface DrainResultStatus {
   internal_uuid: string
   status: DrainRecordStatus
   global_uuid?: string
   reason?: string
+  /** Fact-lane observability only (slice 5.1b decision 6) — consumers MUST ignore unknown fields. */
+  via?: 'ref' | 'adopt' | 'mint'
 }
 
 /** Drain wire request body (§7.3). */
@@ -104,6 +141,14 @@ export interface DrainSummary {
   rejected: Array<{ internal_uuid: string; reason: string }>
   batchesSent: number
   replayedBatches: number
+  /**
+   * Additive fact-lane counts (slice 5.1b): how many of the above
+   * mapped/duplicate results were Event/Note facts. Optional so summaries
+   * produced by older SDKs stay shape-compatible; `_drainNow` always
+   * initializes both to 0.
+   */
+  factsDrained?: number
+  factsDuplicates?: number
 }
 
 // ============================================================================

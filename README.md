@@ -169,20 +169,29 @@ TCP ports, OS-keyring credential storage, and one-way Core drain).
 ### Additional layout
 
 ```
-memogarden.app.yaml                  App manifest (slug: tada, electron_major: ">=41 <43")
+memogarden.app.yaml                  App manifest (slug: tada, modes: [electron, webapp],
+                                     electron_major: ">=41 <43")
 packages/
-  appkit/                            @memogarden/appkit — §6 local JSON store, §7 drain,
-                                     §8 connection registry, §10.3 RFC-018 enrollment,
-                                     OS-keyring credential adapter.
+  appkit/                            @memogarden/appkit — §6 local JSON store, §7 drain
+                                     (entities + snapshot facts), §8 connection registry,
+                                     §10.3 RFC-018 enrollment, OS-keyring credential adapter.
   electron-shell-template/           @memogarden/electron-shell-template — §12.3 shell
                                      scaffold, Appendix-A memory levers, electron_major gate.
   electron/                          @tada/electron — main process, TadaAppkitStore,
-                                     20 s desktop notification sweep, in-app TickTick sync,
-                                     and legacy-store migration/verifier.
+                                     snapshot fact feeder (app_local/snapshots → Event/Note
+                                     fact records + drain-facts cursor), 20 s desktop
+                                     notification sweep, in-app TickTick sync, and
+                                     legacy-store migration/verifier.
+  web/                               @tada/web — dual build: `dist/` (root-anchored,
+                                     Electron runtime + legacy PWA) and `dist-webapp/`
+                                     (`/apps/tada/`-anchored companion viewer, built with
+                                     `npm run build:webapp -w @tada/web`).
 scripts/
   migrate-tada-store.mjs             One-time legacy store → §6 store migration CLI.
   verify-tada-migration.mjs          Read-only migration verifier (Document 2).
-  e2e-electron.mjs                   Full Playwright _electron E2E (S1–S13).
+  package-app.mjs                    Package dist-webapp/ + manifest → apps-root `tada/`.
+  e2e-electron.mjs                   Full Playwright E2E (S1–S13 electron; S14–S16 fact
+                                     drain, adopt/replay, companion hosting + login).
   e2e-scratch/                       Scratch MemoGarden platform harness (ports 17400/18600).
 ```
 
@@ -205,14 +214,58 @@ npm run verify-migration -- --source ~/.local/share/tada --target ~/.local/share
 
 - **Full E2E** (boots a scratch MemoGarden platform on `127.0.0.1:17400`/`18600`
   with all state under `~/.cache/memogarden-tada-e2e`; never touches live data or
-  production ports):
+  production ports). Steps S14–S16 (slice 5.1b) need the platform fact-drain
+  lane, which lives on the slice's api/system worktrees — point the harness at
+  them via the boot harness' env pass-throughs:
 
 ```sh
-npm run e2e:electron
+npm run e2e:electron   # S1–S13 run against any MemoGarden platform
+TADA_E2E_API_REPO=/path/to/api-worktree \
+TADA_E2E_PYTHONPATH=/path/to/api-worktree:/path/to/system-worktree \
+  npm run e2e:electron # full S1–S16 (fact lane live; S14 asserts positively on
+                       # metadata.refs.tada/metadata.drain, which only worktree
+                       # code writes)
 ```
 
 `tada serve` and the web/PWA mode remain in place and unchanged until operator
 cutover.
+
+### Snapshot fact feeder (slice 5.1b)
+
+On every drain trigger (launch / periodic / manual), the Electron main feeds
+the app-local snapshot journal into the platform drain as **facts**:
+completed/cancelled snapshot entries become immutable `Event` facts (+
+`Note` facts when the entry carries notes, related `contained_by` to their
+Event), shaped exactly like the tada importer's translation — Event
+`data.source_id` is the RAW item uid, `metadata.day` the snapshot date,
+`metadata.status` the outcome, `canonical_at` the resolved time (completed)
+or the slot start (cancelled). Deterministic internal uuids (`<uid>::<day>`,
+`<uid>::<day>::note`) make rebuilds identical, so a crash replays
+duplicate-safely. Progress is tracked by
+`app_local/drain-facts-cursor.json` (`{last_day, boundary}` — days before
+`last_day` are fully drained), advanced only after a batch is acknowledged.
+Before minting, the platform ADOPTS any importer-lane fact with the same
+`(source, source_id, day)` identity — both lanes can run during the
+transition window without double-minting; adopted facts land in `remap.json`
+with their existing `soil_` uuid exactly like minted ones.
+
+### Companion webapp (MemoGarden platform, slice 5.1b)
+
+The same React UI also builds as a platform-hosted, read-only **viewer**:
+`npm run build:webapp -w @tada/web` produces `dist-webapp/` anchored at
+`/apps/tada/` (single `APP_BASE` source anchors the vite base, the
+path-scoped service worker, and the webapp manifest), and
+`node scripts/package-app.mjs` packages it with `memogarden.app.yaml`
+(`modes: [electron, webapp]`, `entry.webapp: dist-webapp/`) into an
+apps-root install. Login is the platform BFF cookie lane (`POST
+/auth/session`); data is read over `POST /mg` queries of the drained
+Task/Recurrence entities, cached offline in the replica's IndexedDB. No
+writes, no push, no capture surfaces — capture stays on the desktop Electron
+app, and (v1, entities-only) past-day done rails are empty and
+desktop-completed tasks render open because completion history lives in Core
+as Event/Note facts; fact hydration lands with 5.1c's CoreReplicaClient.
+Install (operator, overlap window): copy `build/apps/tada` into the platform
+apps root (or point `[platform] apps_dir` at it) and reload the api.
 
 ## Known limitations
 

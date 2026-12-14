@@ -521,3 +521,37 @@ h4 {
   .tl-daylabel:hover { color: var(--accent); }
   .tl-nowpill:hover { background: var(--accent-soft); }
 }
+
+/* --- companion webapp (slice 5.1b phase 3): BFF login panel ---
+   Hosted by the auth banner (the same .pick-banner rail as the PWA's
+   session-expired banner). Inputs match the ui-field skin so the panel
+   reads native on the phone. */
+.login-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+}
+.login-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  flex: 1 1 140px;
+}
+.login-field input {
+  font: inherit;
+  font-size: var(--fs-sm);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--ink);
+}
+.login-error {
+  flex-basis: 100%;
+  font-size: var(--fs-xs);
+  color: var(--bad);
+}

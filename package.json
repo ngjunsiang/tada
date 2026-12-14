@@ -19,7 +19,10 @@
     "migrate": "node scripts/migrate-tada-store.mjs",
     "verify-migration": "node scripts/verify-tada-migration.mjs",
     "e2e:electron": "xvfb-run -a node scripts/e2e-electron.mjs",
-    "web:dev": "npm run dev -w @tada/web"
+    "web:dev": "npm run dev -w @tada/web",
+    "build:webapp": "npm run build:webapp -w @tada/web",
+    "package:app": "node scripts/package-app.mjs",
+    "web:dev:companion": "npm run dev --workspace @tada/web -- --mode webapp"
   },
   "devDependencies": {
     "@types/luxon": "^3",
