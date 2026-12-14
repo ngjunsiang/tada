@@ -624,6 +624,47 @@ test('verifyFlipGate: refuses on a missing store, an unacked drain in flight, an
   }
 })
 
+test('verifyFlipGate: a stale sent line superseded by an appended acked line is NOT in-flight (crash-resume append shape, slice 5.1c C5)', async () => {
+  const core = await startMockCore([])
+  try {
+    const tmp = await makeCacheFixture('tool-append-ack')
+    try {
+      const uid = makeUid()
+      await writeDrainedFixture(tmp.root, uid)
+      // The crash-resume shape: the original `sent` line is never rewritten —
+      // the replay's ack lands as a NEW line with the same batch_id. The gate
+      // must judge by the batch's LATEST line, not count bare sent lines.
+      await appendNdjson(path.join(tmp.root, 'drain_log.ndjson'), {
+        batch_id: 'b1',
+        state: 'sent',
+        records: [],
+        ts: '2026-03-05T00:59:00Z',
+      })
+      await appendNdjson(path.join(tmp.root, 'drain_log.ndjson'), {
+        batch_id: 'b1',
+        state: 'acked',
+        results: [{ internal_uuid: uid, status: 'duplicate', global_uuid: `core_${uid.slice(0, 8)}` }],
+        ts: '2026-03-05T01:00:00Z',
+      })
+      const r = await verifyFlipGate({ storeRoot: tmp.root, appId: 'tada', coreUrl: core.url, apiKey: 'k' })
+      assert.doesNotMatch(r.error ?? '', /unacked drain batch/)
+      // A batch whose LAST line really is sent still refuses.
+      await appendNdjson(path.join(tmp.root, 'drain_log.ndjson'), {
+        batch_id: 'b-late',
+        state: 'sent',
+        records: [],
+        ts: '2026-03-05T01:01:00Z',
+      })
+      const r2 = await verifyFlipGate({ storeRoot: tmp.root, appId: 'tada', coreUrl: core.url, apiKey: 'k' })
+      assert.match(r2.error ?? '', /unacked drain batch/)
+    } finally {
+      await tmp.cleanup()
+    }
+  } finally {
+    await core.close()
+  }
+})
+
 test('executeFlip: writes the flip state only when the gate passes in the same call; one-way afterwards', async () => {
   const factsUid = makeUid()
   const core = await startMockCore([])

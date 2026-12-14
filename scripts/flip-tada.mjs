@@ -134,7 +134,12 @@ export async function readFactsCursor(storeRoot) {
 }
 
 /** The last DrainSummary-ish evidence: the LAST acked drain_log entry's
- *  results (the definitive tally; `sent` tails are unacked in-flight). */
+ *  results (the definitive tally; unacked = in-flight). A batch counts as
+ *  unacked only when its LATEST log line is `sent`: crash-resume replays
+ *  APPEND (the original `sent` line is never rewritten — the ack lands as a
+ *  new line with the same batch_id), so counting bare `sent` lines would
+ *  report every post-crash store as permanently in-flight (slice 5.1c C5,
+ *  caught by E2E S18). */
 export async function readDrainLogTail(storeRoot) {
   let text
   try {
@@ -143,7 +148,7 @@ export async function readDrainLogTail(storeRoot) {
     return { exists: false, unacked: 0, lastAcked: null }
   }
   const lines = text.split('\n').filter((l) => l.trim() !== '')
-  let unacked = 0
+  const lastStateByBatch = new Map()
   let lastAcked = null
   for (const line of lines) {
     let entry = null
@@ -152,8 +157,16 @@ export async function readDrainLogTail(storeRoot) {
     } catch {
       continue
     }
-    if (entry?.state === 'acked') lastAcked = entry
-    else if (entry?.state === 'sent') unacked++
+    if (entry?.state === 'acked') {
+      lastAcked = entry
+      lastStateByBatch.set(entry.batch_id, 'acked')
+    } else if (entry?.state === 'sent') {
+      lastStateByBatch.set(entry.batch_id, 'sent')
+    }
+  }
+  let unacked = 0
+  for (const state of lastStateByBatch.values()) {
+    if (state === 'sent') unacked++
   }
   return { exists: true, unacked, lastAcked }
 }
