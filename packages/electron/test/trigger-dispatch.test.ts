@@ -232,7 +232,10 @@ test('flush fires the upsert once the target resolves (drain-path parity)', asyn
     const upsert = fx.server.requests.find((r) => r.url === '/api/v1/triggers')
     assert.ok(upsert, 'upsert posted')
     assert.equal(upsert.headers['x-api-key'], 'test-key-1')
-    assert.deepEqual(upsert.body, itemTriggerPayload('core-global-1'))
+    assert.deepEqual(upsert.body, {
+      ...itemTriggerPayload('core-global-1'),
+      source_key: itemSourceKey(item.uid),
+    })
     assert.deepEqual(await pendingOf(fx), [])
     const state = await stateOf(fx)
     assert.equal(state['test' as never] ?? state[itemSourceKey(item.uid)]?.uuid, 'trg-1')
@@ -256,7 +259,10 @@ test('series templates dispatch the recurrence-slot payload', async () => {
 
     const upsert = fx.server.requests.find((r) => r.url === '/api/v1/triggers')
     assert.ok(upsert)
-    assert.deepEqual(upsert.body, seriesTriggerPayload('core-rec-1'))
+    assert.deepEqual(upsert.body, {
+      ...seriesTriggerPayload('core-rec-1'),
+      source_key: seriesSourceKey(template.uid),
+    })
     const state = await stateOf(fx)
     assert.equal(state[seriesSourceKey(template.uid)]?.uuid, 'trg-1')
   } finally {

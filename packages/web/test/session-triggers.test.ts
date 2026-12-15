@@ -141,6 +141,7 @@ describe('flushTriggerQueue — the replay', () => {
     expect(posted[0].headers['X-MG-CSRF']).toBe('csrf-token-1')
     expect(posted[0].body).toEqual({
       target_uuid: 'core_core-global-1',
+      source_key: '11a11111-0000-4e6f-8000-000000000007:start',
       condition: {
         kind: 'at_time',
         at_time: { kind: 'target_field', field: 'start_at' },
@@ -167,6 +168,7 @@ describe('flushTriggerQueue — the replay', () => {
     await flushTriggerQueue()
     expect(posted[0].body).toEqual({
       target_uuid: 'core_core-rec-1',
+      source_key: 'series-22b22222-0000-4e6f-8000-000000000001:slot',
       condition: {
         kind: 'at_time',
         at_time: { kind: 'recurrence_slot', anchor_field: 'start_at', rrule_ref: 'recurrence_of' },

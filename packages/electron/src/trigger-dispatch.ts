@@ -178,7 +178,7 @@ export class TriggerDispatcher {
     const state = await this.readState()
     const entry = state[sourceKey] ?? {}
     const rearm = entry.rearm ?? 0
-    const body: Record<string, unknown> = { ...base }
+    const body: Record<string, unknown> = { ...base, source_key: sourceKey }
     if (rearm > 0) {
       // A generation bump once existed: keep sending it so post-re-arm
       // syncs converge on the same intent instead of flip-flopping refs.

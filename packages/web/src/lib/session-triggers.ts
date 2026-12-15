@@ -159,7 +159,7 @@ async function applyUpsert(effect: PendingTriggerEffect): Promise<boolean> {
   const state = await readState()
   const entry = state[sourceKey] ?? {}
   const rearm = entry.rearm ?? 0
-  const body: Record<string, unknown> = { ...base }
+  const body: Record<string, unknown> = { ...base, source_key: sourceKey }
   if (rearm > 0) body.refs = { tada: { rearm: String(rearm) } }
   let response = await postJson('/api/v1/triggers', body)
   if (response['idempotent'] === true && response['status'] === 'cancelled') {
