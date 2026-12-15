@@ -3,6 +3,7 @@ import type { Item } from './types.js'
 import { CommandError, conflict, notFound } from './errors.js'
 import type { Naive } from './types.js'
 import { materializeOccurrence } from './recurrence.js'
+import { normalizeOccurrenceStart } from './time.js'
 import type { Ctx } from './ctx.js'
 
 /** Refs look like "<uid-prefix>" or "<uid-prefix>@<2026-10-14T09:00>". */
@@ -74,7 +75,13 @@ export async function resolveForCompletion(
     if (!isTemplate || !item.recurrenceRule) {
       throw new CommandError(`${item.uid} is not a series; use plain "tada done ${uidPrefix}"`)
     }
-    const occurrence = await materializeOccurrence(store, item, start, ctx, requestedUid)
+    // Notification open_paths mint the occurrence as "<uid>@<slot>" with
+    // the slot in UTC ISO (the unified notification layer's {slot}
+    // render) — normalize to the template zone's naive minute so remote
+    // refs materialize the same occurrence a hand-written naive ref
+    // would (core slice B; naive input is a pass-through).
+    const naiveStart = normalizeOccurrenceStart(start, item.timeZone)
+    const occurrence = await materializeOccurrence(store, item, naiveStart, ctx, requestedUid)
     return { item: occurrence, materialized: true }
   }
   const { item, isTemplate } = await resolveAny(store, ref)

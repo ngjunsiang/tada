@@ -70,6 +70,7 @@ import { SnapshotFactFeeder } from './fact-feeder.js'
 import { readFlipState } from './flip-state.js'
 import { RedrainAmendQueue } from './redrain.js'
 import { CacheRefresher } from './cache-refresh.js'
+import { TriggerDispatcher } from './trigger-dispatch.js'
 import {
   ElectronNotificationEngine,
   type CreateNotification,
@@ -192,11 +193,22 @@ async function boot(): Promise<void> {
     )
   }
 
+  // The notify → Trigger dispatcher (Slice B half 2): couples trigger
+  // upsert/cancel effects to item notify/start mutations via the enrolled
+  // key; effects enqueue durably and flush alongside the drain path.
+  const triggerDispatcher = new TriggerDispatcher({
+    localStore,
+    getConnection: async () => (await registry.resolveInstance('tada'))?.instance_url ?? '',
+    getApiKey: async () => (await credentials.getSecret(CREDENTIAL_KEY)) ?? '',
+    log: (message) => process.stderr.write(`[tada-electron] ${message}\n`),
+  })
+
   // Stores.
   const tadaStore = new TadaAppkitStore({
     localStore,
     zone: DEFAULT_ZONE,
     getCoreClient,
+    triggerDispatch: triggerDispatcher,
     ...(postFlip ? { postFlip: true, redrainQueue } : {}),
   })
   const cachedStore = CachedStore.over(tadaStore)
@@ -326,6 +338,7 @@ async function boot(): Promise<void> {
     notifications,
     ticktick,
     drainIntervalMs,
+    triggerDispatch: triggerDispatcher,
     closeWindow: () => {
       if (winRef.win) closeAndDestroyWindow(winRef.win)
     },

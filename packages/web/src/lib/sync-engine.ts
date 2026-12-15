@@ -46,6 +46,7 @@ import { applyAppkitStatus } from './sync-store.js'
 import { reportError } from './toast.js'
 import { pullCompanion, wireCompanionTriggers } from './companion.js'
 import { enqueueEffects, flushSessionLane, translateMutation } from './session-lane.js'
+import { enqueueTriggerEffects, translateTriggerEffects } from './session-triggers.js'
 import { writeLaneActive } from './write-lane.js'
 
 /** The read-only viewer's mutation guard (slice 5.1b decision 17): the
@@ -230,6 +231,15 @@ async function runWebappLaneMutation(op: string, args: Record<string, unknown>):
   const result = await localStore.dispatchLocal({ op: op as never, args: finalArgs } as never)
   const effects = await translateMutation(op, finalArgs, mintedUids, result)
   if (effects.length > 0) await enqueueEffects(effects)
+  // The notify → Trigger coupling (Slice B half 2): the op's notify /
+  // terminal-state implications ride the trigger queue beside the outbox
+  // (replayed after the flush + refresh, when the targets exist in Core).
+  const triggerEffects = await translateTriggerEffects(
+    op,
+    finalArgs,
+    result as Parameters<typeof translateTriggerEffects>[2],
+  )
+  await enqueueTriggerEffects(triggerEffects)
   await localStore.persistOutboxCount()
   void triggerFlush()
   return { opId, result }

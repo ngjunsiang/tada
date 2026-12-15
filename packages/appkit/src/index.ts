@@ -108,6 +108,17 @@ export type {
   CoreEditOptions,
 } from './core.js'
 
+// trigger-verb payload convention of record (Slice B half 2 — the
+// unified notification layer's participation surface; every tada
+// surface sends THESE values so the natural-key upserts converge)
+export {
+  TRIGGER_CREATOR,
+  itemSourceKey,
+  seriesSourceKey,
+  itemTriggerPayload,
+  seriesTriggerPayload,
+} from './triggers.js'
+
 // discovery (§9.2)
 export { DiscoveryAdapter, normalizeInstanceUrl } from './discovery.js'
 export type {

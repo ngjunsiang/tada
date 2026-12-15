@@ -41,6 +41,7 @@ import { isWebappMode } from './base.js'
 import { DEFAULT_TADA_ZONE, entityToItem, entityToTemplate, utcIsoToNaive, MgAuthError } from './mg.js'
 import { IdbSessionStorage } from './session-idb.js'
 import { authSessionDead, cachedCsrfToken, raiseSessionDead } from './session.js'
+import { flushTriggerQueue } from './session-triggers.js'
 import { localStore } from './sync-store.js'
 import { invalidateReadQueries } from './sync-engine.js'
 import { refreshWriteLaneFlag, writeLaneActive } from './write-lane.js'
@@ -51,9 +52,13 @@ const APP_ID = 'tada'
 // Lazy client composition (one lane per tab)
 // ============================================================================
 
-let lane: { replica: CoreReplicaClient; outbox: OutboxClient } | null = null
+let lane: { replica: CoreReplicaClient; outbox: OutboxClient; storage: IdbSessionStorage } | null = null
 
-export function sessionLane(): { replica: CoreReplicaClient; outbox: OutboxClient } {
+export function sessionLane(): {
+  replica: CoreReplicaClient
+  outbox: OutboxClient
+  storage: IdbSessionStorage
+} {
   if (lane) return lane
   const storage = new IdbSessionStorage()
   const replica = new CoreReplicaClient({
@@ -75,7 +80,7 @@ export function sessionLane(): { replica: CoreReplicaClient; outbox: OutboxClien
     optimisticApply: true,
     onReplicaChange: (keys, reason) => replica.notify({ keys, reason }),
   })
-  lane = { replica, outbox }
+  lane = { replica, outbox, storage }
   return lane
 }
 
@@ -179,7 +184,7 @@ function relationsOf(item: Item): Array<{ relation_type: string; target: string 
 /** Uids the op itself targets (ref "@<start>" occurrence suffixes stripped —
  *  the materialized occurrence lands under its own uid, which the dispatch
  *  RESULT carries; done resolves through the result alone, never here). */
-function candidateUids(op: string, args: Record<string, unknown>): string[] {
+export function candidateUids(op: string, args: Record<string, unknown>): string[] {
   const candidates: string[] = []
   const push = (ref: unknown) => {
     if (typeof ref === 'string' && ref.length > 0) {
@@ -196,7 +201,7 @@ function candidateUids(op: string, args: Record<string, unknown>): string[] {
   return [...new Set(candidates)]
 }
 
-async function itemOf(uid: string): Promise<Item | null> {
+export async function itemOf(uid: string): Promise<Item | null> {
   return (await localStore.memory.getItem(uid)) ?? (await localStore.memory.getTemplate(uid))
 }
 
@@ -512,6 +517,14 @@ export async function flushSessionLane(): Promise<SessionFlushOutcome> {
     } catch (err) {
       if (isUnauthorized(err) || err instanceof MgAuthError) throw err
       /* keep the flushed posture; the next focus refreshes again */
+    }
+    // The notify → Trigger lane (Slice B half 2) rides the flush AFTER
+    // the outbox + refresh: queued effects whose targets just landed in
+    // Core now resolve. Never throws into the flush outcome.
+    try {
+      await flushTriggerQueue()
+    } catch {
+      /* unresolved effects stay queued for the next flush */
     }
     return {
       flushed: summary.applied + summary.replayed,

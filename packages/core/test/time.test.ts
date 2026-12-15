@@ -39,3 +39,15 @@ test('parseWhen: absolute forms', () => {
 test('dayOf slices the local date', () => {
   assert.equal(dayOf('2026-10-12T09:00'), '2026-10-12')
 })
+
+test('normalizeOccurrenceStart: UTC slot render → zone naive minute (core slice B)', async () => {
+  const { normalizeOccurrenceStart } = await import('../src/time.js')
+  const zone = 'Asia/Singapore'
+  // the notification layer's {slot} render (UTC ISO) → the local naive minute
+  assert.equal(normalizeOccurrenceStart('2026-10-05T01:00:00Z', zone), '2026-10-05T09:00')
+  assert.equal(normalizeOccurrenceStart('2026-10-05T01:00:00.000+00:00', zone), '2026-10-05T09:00')
+  // naive minute input passes through (identity)
+  assert.equal(normalizeOccurrenceStart('2026-10-05T09:00', zone), '2026-10-05T09:00')
+  // unparsable input returns the original (resolution errors surface downstream)
+  assert.equal(normalizeOccurrenceStart('garbage', zone), 'garbage')
+})

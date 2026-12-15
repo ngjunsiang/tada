@@ -335,3 +335,19 @@ test('show on an orphan occurrence returns series: null when the template is gon
   if (r.type !== 'item') throw new Error('bad type')
   assert.equal(r.series, null)
 })
+
+test('done with a UTC-suffixed occurrence ref materializes the same slot (core slice B)', async () => {
+  const store = new InMemoryStore()
+  const series = await daily(store) // 2026-10-01T09:00 Asia/Singapore
+  // the notification open_path form: the slot in UTC ISO ("2026-10-05T01:00:00Z")
+  const done = await run(store, { op: 'done', args: { ref: `${series.uid}@2026-10-05T01:00:00Z` } })
+  if (done.type !== 'done') throw new Error('bad type')
+  assert.equal(done.item.start, '2026-10-05T09:00')
+  assert.equal(done.item.recurrenceOf, series.uid)
+  // ...and a plain re-done of that item reports alreadyDone (the slot's
+  // completion is idempotent, the materialized item is the one)
+  const again = await run(store, { op: 'done', args: { ref: done.item.uid } })
+  if (again.type !== 'done') throw new Error('bad type')
+  assert.equal(again.alreadyDone, true)
+  assert.equal(again.item.uid, done.item.uid)
+})

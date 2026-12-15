@@ -21,6 +21,21 @@ export function dayOf(naive: Naive): LocalDate {
   return naive.slice(0, 10)
 }
 
+/**
+ * A UTC-suffixed ISO instant ("2026-12-16T09:00:00[Z|+00:00]" — the
+ * unified notification layer's {slot} render inside notification
+ * open_paths) → the zone's naive minute, so occurrence refs minted by
+ * remote triggers resolve like hand-written "<uid>@<start>" refs. Naive
+ * minute input passes through untouched; unparsable input returns the
+ * original — resolution errors surface downstream, never guessed here.
+ */
+export function normalizeOccurrenceStart(start: string, zone: string): Naive {
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(start)) return start
+  const parsed = DateTime.fromISO(start, { zone })
+  if (!parsed.isValid) return start
+  return parsed.toFormat(MINUTE_FMT)
+}
+
 function at(base: DateTime, hour: number, minute: number): Naive {
   return base
     .set({ hour, minute, second: 0, millisecond: 0 })

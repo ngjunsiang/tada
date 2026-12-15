@@ -149,6 +149,7 @@ const DEFAULT_HEALTH: HealthInfo = {
 export async function startMockServer(instanceId = 'inst-test-1'): Promise<MockServer> {
   const requests: RecordedRequest[] = []
   let current: MockHandler = (_req, res) => res.json(404, { error: 'no handler' })
+  let closed = false
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = []
     req.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -184,10 +185,14 @@ export async function startMockServer(instanceId = 'inst-test-1'): Promise<MockS
     setHandler(handler: MockHandler) {
       current = handler
     },
-    close: () =>
-      new Promise<void>((resolve, reject) => {
+    close: () => {
+      // Idempotent (tests that simulate offline close the server themselves).
+      if (closed) return Promise.resolve()
+      closed = true
+      return new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()))
-      }),
+      })
+    },
   }
 }
 

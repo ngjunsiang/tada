@@ -168,6 +168,13 @@ export interface TadaElectronControllerOptions {
    * the refresher never throws into the trigger's caller.
    */
   cacheRefresh?: { refresh(): Promise<unknown> }
+  /**
+   * The notify → Trigger dispatcher (Slice B half 2): flushed after every
+   * successful drain outcome — a just-drained record's trigger effect
+   * (queued while the entity was undrained) fires once its target_uuid
+   * resolves. Fire-and-forget, never throws into the caller.
+   */
+  triggerDispatch?: { flush(): Promise<void> }
 }
 
 type WindowGetter = () => { isDestroyed(): boolean; webContents: { send(channel: string, payload: unknown): void } } | null | undefined
@@ -296,6 +303,14 @@ export class TadaElectronController {
     this.lastDrainAt = this.clock().toISOString()
     this.lastDrainError = null
     this.refreshCacheBestEffort()
+    // The notify → Trigger lane rides every successful drain (Slice B
+    // half 2): effects queued while records were undrained now resolve.
+    // Fire-and-forget — a dispatch failure never masks the drain status.
+    try {
+      void this.opts.triggerDispatch?.flush()
+    } catch {
+      /* listener errors never mask the drain outcome */
+    }
     const status = await this.getStatus()
     this.emit('drain-status', status)
     return status

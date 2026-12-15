@@ -61,6 +61,17 @@ export interface TadaAppkitStoreOptions {
    * feeds `drainNow({amends})` on the existing app-key lane.
    */
   redrainQueue?: { push(amend: PendingAmend): Promise<void> }
+  /**
+   * The notify → Trigger coupling (Slice B half 2): consulted AFTER a
+   * successful application (never on read-only-rollover sweeps — those
+   * are not user mutations, and a start-only float re-derives its slots
+   * live anyway). Fire-and-forget: hooks enqueue durably and the
+   * dispatcher flushes alongside the drain path.
+   */
+  triggerDispatch?: {
+    onPut(item: Item, isTemplate: boolean): Promise<void> | void
+    onDelete(uid: string, isTemplate: boolean): Promise<void> | void
+  }
 }
 
 const TASK_TYPE = 'Task'
@@ -81,6 +92,7 @@ export class TadaAppkitStore implements Store {
   readonly postFlip: boolean
   private readonly getCoreClient: () => CoreClient | null | undefined
   private readonly redrainQueue: { push(amend: PendingAmend): Promise<void> } | null
+  private readonly triggerDispatch: TadaAppkitStoreOptions['triggerDispatch'] | null
 
   constructor(opts: TadaAppkitStoreOptions) {
     this.localStore = opts.localStore
@@ -88,6 +100,7 @@ export class TadaAppkitStore implements Store {
     this.postFlip = opts.postFlip ?? false
     this.getCoreClient = opts.getCoreClient ?? (() => null)
     this.redrainQueue = opts.redrainQueue ?? null
+    this.triggerDispatch = opts.triggerDispatch ?? null
     if (this.postFlip && !this.redrainQueue) {
       throw new Error('postFlip requires a redrainQueue — drained-record edits must queue a redrain amend')
     }
@@ -199,6 +212,7 @@ export class TadaAppkitStore implements Store {
         client_created_at: ts.client_created_at,
         client_updated_at: ts.client_updated_at,
       })
+      await this.dispatchPut(item, type)
       return
     }
     if (readOnlyRolloverAls.getStore() === true) {
@@ -229,6 +243,7 @@ export class TadaAppkitStore implements Store {
         payload: stripAppLocal(payload),
         client_updated_at: ts.client_updated_at,
       })
+      await this.dispatchPut(item, type)
       return
     }
     // Explicit mutation of an already-drained record: Core FIRST (§7.2).
@@ -254,6 +269,21 @@ export class TadaAppkitStore implements Store {
       client_updated_at: ts.client_updated_at,
       revision: existing?.revision ?? 1,
     })
+    await this.dispatchPut(item, type)
+  }
+
+  /** The notify → Trigger coupling point (Slice B half 2): every
+   *  successful application of an item/template feeds the dispatcher.
+   *  AWAITED — the effect must be durably queued before the store write
+   *  returns (offline-queued like the write itself); the dispatcher's
+   *  flush stays backgrounded. Never on read-only-rollover sweeps
+   *  (unreached: they return above). */
+  private async dispatchPut(item: Item, type: string): Promise<void> {
+    try {
+      await this.triggerDispatch?.onPut(item, type === RECURRENCE_TYPE)
+    } catch {
+      /* a dispatch hook failure never fails the store write */
+    }
   }
 
   private async deleteLocal(type: string, uid: string): Promise<void> {
@@ -262,5 +292,10 @@ export class TadaAppkitStore implements Store {
       throw new DrainedRecordReadOnlyError(uid, globalUuid)
     }
     await this.localStore.deleteEntity(type, uid)
+    try {
+      await this.triggerDispatch?.onDelete(uid, type === RECURRENCE_TYPE)
+    } catch {
+      /* a dispatch hook failure never fails the store write */
+    }
   }
 }
