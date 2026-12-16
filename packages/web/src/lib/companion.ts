@@ -22,7 +22,7 @@ import { entityToItem, entityToTemplate, mgQueryAll, MgAuthError } from './mg.js
 import { authSessionDead } from './session.js'
 import { invalidateReadQueries } from './sync-engine.js'
 import { localStore } from './sync-store.js'
-import { webappPull } from './session-lane.js'
+import { flushSessionLane, webappPull } from './session-lane.js'
 
 let pullInFlight: Promise<void> | null = null
 
@@ -79,6 +79,43 @@ async function loadOnce(): Promise<CompanionLoad> {
   return { items, series, skipped }
 }
 
+/** What triggered a pull. The reason matters for ONE thing only (UX-P8
+ *  slice B): the unsupervised 60 s interval tick is GATED by sane defaults
+ *  (SaveData / slow connection / low battery — see intervalPullGateSkips),
+ *  while every explicit user action (manual/sign-in), a boot, a focus
+ *  comeback, or a platform-granted background-sync window pulls
+ *  ungated — those are worth spending the walk on by construction. */
+export type PullReason = 'boot' | 'focus' | 'interval' | 'background-sync' | 'sign-in' | 'manual'
+
+/**
+ * Sane-default gates for the 'interval' reason ONLY. Absent APIs never gate
+ * (absence is honest — a browser that does not expose connection/battery
+ * information gets the same always-pull tick as before):
+ * - `navigator.connection.saveData === true` (Data Saver on),
+ * - `navigator.connection.effectiveType` '2g' / 'slow-2g',
+ * - battery API available and `level < 0.2 && !charging`.
+ * A gated tick skips the ENTIRE pull (probe included) and is silent — a
+ * later tick under better conditions catches up through the same probe
+ * gate, so nothing is lost by waiting.
+ */
+async function intervalPullGateSkips(): Promise<boolean> {
+  const nav = navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string }
+    getBattery?: () => Promise<{ level: number; charging: boolean }>
+  }
+  if (nav.connection?.saveData === true) return true
+  if (nav.connection?.effectiveType === '2g' || nav.connection?.effectiveType === 'slow-2g') return true
+  if (typeof nav.getBattery === 'function') {
+    try {
+      const battery = await nav.getBattery()
+      if (battery.level < 0.2 && !battery.charging) return true
+    } catch {
+      /* refused battery info → no gate */
+    }
+  }
+  return false
+}
+
 /** The webapp's pull trigger (the sync-engine's `pullLatest` for the webapp
  *  runtime): single-flight, offline-aware, and fold-everything-into-status —
  *  failures never blank loaded views, they only drive the status chip and
@@ -87,14 +124,22 @@ async function loadOnce(): Promise<CompanionLoad> {
  *  Slice 5.1c C4: the flip flag is re-probed first (boot + every comeback);
  *  when the instance advertises the write lane the pull IS the lane's
  *  flush+refresh (session-lane.ts webappPull), otherwise the 5.1b viewer
- *  pull below runs unchanged. */
-export async function pullCompanion(): Promise<void> {
+ *  pull below runs unchanged.
+ *
+ *  UX-P8 slice B: `reason` gates ONLY the 'interval' tick (see
+ *  {@link intervalPullGateSkips} for the asymmetry rationale). Existing bare
+ *  callers keep their exact behavior (default reason 'manual', ungated). */
+export async function pullCompanion(opts: { reason?: PullReason } = {}): Promise<void> {
   if (!isWebappMode()) return // never in the PWA/Electron builds
   await localStore.ensureReady()
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     localStore.setSyncStatus('offline')
     return
   }
+  // The gate rides AFTER the offline check (offline already short-circuits)
+  // and BEFORE single-flight: a gated tick is not a pull at all — it must
+  // not join (or start) one, and it sets no status (silent skip).
+  if ((opts.reason ?? 'manual') === 'interval' && (await intervalPullGateSkips())) return
   pullInFlight ??= (async () => {
     try {
       // webappPull returns the LANE DECISION ('lane' | 'viewer') — only a
@@ -139,23 +184,93 @@ export async function pullCompanion(): Promise<void> {
  *  construction: pullCompanion is single-flight, and the lane path's
  *  probe-before-walk makes an unchanged tick three one-row queries (the
  *  viewer path's fallback pull is a 2-page entity walk). Browsers throttle
- *  hidden-tab timers to ≥1/min anyway; single-flight absorbs the overlap. */
+ *  hidden-tab timers to ≥1/min anyway; single-flight absorbs the overlap.
+ *  UX-P8 slice B: the tick is the one GATED pull — SaveData / 2g / low
+ *  battery ticks skip silently (intervalPullGateSkips); a later good tick
+ *  catches up. */
 const COMPANION_PULL_INTERVAL_MS = 60_000
+
+/** Periodic background sync request (UX-P8 slice B): the browser picks the
+ *  actual cadence at or above this floor — 12 h for a once-a-day-level
+ *  catch-up pull; the 60 s in-tab interval stays the fine-grained lane. */
+const PERIODIC_SYNC_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000
+
+/** Best-effort background-sync registration (attempt, never throw — an
+ *  absent API, a denied permission, or no active worker are all silent
+ *  skips; absence is honest):
+ * - periodic 'tada-pull' only for the INSTALLED-PWA context (standalone
+ *   display) where Chromium exposes `registration.periodicSync` and grants
+ *   wakes at its own cadence ≥ the requested minInterval;
+ * - one-off 'tada-flush' wherever the Background Synchronization API
+ *   exists — the browser grants a flush window when connectivity returns,
+ *   even with no focused tab. */
+async function registerBackgroundSync(): Promise<void> {
+  try {
+    if (!('serviceWorker' in navigator)) return
+    const registration = await navigator.serviceWorker.ready
+    const periodic = (registration as ServiceWorkerRegistration & { periodicSync?: { register: (tag: string, opts: { minInterval: number }) => Promise<void> } }).periodicSync
+    const installed =
+      typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches
+    if (periodic && installed) {
+      try {
+        await periodic.register('tada-pull', { minInterval: PERIODIC_SYNC_MIN_INTERVAL_MS })
+      } catch {
+        /* permission not granted / unsupported → silent skip */
+      }
+    }
+    const sync = (registration as ServiceWorkerRegistration & { sync?: { register: (tag: string) => Promise<void> } }).sync
+    if (sync) {
+      try {
+        await sync.register('tada-flush')
+      } catch {
+        /* unsupported for this origin/worker → silent skip */
+      }
+    }
+  } catch {
+    /* no SW control / registration gone → silent skip */
+  }
+}
 
 /** Online/visibility/focus triggers for the viewer (the webapp analogue of
  *  the sync engine's wireSyncTriggers): a comeback re-probes the session via
- *  the pull (dead → banner; live → fresh data). No service-worker message
- *  lane — the viewer has no outbox. P3 adds the 60 s interval timer. */
+ *  the pull (dead → banner; live → fresh data). P3 added the 60 s interval
+ *  timer; UX-P8 slice B adds (a) the service-worker message lane — the sw.js
+ *  background-sync wake lanes postMessage `{ tada: 'pull' | 'flush' }` and
+ *  the page routes them through its own session lane (the worker itself
+ *  holds no credentials and no IDB), and (b) the one-shot background-sync
+ *  registration attempt. Unknown payloads are ignored; the handlers never
+ *  throw into the SW event. */
 export function wireCompanionTriggers(): () => void {
-  const onComeback = () => void pullCompanion()
+  const onComeback = () => void pullCompanion({ reason: 'focus' })
   window.addEventListener('online', onComeback)
   document.addEventListener('visibilitychange', onComeback)
   window.addEventListener('focus', onComeback)
-  const timer = setInterval(() => void pullCompanion(), COMPANION_PULL_INTERVAL_MS)
+  const timer = setInterval(() => void pullCompanion({ reason: 'interval' }), COMPANION_PULL_INTERVAL_MS)
+  const onSwMessage = (event: MessageEvent) => {
+    const payload = event.data as { tada?: unknown } | null | undefined
+    if (!payload || typeof payload !== 'object') return
+    try {
+      if (payload['tada'] === 'pull') {
+        void pullCompanion({ reason: 'background-sync' }).catch(() => {})
+      } else if (payload['tada'] === 'flush') {
+        void flushSessionLane().catch(() => {})
+      }
+      // anything else (unknown tags/shapes) is ignored
+    } catch {
+      /* never throw into the service-worker event */
+    }
+  }
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', onSwMessage)
+  }
+  void registerBackgroundSync()
   return () => {
     clearInterval(timer)
     window.removeEventListener('online', onComeback)
     document.removeEventListener('visibilitychange', onComeback)
     window.removeEventListener('focus', onComeback)
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage)
+    }
   }
 }

@@ -151,6 +151,46 @@ self.addEventListener('fetch', (event) => {
   // anything else falls through to the network
 })
 
+// ---------------------------------------------------------------------------
+// Background-sync wake lanes (UX-P8 slice B). The worker NEVER syncs itself:
+// it holds no credentials (the BFF cookie is not touched from the worker)
+// and no IndexedDB access — both lanes only WAKE the app, which then runs
+// its own normal pull/flush through the page's session lane.
+//
+// - `periodicsync` ('tada-pull'): periodic background sync, registered by
+//   the page only for the installed-PWA context (Chrome, permission-gated,
+//   browser-chosen min interval ≥ the requested 12 h). The browser wakes
+//   the worker when network + battery conditions allow; the worker signals
+//   every window client, and the page decides what the pull costs (its own
+//   probe gate + freshness stamp apply unchanged).
+// - `sync` ('tada-flush'): one-off background sync — the browser grants a
+//   small window when connectivity returns; the page's queued offline
+//   writes get replayed through its own lane even if no tab ever refocuses.
+// Both events are feature-detected BY EXISTENCE (a browser without them
+// never fires them) and unknown tags are ignored. postMessage payloads are
+// `{ tada: 'pull' | 'flush' }` — the page's message lane in companion.ts
+// routes them.
+// ---------------------------------------------------------------------------
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag !== 'tada-pull') return
+  event.waitUntil(signalClients('pull'))
+})
+
+self.addEventListener('sync', (event) => {
+  if (event.tag !== 'tada-flush') return
+  event.waitUntil(signalClients('flush'))
+})
+
+/** Wake every window client (controlled or not — a just-navigating tab must
+ *  still hear the wake). Fire-and-forget postMessage; a closed client's
+ *  rejected promise is swallowed (the other clients still get signaled). */
+async function signalClients(kind) {
+  const payload = { tada: kind }
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  await Promise.allSettled(clients.map((client) => client.postMessage(payload)))
+}
+
 /** THE CACHE GUARD — cacheable only if it is a successful, same-origin
  *  ('basic'), un-redirected answer. Anything else (redirects, opaque or
  *  cross-origin responses, errors) is returned to the page but never
