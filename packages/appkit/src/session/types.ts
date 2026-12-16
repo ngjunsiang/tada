@@ -62,6 +62,33 @@ export interface ReplicaRefreshSummary {
   /** Query round-trips. */
   pages: number
   refreshedAt: string
+  /**
+   * Deletion reconciliation (a COMPLETED walk IS the truth snapshot —
+   * absent = retired/deleted in Core): replica entity rows of a walked type
+   * that the fresh answer omitted, DELETED from the replica before the
+   * caller reads `all()`. Global-prefixed rows only — optimistic pending
+   * rows (client-minted uuids) are never candidates.
+   */
+  deletedEntities: ReplicaRecord[]
+  /** Same reconciliation for the fact journal (`soil_` rows). */
+  deletedFacts: ReplicaRecord[]
+}
+
+/** One query's cheap freshness probe answer (`{total, newestUuid}` — the
+ *  readly pattern): catches additions AND supersede-and-replace, which
+ *  leaves total unchanged. */
+export interface ReplicaProbeState {
+  total: number
+  newestUuid: string | null
+}
+
+/** The `probe()` answer: one {@link ReplicaProbeState} per entity type plus
+ *  the fact query. Key order is deterministic (entityTypes order), so
+ *  `JSON.stringify` comparisons are stable. */
+export interface ReplicaProbe {
+  entities: Record<string, ReplicaProbeState>
+  /** Present only when the client was constructed with includeFacts. */
+  facts?: ReplicaProbeState
 }
 
 /** A subscribe notification. `keys` empty = coarse invalidation (re-read byType); otherwise the touched row keys. */
@@ -98,6 +125,13 @@ export interface SessionStorageAdapter {
   putReplicaRecords(records: ReplicaRecord[]): Promise<void>
   getReplicaRecord(uuid: string): Promise<ReplicaRecord | null>
   deleteReplicaRecord(uuid: string): Promise<void>
+  /**
+   * Batch delete (the deletion-reconciliation primitive): one storage
+   * transaction for the whole absent set — a first post-fix walk can retire
+   * thousands of leaked rows at once, and per-row transactions would stall
+   * the walk on IndexedDB round-trips.
+   */
+  deleteReplicaRecords(uuids: string[]): Promise<void>
   /** All replica rows (any order; callers sort/filter). */
   listReplicaRecords(): Promise<ReplicaRecord[]>
 

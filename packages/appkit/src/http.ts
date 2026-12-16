@@ -152,18 +152,22 @@ export async function fetchJson(
 /**
  * `POST` a JSON body to a Semantic-API-style endpoint and unwrap the
  * `{ok, result}` / `{ok:false, error}` envelope. Raises
- * `PlatformHttpError` on non-2xx or an `ok: false` envelope.
+ * `PlatformHttpError` on non-2xx or an `ok: false` envelope. `options.signal`
+ * (optional) rides the underlying fetch — the per-page timeout lane passes
+ * `AbortSignal.timeout(...)` here.
  */
 export async function postEnvelope(
   fetchImpl: FetchLike,
   url: string,
   body: unknown,
   headers: Record<string, string>,
+  options?: { signal?: AbortSignal },
 ): Promise<Record<string, unknown>> {
   const parsed = await fetchJson(fetchImpl, url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
+    ...(options?.signal ? { signal: options.signal } : {}),
   })
   if (typeof parsed !== 'object' || parsed === null) {
     throw new PlatformHttpError(`envelope from ${url} is not an object`, {

@@ -52,6 +52,8 @@ export type {
   RefreshTrigger,
   ReplicaChange,
   ReplicaKind,
+  ReplicaProbe,
+  ReplicaProbeState,
   ReplicaRecord,
   ReplicaRefreshSummary,
   SessionClientOptionsBase,

@@ -32,6 +32,10 @@ export class InMemorySessionStorage implements SessionStorageAdapter {
     this.records.delete(uuid)
   }
 
+  async deleteReplicaRecords(uuids: string[]): Promise<void> {
+    for (const uuid of uuids) this.records.delete(uuid)
+  }
+
   async listReplicaRecords(): Promise<ReplicaRecord[]> {
     return [...this.records.values()]
   }

@@ -30,6 +30,8 @@ import type {
   RefreshTrigger,
   ReplicaChange,
   ReplicaKind,
+  ReplicaProbe,
+  ReplicaProbeState,
   ReplicaRecord,
   ReplicaRefreshSummary,
   SessionClientOptionsBase,
@@ -52,6 +54,27 @@ export interface CoreReplicaClientOptions extends SessionClientOptionsBase {
   refreshTriggers?: RefreshTrigger[]
   /** Trigger-emitted refresh failures (never thrown into the trigger's caller). */
   onRefreshError?: (err: unknown) => void
+  /**
+   * Per-page fetch timeout (the viewer lane's `AbortSignal.timeout(15_000)`
+   * precedent, mg.ts). One hung connection must not stall a 100-page walk
+   * forever. Default 15_000 ms.
+   */
+  pageTimeoutMs?: number
+  /**
+   * Bounded retries per page on TRANSIENT failures only (transport death,
+   * 5xx, 429 — never 4xx validation, never an `ok:false` envelope). Default
+   * 3 retries (4 attempts total), exponential backoff `base * 2^(n-1)`.
+   */
+  pageRetryAttempts?: number
+  /** Retry backoff base in ms (default 1_000 → ~1s/2s/4s). Tests shrink it. */
+  pageRetryBaseMs?: number
+  /**
+   * Fact-walk chunk persistence: `putReplicaRecords` flush every N pages
+   * (default 10 ≈ 1000 facts per IndexedDB transaction) so a killed walk
+   * leaves DURABLE progress instead of losing everything to the old
+   * atomic-at-end apply. The remainder flushes at walk end.
+   */
+  factPersistPages?: number
 }
 
 /** The metadata key the last refresh stamp lives under. */
@@ -69,6 +92,10 @@ export class CoreReplicaClient {
   /** Effective page cap: min(configured, api limit 100). */
   readonly pageSize: number
   private readonly onRefreshError?: (err: unknown) => void
+  private readonly pageTimeoutMs: number
+  private readonly pageRetryAttempts: number
+  private readonly pageRetryBaseMs: number
+  private readonly factPersistPages: number
 
   private readonly listeners = new Set<(change: ReplicaChange) => void>()
   private readonly unsubscribes: Array<() => void> = []
@@ -91,6 +118,10 @@ export class CoreReplicaClient {
     this.factFilters = opts.factFilters ?? { 'metadata.source': opts.appId }
     this.pageSize = Math.min(opts.pageSize ?? MAX_QUERY_PAGE_RECORDS, MAX_QUERY_PAGE_RECORDS)
     this.onRefreshError = opts.onRefreshError
+    this.pageTimeoutMs = opts.pageTimeoutMs ?? 15_000
+    this.pageRetryAttempts = opts.pageRetryAttempts ?? 3
+    this.pageRetryBaseMs = opts.pageRetryBaseMs ?? 1_000
+    this.factPersistPages = Math.max(1, opts.factPersistPages ?? 10)
     for (const trigger of opts.refreshTriggers ?? []) this.bindRefreshTrigger(trigger)
   }
 
@@ -121,10 +152,15 @@ export class CoreReplicaClient {
   /**
    * Full re-pull: entities for each configured type, then the fact journal.
    * Rows are merged into storage keyed on their global uuids (replace by
-   * uuid — Core is truth); rows the re-pull does not return (optimistic
-   * pending rows among them) are left untouched — v1 has no deletes
-   * ("cancel is a status edit", §5.2). Concurrent calls share the in-flight
-   * re-pull.
+   * uuid — Core is truth). A COMPLETED walk is the truth snapshot: global-
+   * prefixed replica rows of a walked kind that the fresh answer omits are
+   * DELETED from the replica (deletion reconciliation — absent = retired/
+   * superseded/deleted in Core; the upsert-only v1 merge re-projected stale
+   * rows forever, which is exactly how a forgotten series kept rendering).
+   * Optimistic pending rows (client-minted uuids, never in a walk answer)
+   * are never deletion candidates. A walk killed mid-flight deletes nothing
+   * and stamps nothing — only the next completed walk converges. Concurrent
+   * calls share the in-flight re-pull.
    */
   refresh(): Promise<ReplicaRefreshSummary> {
     if (this.inFlight) return this.inFlight
@@ -157,6 +193,8 @@ export class CoreReplicaClient {
       skipped: 0,
       pages: 0,
       refreshedAt: new Date().toISOString(),
+      deletedEntities: [],
+      deletedFacts: [],
     }
 
     for (const type of this.entityTypes) {
@@ -168,21 +206,48 @@ export class CoreReplicaClient {
       }
       await this.storage.putReplicaRecords(records)
       summary.entities += records.length
+      const walkedUuids = new Set<string>()
+      for (const row of rows) {
+        if (typeof row['uuid'] === 'string' && row['uuid']) walkedUuids.add(row['uuid'])
+      }
+      await this.deleteAbsentReplicaRows('entity', type, walkedUuids, summary)
     }
 
     if (this.includeFacts) {
-      const rows = await this.queryPages(
+      // Chunk-level persistence (P2): map + flush every `factPersistPages`
+      // pages so a walk killed mid-fact-journal (the common death — 2 s/page
+      // × 114 pages) leaves durable progress. The remainder flushes at walk
+      // end; only a COMPLETED walk stamps + notifies (below).
+      const buffer: ReplicaRecord[] = []
+      const walkedFactUuids = new Set<string>()
+      let pagesInChunk = 0
+      const flushBuffer = async (): Promise<void> => {
+        if (buffer.length === 0) return
+        await this.storage.putReplicaRecords(buffer)
+        summary.facts += buffer.length
+        buffer.length = 0
+      }
+      await this.queryPages(
         base,
         { op: 'query', target_type: 'fact', filters: this.factFilters },
         summary,
+        {
+          onPage: async (pageRows) => {
+            for (const row of pageRows) {
+              if (typeof row['uuid'] === 'string' && row['uuid']) walkedFactUuids.add(row['uuid'])
+              const record = this.rowToRecord(row, 'fact', summary)
+              if (record) buffer.push(record)
+            }
+            pagesInChunk++
+            if (pagesInChunk >= this.factPersistPages) {
+              pagesInChunk = 0
+              await flushBuffer()
+            }
+          },
+        },
       )
-      const records: ReplicaRecord[] = []
-      for (const row of rows) {
-        const record = this.rowToRecord(row, 'fact', summary)
-        if (record) records.push(record)
-      }
-      await this.storage.putReplicaRecords(records)
-      summary.facts += records.length
+      await flushBuffer()
+      await this.deleteAbsentReplicaRows('fact', null, walkedFactUuids, summary)
     }
 
     await this.storage.setMeta(LAST_REFRESH_META_KEY, summary.refreshedAt)
@@ -192,39 +257,151 @@ export class CoreReplicaClient {
     return summary
   }
 
-  /** Paginate one query until `total` is consumed — never above the page cap. */
+  /**
+   * Deletion reconciliation (P1) — the completed walk's answer IS the truth
+   * snapshot: replica rows of the walked kind that the answer omits are
+   * retired/deleted in Core, so they leave the replica (and with it every
+   * future `all()` projection). Global-prefix rows only — optimistic pending
+   * rows (client-minted uuids) are never candidates; they survive until
+   * their replay settles them. One batch delete per walk.
+   */
+  private async deleteAbsentReplicaRows(
+    kind: ReplicaKind,
+    type: string | null,
+    walkedUuids: Set<string>,
+    summary: ReplicaRefreshSummary,
+  ): Promise<void> {
+    const prefix = kind === 'entity' ? 'core_' : 'soil_'
+    const existing = await this.storage.listReplicaRecords()
+    const absent = existing.filter(
+      (r) =>
+        r.kind === kind &&
+        r.uuid.startsWith(prefix) &&
+        (type === null || r.type === type) &&
+        !walkedUuids.has(r.uuid),
+    )
+    if (absent.length === 0) return
+    await this.storage.deleteReplicaRecords(absent.map((r) => r.uuid))
+    if (kind === 'entity') summary.deletedEntities.push(...absent)
+    else summary.deletedFacts.push(...absent)
+  }
+
+  /**
+   * Cheap freshness probe (P3, the readly pattern): ONE one-row query per
+   * walked query — `{total, newestUuid}` catches additions and supersede-
+   * and-replace (total unchanged, uuid new). Throws on failure; the caller
+   * keeps its previous state (conservative) and retries next tick. A pure
+   * in-place entity amend (uuid stable, total unchanged) is invisible here —
+   * the sync-cursor delta (P4) is the fix; until then every flush path
+   * forces a convergence walk by moving the probe's own stamp.
+   */
+  async probe(): Promise<ReplicaProbe> {
+    const base = await resolveBaseUrl(this.baseUrl)
+    const entities: Record<string, ReplicaProbeState> = {}
+    for (const type of this.entityTypes) {
+      entities[type] = await this.probeQuery(base, { op: 'query', type })
+    }
+    const probe: ReplicaProbe = { entities }
+    if (this.includeFacts) {
+      probe.facts = await this.probeQuery(base, {
+        op: 'query',
+        target_type: 'fact',
+        filters: this.factFilters,
+      })
+    }
+    return probe
+  }
+
+  /** One one-row probe query through the SAME timeout-guarded transport —
+   *  but NO retries: the probe is the cheap liveness check; a transient
+   *  failure throws and the caller's next tick re-probes (conservative keep-
+   *  previous-state), while a WALK rides out the same hiccup with backoff
+   *  because a discarded 4-minute walk is the thing P2 exists to prevent. */
+  private async probeQuery(
+    base: string,
+    baseBody: { op: 'query'; type?: string; target_type?: string; filters?: Record<string, unknown> },
+  ): Promise<ReplicaProbeState> {
+    const page = await this.postQueryPage(base, baseBody, 1, 0, { retries: 0 })
+    const rows = Array.isArray(page['results']) ? (page['results'] as unknown[]) : []
+    const first = rows[0]
+    const newestUuid =
+      first !== null && typeof first === 'object' && typeof (first as Record<string, unknown>)['uuid'] === 'string'
+        ? ((first as Record<string, unknown>)['uuid'] as string)
+        : null
+    return {
+      total: typeof page['total'] === 'number' ? page['total'] : rows.length,
+      newestUuid,
+    }
+  }
+
+  /** Paginate one query until `total` is consumed — never above the page cap.
+   *  `onPage` (optional) receives each page's rows as they land: the fact walk
+   *  uses it for chunk-level persistence (durable progress under a killed
+   *  walk). Per-page transport: `AbortSignal.timeout` + bounded transient
+   *  retries (a 33 s heartbeat-contention 500 or one hung connection must
+   *  never discard a 4-minute walk again). */
   private async queryPages(
     base: string,
     baseBody: { op: 'query'; type?: string; target_type?: string; filters?: Record<string, unknown> },
     summary: ReplicaRefreshSummary,
+    opts: { onPage?: (rows: Record<string, unknown>[]) => Promise<void> | void } = {},
   ): Promise<Record<string, unknown>[]> {
     const rows: Record<string, unknown>[] = []
     let startIndex = 0
     for (;;) {
-      const envelope = await postEnvelope(this.fetchImpl, sessionUrl(base, '/mg'), {
-        ...baseBody,
-        count: this.pageSize,
-        start_index: startIndex,
-      }, await sessionHeaders(this.getCsrfToken))
-      const result = envelope['result']
-      if (result === null || typeof result !== 'object' || Array.isArray(result)) {
-        throw new PlatformHttpError(
-          `/mg query result is not a {results, total, start_index, count} page (got ${typeof result})`,
-          { status: 200, url: sessionUrl(base, '/mg') },
-        )
-      }
-      const page = result as { results?: unknown; total?: unknown }
-      const pageRows = Array.isArray(page.results) ? page.results : []
+      const page = await this.postQueryPage(base, baseBody, this.pageSize, startIndex)
+      const pageRows = Array.isArray(page['results']) ? (page['results'] as unknown[]) : []
+      const collected: Record<string, unknown>[] = []
       for (const row of pageRows) {
-        if (row !== null && typeof row === 'object') rows.push(row as Record<string, unknown>)
+        if (row !== null && typeof row === 'object') collected.push(row as Record<string, unknown>)
         else summary.skipped++
       }
+      rows.push(...collected)
       summary.pages++
-      const total = typeof page.total === 'number' ? page.total : rows.length
+      if (opts.onPage) await opts.onPage(collected)
+      const total = typeof page['total'] === 'number' ? page['total'] : rows.length
       startIndex += pageRows.length
       if (pageRows.length === 0 || startIndex >= total) break
     }
     return rows
+  }
+
+  /** One resilient /mg query page: timeout signal + bounded retries on
+   *  transient failures (transport death status 0, 5xx, 429 — never 4xx
+   *  validation, never an `ok:false` envelope, never a 401 verdict). */
+  private async postQueryPage(
+    base: string,
+    baseBody: { op: 'query'; type?: string; target_type?: string; filters?: Record<string, unknown> },
+    count: number,
+    startIndex: number,
+    opts: { retries?: number } = {},
+  ): Promise<Record<string, unknown>> {
+    const url = sessionUrl(base, '/mg')
+    const maxRetries = opts.retries ?? this.pageRetryAttempts
+    let attempt = 0
+    for (;;) {
+      try {
+        const envelope = await postEnvelope(
+          this.fetchImpl,
+          url,
+          { ...baseBody, count, start_index: startIndex },
+          await sessionHeaders(this.getCsrfToken),
+          { signal: AbortSignal.timeout(this.pageTimeoutMs) },
+        )
+        const result = envelope['result']
+        if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+          throw new PlatformHttpError(
+            `/mg query result is not a {results, total, start_index, count} page (got ${typeof result})`,
+            { status: 200, url },
+          )
+        }
+        return result as Record<string, unknown>
+      } catch (err) {
+        if (attempt >= maxRetries || !isTransientPageFailure(err)) throw err
+        attempt++
+        await new Promise((resolve) => setTimeout(resolve, this.pageRetryBaseMs * 2 ** (attempt - 1)))
+      }
+    }
   }
 
   /** Normalize one Core row; contract breaches are skipped and counted, never invented. */
@@ -327,4 +504,17 @@ export class CoreReplicaClient {
 function refMapOf(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   return value as Record<string, unknown>
+}
+
+/**
+ * Transient page failures worth a retry: transport death (fetchJson wraps
+ * every throw — timeout abort included — into a status-0 PlatformHttpError),
+ * a 429, or a 5xx (tonight's 33 s heartbeat-contention 500). Everything else
+ * is verdict-shaped: 4xx validation, a 401 session death, an `ok:false`
+ * envelope (status 200) — retrying would only replay the same rejection.
+ */
+function isTransientPageFailure(err: unknown): boolean {
+  if (!(err instanceof PlatformHttpError)) return false
+  const status = (err as { status?: unknown }).status
+  return status === 0 || status === 429 || (typeof status === 'number' && status >= 500)
 }
