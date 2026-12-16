@@ -14,6 +14,23 @@ import { setSyncErrorDismissed } from '../lib/sync-store.js'
 export function SyncStatusChip() {
   const state = useSyncExternalStore(subscribeSyncState, getSyncState, getSyncState)
 
+  // UX-P8 progressive hydration: while the companion walk is running, its
+  // per-chunk progress outranks every other state — the days beneath this
+  // chip are already rendering (newest-first), so "hydrating N days" is the
+  // truthful headline even mid-sync. factsTotal is the probe's journal
+  // total; when unknown, the days count alone is shown.
+  if (state.walkProgress) {
+    const progress = state.walkProgress
+    const counts = progress.factsTotal !== null ? ` · ${progress.factsApplied}/${progress.factsTotal}` : ''
+    return (
+      <span className="sync-chip" role="status">
+        <Chip tone="neutral">
+          hydrating {progress.daysHydrated} days{counts}
+        </Chip>
+      </span>
+    )
+  }
+
   if (state.syncStatus === 'auth-expired') {
     return (
       <span className="sync-chip sync-chip--auth" role="status">

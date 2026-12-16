@@ -461,62 +461,169 @@ function probeStampEquals(stored: unknown, probe: ReplicaProbe): boolean {
  *  its previous state and the next tick retries). A pure in-place entity
  *  amend is invisible to {total, newestUuid} — documented P4 gap; the flush
  *  path's own facts/entity writes move the probe for everything the lane
- *  authors. */
+ *  authors.
+ *
+ *  UX-P8 progressive hydration: the walk now RENDERS AS IT WALKS. Each
+ *  durable chunk the replica emits (entity type put / fact-journal flush)
+ *  is applied to the visible store while the walk is still running — the
+ *  server already delivers facts newest-first (`realized_at DESC`; entities
+ *  `created_at DESC`), so today's days populate first and the deep importer
+ *  backfill trails. A walk the phone's lifecycle kills mid-journal keeps
+ *  every ALREADY-APPLIED day on screen (no deletions, no stamp — the next
+ *  tick re-walks and converges). Walk progress rides the store's
+ *  `walkProgress` for the status chip; the chip state clears in a `finally`
+ *  (success or failure), while the applied days persist. */
 export async function sessionPull(): Promise<SessionPullOutcome> {
   const { replica, storage } = sessionLane()
   const probe = await replica.probe()
   if (probeStampEquals(await storage.getMeta(PROBE_META_KEY), probe)) {
     return { entities: 0, facts: 0, skipped: 0, probeSkipped: true }
   }
-  const summary = await replica.refresh()
-  const rows = await replica.all()
-  const items: Item[] = []
-  const series: Item[] = []
-  let skipped = summary.skipped
-  for (const row of rows) {
-    if (row.kind !== 'entity') continue
-    const item = row.type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
-    if (!item) {
-      skipped += 1
-      continue
+  const factsTotal = typeof probe.facts?.total === 'number' ? probe.facts.total : null
+  // Walk-scoped progressive state. A day's rows can straddle chunk
+  // boundaries, so each fact chunk re-projects the ACCUMULATED fact rows and
+  // applies only the days whose day-snapshot changed — the whole-day replace
+  // semantics of applySyncPull(full:false) stay correct and monotone. The
+  // per-day signature is the projected entries JSON: entry count, uid set,
+  // order, and Note-attached notes all move it (cheap; days are small).
+  const accumulatedFacts: ReplicaRecord[] = []
+  const appliedDaySignatures = new Map<string, string>()
+
+  const applyEntityChunk = async (type: string, records: ReplicaRecord[]): Promise<void> => {
+    const items: Item[] = []
+    const series: Item[] = []
+    for (const row of records) {
+      const item = type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
+      // Degrade-not-fabricate, same as the end apply — non-projectable rows
+      // are NOT counted here (the converged end apply recounts from
+      // replica.all(); a killed walk never returns an outcome anyway).
+      if (!item) continue
+      if (type === 'Recurrence') series.push(item)
+      else items.push(item)
     }
-    if (row.type === 'Recurrence') series.push(item)
-    else items.push(item)
+    if (items.length === 0 && series.length === 0) return
+    const changed = await localStore.applySyncPull({
+      type: 'sync',
+      full: false,
+      items,
+      series,
+      snapshots: [],
+      deletedItems: [],
+      deletedSeries: [],
+      syncCursor: 0,
+      dbEpoch: 'session-lane',
+      hasMore: false,
+      nextCursor: null,
+      zone: DEFAULT_TADA_ZONE,
+    })
+    if (changed) invalidateReadQueries()
   }
-  const snapshots = snapshotsFromFacts(rows)
-  // P1 deletion propagation: the completed walk IS the truth snapshot — the
-  // replica rows it found absent are retired/deleted in Core (and already
-  // deleted from the replica), so their PROJECTED uids must leave the UI
-  // store too. applySyncPull honors the arrays under full:true (belt and
-  // braces: the full replace would drop them anyway, but the explicit
-  // deletion is the contract the zz staleness fix pins).
-  const deletedItems: string[] = []
-  const deletedSeries: string[] = []
-  for (const row of summary.deletedEntities) {
-    const uid = row.data['source_id']
-    if (typeof uid !== 'string' || uid.length === 0) continue
-    if (row.type === 'Recurrence') deletedSeries.push(uid)
-    else deletedItems.push(uid)
+
+  const applyFactChunk = async (records: ReplicaRecord[]): Promise<void> => {
+    accumulatedFacts.push(...records)
+    const snapshots = snapshotsFromFacts(accumulatedFacts)
+    const changedDays: Snapshot[] = []
+    const changedSignatures = new Map<string, string>()
+    for (const snap of snapshots) {
+      const signature = JSON.stringify(snap.entries)
+      if (appliedDaySignatures.get(snap.date) === signature) continue
+      changedSignatures.set(snap.date, signature)
+      changedDays.push(snap)
+    }
+    const daysHydrated = new Set(
+      accumulatedFacts
+        .map((r) => r.metadata?.['day'])
+        .filter((day): day is string => typeof day === 'string'),
+    ).size
+    localStore.setWalkProgress({
+      phase: 'facts',
+      factsApplied: accumulatedFacts.length,
+      factsTotal,
+      daysHydrated,
+    })
+    if (changedDays.length === 0) return
+    const changed = await localStore.applySyncPull({
+      type: 'sync',
+      full: false,
+      items: [],
+      series: [],
+      snapshots: changedDays,
+      deletedItems: [],
+      deletedSeries: [],
+      syncCursor: 0,
+      dbEpoch: 'session-lane',
+      hasMore: false,
+      nextCursor: null,
+      zone: DEFAULT_TADA_ZONE,
+    })
+    // Commit the day signatures only AFTER the apply resolved: a failed
+    // apply (the walker counts it into chunkApplyErrors and continues) must
+    // leave the day unmarked, so a later chunk re-applies it.
+    for (const [date, signature] of changedSignatures) appliedDaySignatures.set(date, signature)
+    if (changed) invalidateReadQueries()
   }
-  await localStore.applySyncPull({
-    type: 'sync',
-    full: true,
-    items,
-    series,
-    snapshots,
-    deletedItems,
-    deletedSeries,
-    syncCursor: 0,
-    dbEpoch: 'session-lane',
-    hasMore: false,
-    nextCursor: null,
-    zone: DEFAULT_TADA_ZONE,
-  })
-  invalidateReadQueries()
-  // Stamp AFTER the completed walk + apply: a killed walk (or a failed
-  // apply) leaves the previous stamp, so the next trigger walks again.
-  await storage.setMeta(PROBE_META_KEY, probe)
-  return { entities: items.length + series.length, facts: summary.facts, skipped }
+
+  localStore.setWalkProgress({ phase: 'entities', factsApplied: 0, factsTotal, daysHydrated: 0 })
+  try {
+    const summary = await replica.refresh({
+      onChunk: (chunk) =>
+        chunk.kind === 'entity' ? applyEntityChunk(chunk.type, chunk.records) : applyFactChunk(chunk.records),
+    })
+    const rows = await replica.all()
+    const items: Item[] = []
+    const series: Item[] = []
+    let skipped = summary.skipped
+    for (const row of rows) {
+      if (row.kind !== 'entity') continue
+      const item = row.type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
+      if (!item) {
+        skipped += 1
+        continue
+      }
+      if (row.type === 'Recurrence') series.push(item)
+      else items.push(item)
+    }
+    const snapshots = snapshotsFromFacts(rows)
+    // P1 deletion propagation: the completed walk IS the truth snapshot — the
+    // replica rows it found absent are retired/deleted in Core (and already
+    // deleted from the replica), so their PROJECTED uids must leave the UI
+    // store too. applySyncPull honors the arrays under full:true (belt and
+    // braces: the full replace would drop them anyway, but the explicit
+    // deletion is the contract the zz staleness fix pins).
+    const deletedItems: string[] = []
+    const deletedSeries: string[] = []
+    for (const row of summary.deletedEntities) {
+      const uid = row.data['source_id']
+      if (typeof uid !== 'string' || uid.length === 0) continue
+      if (row.type === 'Recurrence') deletedSeries.push(uid)
+      else deletedItems.push(uid)
+    }
+    await localStore.applySyncPull({
+      type: 'sync',
+      full: true,
+      items,
+      series,
+      snapshots,
+      deletedItems,
+      deletedSeries,
+      syncCursor: 0,
+      dbEpoch: 'session-lane',
+      hasMore: false,
+      nextCursor: null,
+      zone: DEFAULT_TADA_ZONE,
+    })
+    invalidateReadQueries()
+    // Stamp AFTER the completed walk + apply: a killed walk (or a failed
+    // apply) leaves the previous stamp, so the next trigger walks again.
+    await storage.setMeta(PROBE_META_KEY, probe)
+    return { entities: items.length + series.length, facts: summary.facts, skipped }
+  } finally {
+    // Cleared on success AND failure: a killed walk keeps its applied days
+    // visible (that is the UX point) but the walk is over — the chip's
+    // hydrating state must not outlive it. The existing flushSessionLane
+    // catch keeps the error posture; the next tick re-walks.
+    localStore.setWalkProgress(null)
+  }
 }
 
 export interface SessionFlushOutcome {

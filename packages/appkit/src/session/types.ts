@@ -72,7 +72,26 @@ export interface ReplicaRefreshSummary {
   deletedEntities: ReplicaRecord[]
   /** Same reconciliation for the fact journal (`soil_` rows). */
   deletedFacts: ReplicaRecord[]
+  /**
+   * UX-P8: `refresh({ onChunk })` emissions whose consumer threw, counted
+   * and skipped — the chunk was already durable in the replica storage when
+   * emitted, so a UI-apply hiccup must never fail (or discard) the walk.
+   */
+  chunkApplyErrors: number
 }
+
+/**
+ * One progressive-hydration emission (UX-P8, "show status as the walk is
+ * happening"): the records of ONE durable storage flush, surfaced outward
+ * through `refresh({ onChunk })` while the walk is still running. Every
+ * emitted record is ALREADY DURABLE in the replica storage at emission
+ * time — a chunk consumer that dies only loses the rendering, never the
+ * rows. Chunks arrive newest-first for facts (the api orders the journal
+ * `realized_at DESC`) and per entity type for entities (`created_at DESC`).
+ */
+export type ReplicaChunk =
+  | { kind: 'entity'; type: string; records: ReplicaRecord[] }
+  | { kind: 'fact'; records: ReplicaRecord[] }
 
 /** One query's cheap freshness probe answer (`{total, newestUuid}` — the
  *  readly pattern): catches additions AND supersede-and-replace, which

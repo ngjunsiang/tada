@@ -29,6 +29,7 @@ import { resolveBaseUrl, sessionHeaders, sessionUrl } from './transport.js'
 import type {
   RefreshTrigger,
   ReplicaChange,
+  ReplicaChunk,
   ReplicaKind,
   ReplicaProbe,
   ReplicaProbeState,
@@ -161,10 +162,20 @@ export class CoreReplicaClient {
    * are never deletion candidates. A walk killed mid-flight deletes nothing
    * and stamps nothing — only the next completed walk converges. Concurrent
    * calls share the in-flight re-pull.
+   *
+   * UX-P8 progressive hydration: pass `{ onChunk }` to receive each durable
+   * chunk ({@link ReplicaChunk}) AS THE WALK RUNS — entity chunks after each
+   * type's storage put, fact chunks after each `factPersistPages` buffer
+   * flush (and the final remainder flush). Every emitted record is already
+   * durable in storage at emission time. A throwing consumer never fails the
+   * walk: the error is counted into `summary.chunkApplyErrors` and the walk
+   * continues. A joiner on an in-flight walk rides that walk bare (its
+   * `onChunk` is dropped — the walk's chunks went to the first caller; the
+   * joiner's end-of-walk read converges regardless).
    */
-  refresh(): Promise<ReplicaRefreshSummary> {
+  refresh(opts: { onChunk?: (chunk: ReplicaChunk) => Promise<void> | void } = {}): Promise<ReplicaRefreshSummary> {
     if (this.inFlight) return this.inFlight
-    const run = this._refresh().catch((err) => {
+    const run = this._refresh(opts.onChunk).catch((err) => {
       this.inFlight = null
       throw err
     })
@@ -185,7 +196,7 @@ export class CoreReplicaClient {
     return this.refresh()
   }
 
-  private async _refresh(): Promise<ReplicaRefreshSummary> {
+  private async _refresh(onChunk?: (chunk: ReplicaChunk) => Promise<void> | void): Promise<ReplicaRefreshSummary> {
     const base = await resolveBaseUrl(this.baseUrl)
     const summary: ReplicaRefreshSummary = {
       entities: 0,
@@ -195,6 +206,7 @@ export class CoreReplicaClient {
       refreshedAt: new Date().toISOString(),
       deletedEntities: [],
       deletedFacts: [],
+      chunkApplyErrors: 0,
     }
 
     for (const type of this.entityTypes) {
@@ -206,6 +218,12 @@ export class CoreReplicaClient {
       }
       await this.storage.putReplicaRecords(records)
       summary.entities += records.length
+      // UX-P8: surface the type's put as a chunk — emitted AFTER the put
+      // resolved, so every record is durable at emission time (non-empty
+      // only: an all-skipped type has nothing for a consumer to apply).
+      if (records.length > 0) {
+        await this.emitChunk(onChunk, { kind: 'entity', type, records }, summary)
+      }
       const walkedUuids = new Set<string>()
       for (const row of rows) {
         if (typeof row['uuid'] === 'string' && row['uuid']) walkedUuids.add(row['uuid'])
@@ -217,15 +235,18 @@ export class CoreReplicaClient {
       // Chunk-level persistence (P2): map + flush every `factPersistPages`
       // pages so a walk killed mid-fact-journal (the common death — 2 s/page
       // × 114 pages) leaves durable progress. The remainder flushes at walk
-      // end; only a COMPLETED walk stamps + notifies (below).
+      // end; only a COMPLETED walk stamps + notifies (below). UX-P8: each
+      // flush is also an onChunk emission (durable-at-emission).
       const buffer: ReplicaRecord[] = []
       const walkedFactUuids = new Set<string>()
       let pagesInChunk = 0
       const flushBuffer = async (): Promise<void> => {
         if (buffer.length === 0) return
-        await this.storage.putReplicaRecords(buffer)
-        summary.facts += buffer.length
+        const chunkRecords = buffer.slice()
+        await this.storage.putReplicaRecords(chunkRecords)
+        summary.facts += chunkRecords.length
         buffer.length = 0
+        await this.emitChunk(onChunk, { kind: 'fact', records: chunkRecords }, summary)
       }
       await this.queryPages(
         base,
@@ -255,6 +276,24 @@ export class CoreReplicaClient {
     // touch thousands of rows; the exact-key form is for targeted writes).
     this.notify({ reason: 'refresh', keys: [] })
     return summary
+  }
+
+  /** One UX-P8 chunk emission. A throwing consumer is counted into
+   *  `summary.chunkApplyErrors` and the walk CONTINUES: the chunk is already
+   *  durable in the replica storage at emission time, so a UI-apply hiccup
+   *  must not kill (or discard) a 4-minute walk — the next chunk (or the
+   *  caller's end-of-walk apply) re-projects over it. */
+  private async emitChunk(
+    onChunk: ((chunk: ReplicaChunk) => Promise<void> | void) | undefined,
+    chunk: ReplicaChunk,
+    summary: ReplicaRefreshSummary,
+  ): Promise<void> {
+    if (!onChunk) return
+    try {
+      await onChunk(chunk)
+    } catch {
+      summary.chunkApplyErrors++
+    }
   }
 
   /**

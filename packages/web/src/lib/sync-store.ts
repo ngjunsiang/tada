@@ -50,11 +50,27 @@ interface StoreListener {
   (): void
 }
 
+/** UX-P8 progressive hydration: live walk progress, surfaced by sessionPull
+ *  while the companion walk is applying its durable chunks (newest-first) to
+ *  the visible store. Null = no walk in progress. */
+export interface WalkProgress {
+  /** Entity types are still walking (`facts` from the first journal flush on). */
+  phase: 'entities' | 'facts'
+  /** Fact rows applied to the visible store so far (the accumulated chunks). */
+  factsApplied: number
+  /** The probe's fact-journal total (null when facts aren't walked / unknown). */
+  factsTotal: number | null
+  /** Distinct `metadata.day`s hydrated so far — the number the chip shows. */
+  daysHydrated: number
+}
+
 export interface LocalStoreSnapshot {
   ready: boolean
   syncStatus: SyncStatus
   pendingCount: number
   syncError: string | null
+  /** Non-null while a session-lane walk is progressively applying (UX-P8). */
+  walkProgress: WalkProgress | null
 }
 
 function zone(): string {
@@ -147,7 +163,13 @@ class LocalStoreSingleton {
   private listeners = new Set<StoreListener>()
   /** Stable external snapshot (useSyncExternalStore requires a cached value —
    *  a fresh object per call re-renders forever). Rebuilt on every emit. */
-  private snapshotCache: LocalStoreSnapshot = { ready: false, syncStatus: 'idle', pendingCount: 0, syncError: null }
+  private snapshotCache: LocalStoreSnapshot = {
+    ready: false,
+    syncStatus: 'idle',
+    pendingCount: 0,
+    syncError: null,
+    walkProgress: null,
+  }
   /** Test hook: pin the dispatch clock so component tests can render items in
    *  arbitrary states without the first dispatch's rollover sweep floating them. */
   private testCtx: Ctx | null = null
@@ -155,6 +177,8 @@ class LocalStoreSingleton {
   syncStatus: SyncStatus = 'idle'
   pendingCount = 0
   syncError: string | null = null
+  /** UX-P8: walk progress for the status chip (null = no walk in progress). */
+  walkProgress: WalkProgress | null = null
   /** Cursor bookkeeping for delta sync. */
   syncCursor = 0
   dbEpoch: string | null = null
@@ -170,8 +194,17 @@ class LocalStoreSingleton {
       syncStatus: this.syncStatus,
       pendingCount: this.pendingCount,
       syncError: this.syncError,
+      walkProgress: this.walkProgress,
     }
     for (const fn of this.listeners) fn()
+  }
+
+  /** UX-P8: publish walk progress (or clear it with null). Each update passes
+   *  a FRESH object — emit() rebuilds the snapshot cache, so the chip's
+   *  useSyncExternalStore sees a new identity per chunk and re-renders. */
+  setWalkProgress(progress: WalkProgress | null): void {
+    this.walkProgress = progress
+    this.emit()
   }
 
   setSyncStatus(status: SyncStatus): void {
@@ -294,6 +327,7 @@ class LocalStoreSingleton {
     this.pendingCount = 0
     this.syncError = null
     this.syncStatus = 'idle'
+    this.walkProgress = null
     this.seedLock = new Promise<void>((resolve) => {
       this.releaseSeedLock = resolve
     })
@@ -499,6 +533,7 @@ class LocalStoreSingleton {
     this.pendingCount = 0
     this.syncError = null
     this.syncStatus = 'idle'
+    this.walkProgress = null
     this.emit()
   }
 

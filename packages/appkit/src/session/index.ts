@@ -51,6 +51,7 @@ export type {
   OutboxJournalEntry,
   RefreshTrigger,
   ReplicaChange,
+  ReplicaChunk,
   ReplicaKind,
   ReplicaProbe,
   ReplicaProbeState,
