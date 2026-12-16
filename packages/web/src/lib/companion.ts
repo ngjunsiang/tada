@@ -9,9 +9,12 @@
  *  plus a non-blocking banner when the platform is unreachable or the
  *  session is dead (re-auth on reconnect, spec §11.2).
  *
- *  Snapshots are always empty: completed history lives in Core as facts
- *  (R1), which the viewer does not render in v1 — past-day done rails come
- *  back empty rather than fabricated. */
+ *  Snapshots are never authored here: completed history lives in Core as
+ *  facts (R1), which the viewer does not render in v1 — its own pull carries
+ *  no snapshot rows, and pre-flip past-day done rails come back empty rather
+ *  than fabricated. What the pull DOES carry is whatever snapshot days the
+ *  write lane already projected (see loadOnce below): a viewer pull must
+ *  never erase the lane's pulled rails. */
 import type { Item } from '@tada/core'
 import { defaultZone } from '@tada/core'
 import { isWebappMode } from './base.js'
@@ -48,14 +51,23 @@ async function loadOnce(): Promise<CompanionLoad> {
     else skipped += 1
   }
   // Full replace: the replica (memory + IndexedDB) is the cache of the last
-  // successful /mg load — stale uids not in this answer are gone. Snapshots
-  // carry no facts in v1 (see header).
+  // successful /mg load — stale uids not in this answer are gone. The viewer
+  // never projects facts (R1: no view rebuilds), so it carries no snapshot
+  // rows of its own — but a full replace with `snapshots: []` would also
+  // DESTROY the done rails the write lane's session pull projected from Core
+  // facts: post-flip, this viewer pull runs whenever the flip probe fails at
+  // cold boot (a phone tab frozen mid-fetch aborts the probe → the previous
+  // verdict is `false`), and that wipe made the pulled rails unbootable while
+  // items kept refreshing (AFLOAT 67, past days empty — the 2026-12-16
+  // companion cutover defect). Carry the existing snapshot days through the
+  // replace instead: the viewer still authors none, and pre-flip
+  // memory.snapshots is empty so the payload is exactly what it always was.
   await localStore.applySyncPull({
     type: 'sync',
     full: true,
     items,
     series,
-    snapshots: [],
+    snapshots: [...localStore.memory.snapshots.values()],
     deletedItems: [],
     deletedSeries: [],
     syncCursor: 0,

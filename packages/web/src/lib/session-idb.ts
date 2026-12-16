@@ -26,7 +26,7 @@ export const SESSION_DB_VERSION = 1
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
-function openDatabase(): Promise<IDBDatabase> {
+function openOnce(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(SESSION_DB_NAME, SESSION_DB_VERSION)
     req.onupgradeneeded = () => {
@@ -39,6 +39,45 @@ function openDatabase(): Promise<IDBDatabase> {
     req.onerror = () => reject(req.error ?? new Error('failed to open tada-session db'))
     req.onblocked = () => reject(new Error('tada-session db open blocked'))
   })
+}
+
+/** A versionless bare `indexedDB.open(name)` (an inspector, a stray probe) —
+ *  or an upgrade interrupted on a mobile engine — can leave the database
+ *  EXISTING at the current version with ZERO stores. Re-opening at the same
+ *  version then fires no upgrade, every transaction fails with
+ *  "One of the specified object stores was not found", and the whole write
+ *  lane dies (replica walks never persist) while the viewer path keeps
+ *  working — the lane looks broken with no recovery path. Detect the
+ *  store-less shape and rebuild the schema once, bounded (a foreign handle
+ *  that blocks the delete for a second surfaces the original error instead
+ *  of hanging). */
+async function openDatabase(): Promise<IDBDatabase> {
+  const db = await openOnce()
+  if (
+    db.objectStoreNames.contains('replica') &&
+    db.objectStoreNames.contains('outbox') &&
+    db.objectStoreNames.contains('meta')
+  ) {
+    return db
+  }
+  db.close()
+  resetSessionDbConnection()
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 1000)
+    const req = indexedDB.deleteDatabase(SESSION_DB_NAME)
+    req.onsuccess = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    req.onerror = () => {
+      clearTimeout(timer)
+      resolve() // rebuild attempt is best-effort; the retry surfaces the truth
+    }
+    req.onblocked = () => {
+      /* onsuccess fires once the foreign handle releases; the timer is the net */
+    }
+  })
+  return openOnce()
 }
 
 /** Reset the memoized connection (tests). */

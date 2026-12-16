@@ -28,7 +28,7 @@ import {
   seriesSourceKey,
   seriesTriggerPayload,
   TRIGGER_CREATOR,
-} from '@memogarden/appkit'
+} from '@memogarden/appkit/triggers'
 import type { Item } from '@tada/core'
 
 import { candidateUids, itemOf, sessionLane } from './session-lane.js'

@@ -125,4 +125,40 @@ describe('IdbSessionStorage — the SessionStorageAdapter contract', () => {
     expect(await fresh.getReplicaRecord('core_wipe')).toBeNull()
     expect(SESSION_DB_NAME).toBe('tada-session')
   })
+
+  it('a store-less database at the current version self-heals (the bare-open brick)', async () => {
+    // The inspector shape: a versionless bare open creates the database with
+    // NO stores; a versioned re-open at the same version fires no upgrade, so
+    // the lane's every transaction would fail ("object store not found").
+    await new Promise<void>((resolve, reject) => {
+      const rq = indexedDB.open(SESSION_DB_NAME)
+      rq.onsuccess = () => {
+        rq.result.close()
+        resolve()
+      }
+      rq.onerror = () => reject(rq.error)
+    })
+    const before = await new Promise<string[]>((resolve) => {
+      const rq = indexedDB.open(SESSION_DB_NAME)
+      rq.onsuccess = () => {
+        const names = [...rq.result.objectStoreNames]
+        rq.result.close()
+        resolve(names)
+      }
+    })
+    expect(before).toEqual([])
+    // The first real driver use rebuilds the schema and works.
+    const storage = new IdbSessionStorage()
+    await storage.putReplicaRecord(replicaRow('core_heal'))
+    expect(await storage.getReplicaRecord('core_heal')).not.toBeNull()
+    const after = await new Promise<string[]>((resolve) => {
+      const rq = indexedDB.open(SESSION_DB_NAME)
+      rq.onsuccess = () => {
+        const names = [...rq.result.objectStoreNames]
+        rq.result.close()
+        resolve(names)
+      }
+    })
+    expect(after.sort()).toEqual(['meta', 'outbox', 'replica'])
+  })
 })
