@@ -487,7 +487,11 @@ describe('flushSessionLane — replay, offline, auth pause', () => {
   it('a successful flush converges the replica from Core (projection incl. optimistic rows)', async () => {
     const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
     const coreUid = 'cccc9999-9999-4e6f-8000-000000000009'
-    wire.queryAnswers.push({ ok: true, result: { results: [taskRow(coreUid)], total: 1, start_index: 0, count: 1 } })
+    // P3 probe-before-walk: a pull is 3 one-row probe queries (Task,
+    // Recurrence, facts) + the walk's pages — the wire queues answers in
+    // call order, so the walk's Task page needs its answer re-queued.
+    const answer = { ok: true, result: { results: [taskRow(coreUid)], total: 1, start_index: 0, count: 1 } }
+    wire.queryAnswers.push(answer, answer, answer, answer)
     vi.stubGlobal('fetch', fetchMock)
     setWriteLaneForTests(true)
     await sessionPull()

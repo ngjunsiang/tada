@@ -133,16 +133,27 @@ export async function pullCompanion(): Promise<void> {
   return pullInFlight
 }
 
+/** The companion's pull interval (P3): an idle-but-visible tab converges
+ *  without any user interaction — the desktop's dead air between
+ *  operator-driven focus events is what kept it stale all evening. Cheap by
+ *  construction: pullCompanion is single-flight, and the lane path's
+ *  probe-before-walk makes an unchanged tick three one-row queries (the
+ *  viewer path's fallback pull is a 2-page entity walk). Browsers throttle
+ *  hidden-tab timers to ≥1/min anyway; single-flight absorbs the overlap. */
+const COMPANION_PULL_INTERVAL_MS = 60_000
+
 /** Online/visibility/focus triggers for the viewer (the webapp analogue of
  *  the sync engine's wireSyncTriggers): a comeback re-probes the session via
  *  the pull (dead → banner; live → fresh data). No service-worker message
- *  lane — the viewer has no outbox. */
+ *  lane — the viewer has no outbox. P3 adds the 60 s interval timer. */
 export function wireCompanionTriggers(): () => void {
   const onComeback = () => void pullCompanion()
   window.addEventListener('online', onComeback)
   document.addEventListener('visibilitychange', onComeback)
   window.addEventListener('focus', onComeback)
+  const timer = setInterval(() => void pullCompanion(), COMPANION_PULL_INTERVAL_MS)
   return () => {
+    clearInterval(timer)
     window.removeEventListener('online', onComeback)
     document.removeEventListener('visibilitychange', onComeback)
     window.removeEventListener('focus', onComeback)

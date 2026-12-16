@@ -144,6 +144,18 @@ export class IdbSessionStorage implements SessionStorageAdapter {
     await txDone(tx)
   }
 
+  /** Batch delete (deletion reconciliation): one transaction for the whole
+   *  absent set — the first post-fix walk on a stale replica can retire
+   *  thousands of leaked rows, and per-row transactions would stall it. */
+  async deleteReplicaRecords(uuids: string[]): Promise<void> {
+    if (uuids.length === 0) return
+    const db = await getDb()
+    const tx = db.transaction('replica', 'readwrite')
+    const store = tx.objectStore('replica')
+    for (const uuid of uuids) store.delete(uuid)
+    await txDone(tx)
+  }
+
   async listReplicaRecords(): Promise<ReplicaRecord[]> {
     const db = await getDb()
     const rows = await reqAs(db.transaction('replica').objectStore('replica').getAll())

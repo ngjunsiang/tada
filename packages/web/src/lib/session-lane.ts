@@ -33,6 +33,7 @@ import {
   buildFactPairEffect,
   type OutboxEffect,
   type OutboxFlushSummary,
+  type ReplicaProbe,
   type ReplicaRecord,
 } from '@memogarden/appkit/session'
 import type { Item, Snapshot, SnapshotEntry } from '@tada/core'
@@ -429,14 +430,44 @@ export interface SessionPullOutcome {
   facts: number
   /** Entity rows the adapter could not project (skipped, never invented). */
   skipped: number
+  /** P3: the probe matched the last completed walk's stamp — the full walk
+   *  (and the apply + invalidation with it) was skipped; three one-row
+   *  queries were the whole pull. */
+  probeSkipped?: boolean
+}
+
+/** The session IDB meta key holding the last COMPLETED walk's probe stamp. */
+const PROBE_META_KEY = 'last-walk-probe'
+
+/** Key-order-stamp equality: both sides are constructed by the same
+ *  deterministic shape (entityTypes order, facts last), so a stringify
+ *  compare is exact; structured clone round-trips preserve it. */
+function probeStampEquals(stored: unknown, probe: ReplicaProbe): boolean {
+  if (stored === null || typeof stored !== 'object') return false
+  return JSON.stringify(stored) === JSON.stringify(probe)
 }
 
 /** One write-lane pull: /mg refresh (C3 replica) + projection onto the tada
  *  replica as a full replace (stale uids not in the answer are gone —
  *  optimistic pending rows project through and survive). Failures never
- *  blank cached views; MgAuthError propagates to the caller's banner lane. */
+ *  blank cached views; MgAuthError propagates to the caller's banner lane.
+ *
+ *  P3 probe-before-walk: three one-row queries ({total, newestUuid} per
+ *  walked query — readly's cheapest-freshness pattern) gate the full walk.
+ *  Unchanged Core → the pull IS just the probe (no refresh, no apply, no
+ *  invalidation). Changed → the walk runs and only a COMPLETED walk+apply
+ *  stamps the probe, so a killed walk leaves the stamp unset and the next
+ *  trigger walks again. Probe failure throws (conservative: the caller keeps
+ *  its previous state and the next tick retries). A pure in-place entity
+ *  amend is invisible to {total, newestUuid} — documented P4 gap; the flush
+ *  path's own facts/entity writes move the probe for everything the lane
+ *  authors. */
 export async function sessionPull(): Promise<SessionPullOutcome> {
-  const { replica } = sessionLane()
+  const { replica, storage } = sessionLane()
+  const probe = await replica.probe()
+  if (probeStampEquals(await storage.getMeta(PROBE_META_KEY), probe)) {
+    return { entities: 0, facts: 0, skipped: 0, probeSkipped: true }
+  }
   const summary = await replica.refresh()
   const rows = await replica.all()
   const items: Item[] = []
@@ -453,14 +484,28 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     else items.push(item)
   }
   const snapshots = snapshotsFromFacts(rows)
+  // P1 deletion propagation: the completed walk IS the truth snapshot — the
+  // replica rows it found absent are retired/deleted in Core (and already
+  // deleted from the replica), so their PROJECTED uids must leave the UI
+  // store too. applySyncPull honors the arrays under full:true (belt and
+  // braces: the full replace would drop them anyway, but the explicit
+  // deletion is the contract the zz staleness fix pins).
+  const deletedItems: string[] = []
+  const deletedSeries: string[] = []
+  for (const row of summary.deletedEntities) {
+    const uid = row.data['source_id']
+    if (typeof uid !== 'string' || uid.length === 0) continue
+    if (row.type === 'Recurrence') deletedSeries.push(uid)
+    else deletedItems.push(uid)
+  }
   await localStore.applySyncPull({
     type: 'sync',
     full: true,
     items,
     series,
     snapshots,
-    deletedItems: [],
-    deletedSeries: [],
+    deletedItems,
+    deletedSeries,
     syncCursor: 0,
     dbEpoch: 'session-lane',
     hasMore: false,
@@ -468,6 +513,9 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     zone: DEFAULT_TADA_ZONE,
   })
   invalidateReadQueries()
+  // Stamp AFTER the completed walk + apply: a killed walk (or a failed
+  // apply) leaves the previous stamp, so the next trigger walks again.
+  await storage.setMeta(PROBE_META_KEY, probe)
   return { entities: items.length + series.length, facts: summary.facts, skipped }
 }
 
