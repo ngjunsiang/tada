@@ -367,6 +367,20 @@ describe('SyncStatusChip walk progress (UX-P8)', () => {
     expect(screen.getByRole('status').textContent).not.toContain('/')
   })
 
+  it('renders the delta syncing chip (P4) — "syncing N changes" while a delta applies', () => {
+    localStore.setSyncError('sync failed')
+    localStore.setSyncStatus('error')
+    render(<SyncStatusChip />)
+    act(() => {
+      localStore.setWalkProgress({ mode: 'delta', phase: 'facts', factsApplied: 3, factsTotal: null, daysHydrated: 2, changesApplied: 5 })
+    })
+    expect(screen.getByRole('status').textContent).toContain('syncing 5 changes')
+    expect(screen.getByRole('status').textContent).not.toContain('hydrating')
+    act(() => {
+      localStore.setWalkProgress(null)
+    })
+  })
+
   it('walkProgress null (no walk) → the chip behaves exactly as before', () => {
     localStore.setWalkProgress(null)
     localStore.setSyncStatus('idle')

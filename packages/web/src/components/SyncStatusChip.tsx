@@ -19,8 +19,19 @@ export function SyncStatusChip() {
   // chip are already rendering (newest-first), so "hydrating N days" is the
   // truthful headline even mid-sync. factsTotal is the probe's journal
   // total; when unknown, the days count alone is shown.
+  //
+  // P4 delta pulls are small and quick: the chip says "syncing N changes"
+  // (rows applied + vanished dropped) — no a/b denominator, 'hydrating'
+  // stays the full walk's word.
   if (state.walkProgress) {
     const progress = state.walkProgress
+    if (progress.mode === 'delta') {
+      return (
+        <span className="sync-chip" role="status">
+          <Chip tone="neutral">syncing {progress.changesApplied ?? 0} changes</Chip>
+        </span>
+      )
+    }
     const counts = progress.factsTotal !== null ? ` · ${progress.factsApplied}/${progress.factsTotal}` : ''
     return (
       <span className="sync-chip" role="status">

@@ -487,11 +487,13 @@ describe('flushSessionLane — replay, offline, auth pause', () => {
   it('a successful flush converges the replica from Core (projection incl. optimistic rows)', async () => {
     const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
     const coreUid = 'cccc9999-9999-4e6f-8000-000000000009'
-    // P3 probe-before-walk: a pull is 3 one-row probe queries (Task,
-    // Recurrence, facts) + the walk's pages — the wire queues answers in
-    // call order, so the walk's Task page needs its answer re-queued.
+    // P3 probe-before-walk + P4: a cold pull (no cursor stamp) is 3 P3
+    // probe queries + 2 per-plane seq harvests + the walk's pages — the
+    // wire queues answers in call order, so the walk's Task page needs its
+    // answer still queued when it fires. Only the harvests echo next_seq
+    // (mock shape) → the pull stays a full walk.
     const answer = { ok: true, result: { results: [taskRow(coreUid)], total: 1, start_index: 0, count: 1 } }
-    wire.queryAnswers.push(answer, answer, answer, answer)
+    wire.queryAnswers.push(answer, answer, answer, answer, answer, answer)
     vi.stubGlobal('fetch', fetchMock)
     setWriteLaneForTests(true)
     await sessionPull()
@@ -555,6 +557,107 @@ describe('snapshotsFromFacts — the done-rails wireframe', () => {
     expect(done.tags).toEqual(['garden'])
     const cancelled = snaps[0].entries.find((e) => e.uid === cancelledRow.data['source_id'])!
     expect(cancelled.outcome).toBe('cancelled')
+  })
+
+  it('note linkage resolves idiom 1 first — the post-F api edges (record.relations contained_by)', () => {
+    const eventRow: ReplicaRecord = {
+      uuid: 'soil_evt9',
+      kind: 'fact',
+      type: 'Event',
+      data: { source_id: 'abcd1234-4d5a-4e6f-8000-00000000aa09', title: 'edged event', kind: 'task' },
+      metadata: { source: 'tada', day: '2026-12-14', status: 'completed', resolved_at: naiveToUtcIso('2026-12-14T10:00', 'Asia/Singapore') },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    // The post-F api echoes the relation edges on the row itself (item 8;
+    // rowToRecord copies them) — no task_source_id, no inline data.relations.
+    const noteRow: ReplicaRecord = {
+      uuid: 'soil_note9',
+      kind: 'fact',
+      type: 'Note',
+      data: { description: 'via edges' },
+      metadata: { source: 'tada', day: '2026-12-14' },
+      relations: [
+        { relation_type: 'contained_by', target: 'soil_evt9' },
+        { relation_type: 'mentions', target: 'soil_elsewhere' },
+      ],
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    const snaps = snapshotsFromFacts([eventRow, noteRow])
+    expect(snaps[0].entries[0]?.notes).toBe('via edges')
+  })
+
+  it('note linkage falls through the idioms in order — an unmatched task_source_id defers to the legacy inline edge', () => {
+    const eventRow: ReplicaRecord = {
+      uuid: 'soil_evt7',
+      kind: 'fact',
+      type: 'Event',
+      data: { source_id: 'abcd1234-4d5a-4e6f-8000-00000000aa07', title: 'legacy event', kind: 'task' },
+      metadata: { source: 'tada', day: '2026-12-14', status: 'completed', resolved_at: naiveToUtcIso('2026-12-14T10:00', 'Asia/Singapore') },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    // task_source_id names an event that is NOT in the walked set (its
+    // chunk has not arrived) — idiom 2 misses, the legacy inline edge (a
+    // contained_by-typed target preferred) links the note instead.
+    const noteRow: ReplicaRecord = {
+      uuid: 'soil_note7',
+      kind: 'fact',
+      type: 'Note',
+      data: {
+        description: 'via legacy inline',
+        relations: [{ relation_type: 'contained_by', target: 'soil_evt7' }],
+      },
+      metadata: { source: 'tada', day: '2026-12-14', task_source_id: 'abcd1234-4d5a-4e6f-8000-00000000dead' },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    const snaps = snapshotsFromFacts([eventRow, noteRow])
+    expect(snaps[0].entries[0]?.notes).toBe('via legacy inline')
+  })
+
+  it('note linkage prefers record.relations over the older idioms when several are present', () => {
+    const eventA: ReplicaRecord = {
+      uuid: 'soil_evt_a',
+      kind: 'fact',
+      type: 'Event',
+      data: { source_id: 'abcd1234-4d5a-4e6f-8000-00000000aaa1', title: 'event a', kind: 'task' },
+      metadata: { source: 'tada', day: '2026-12-14', status: 'completed', resolved_at: naiveToUtcIso('2026-12-14T10:00', 'Asia/Singapore') },
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    const eventB: ReplicaRecord = {
+      ...eventA,
+      uuid: 'soil_evt_b',
+      data: { ...eventA.data, source_id: 'abcd1234-4d5a-4e6f-8000-00000000aaa2', title: 'event b' },
+    }
+    // All three idioms present, pointing at DIFFERENT events: the api edges
+    // (idiom 1) win over the drain-lane metadata and the legacy inline copy.
+    const noteRow: ReplicaRecord = {
+      uuid: 'soil_note_all',
+      kind: 'fact',
+      type: 'Note',
+      data: {
+        description: 'the edges win',
+        relations: [{ relation_type: 'contained_by', target: 'soil_evt_b' }],
+      },
+      metadata: { source: 'tada', day: '2026-12-14', task_source_id: 'abcd1234-4d5a-4e6f-8000-00000000aaa2' },
+      relations: [{ relation_type: 'contained_by', target: 'soil_evt_a' }],
+      created_at: null,
+      updated_at: null,
+      canonical_at: null,
+    }
+    const snaps = snapshotsFromFacts([eventA, eventB, noteRow])
+    const a = snaps[0].entries.find((e) => e.uid === 'abcd1234-4d5a-4e6f-8000-00000000aaa1')
+    const b = snaps[0].entries.find((e) => e.uid === 'abcd1234-4d5a-4e6f-8000-00000000aaa2')
+    expect(a?.notes).toBe('the edges win')
+    expect(b?.notes).toBeUndefined()
   })
 
   it('rows without a day/status contract are skipped (degrade-not-fabricate)', () => {

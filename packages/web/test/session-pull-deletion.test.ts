@@ -266,7 +266,9 @@ describe('sessionPull probe-before-walk', () => {
     expect(localStore.memory.snapshots.get(DAY)?.entries.length).toBe(2)
 
     // Second pull, unchanged Core: three one-row probes, NO walk, no apply,
-    // no invalidation — memory untouched.
+    // no invalidation — memory untouched. (This mock carries no delta
+    // fields, so no cursor stamp ever forms: the quiet tick is the P3
+    // probe-gate alone.)
     calls.length = 0
     const outcome2 = await sessionPull()
     expect(outcome2.probeSkipped).toBe(true)
@@ -308,9 +310,10 @@ describe('sessionPull probe-before-walk', () => {
       }),
     )
     await expect(sessionPull()).rejects.toThrow()
-    // P2 rode out the death with the full retry budget: 3 probes + the
-    // walk's Task page attempted 4 times (initial + 3 retries)
-    expect(mgCalls).toBe(7)
+    // P2 rode out the death with the full retry budget: 5 probes (three
+    // P3 freshness + two sentinel seq harvests) + the walk's Task page
+    // attempted 4 times (initial + 3 retries)
+    expect(mgCalls).toBe(9)
     const { storage } = sessionLane()
     // no stamp: a killed walk is NOT a truth snapshot
     expect(await storage.getMeta('last-walk-probe')).toBeUndefined()
@@ -347,7 +350,8 @@ describe('wireCompanionTriggers interval', () => {
       // Tick 1 (t=60s): the pull walks (no stamp yet) — probes + full walk.
       await vi.advanceTimersByTimeAsync(60_000)
       await vi.waitFor(() => {
-        expect(calls.filter((b) => b['count'] === 1).length).toBe(3) // the probe ran
+        // the pull ran (3 P3 probes + 2 sentinel seq harvests — all one-row)
+        expect(calls.filter((b) => b['count'] === 1).length).toBe(5)
         expect(calls.some((b) => b['target_type'] === 'fact' && b['count'] === 100)).toBe(true) // and walked
       })
       // Ticks 2-3 (t=120s, 180s): unchanged Core → probe-only pulls.

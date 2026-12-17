@@ -33,8 +33,13 @@ import {
   buildFactPairEffect,
   type OutboxEffect,
   type OutboxFlushSummary,
+  type ReplicaChunk,
+  type ReplicaDeltaCursors,
+  type ReplicaDeltaSummary,
   type ReplicaProbe,
   type ReplicaRecord,
+  type ReplicaRefreshSummary,
+  type ReplicaWalkTotals,
 } from '@memogarden/appkit/session'
 import type { Item, Snapshot, SnapshotEntry } from '@tada/core'
 
@@ -369,23 +374,24 @@ export async function enqueueEffects(effects: OutboxEffect[]): Promise<void> {
 
 /** Build snapshot days from the replica's Event/Note facts. A completed or
  *  cancelled occurrence (metadata.status, metadata.day) becomes a snapshot
- *  entry on that day; a Note rides along as the entry's notes. Wireframe
- *  scope: past-day done rails reflect completed history; no view rebuilds. */
+ *  entry on that day; a Note rides along as the entry's notes. Note → Event
+ *  linkage resolves through three idioms in order (F fold-in, spec item 10 —
+ *  see {@link noteTargetEventUuid}). Wireframe scope: past-day done rails
+ *  reflect completed history; no view rebuilds. */
 export function snapshotsFromFacts(rows: ReplicaRecord[]): Snapshot[] {
   const events = rows.filter((r) => r.kind === 'fact' && r.type === 'Event')
+  const eventBySourceId = new Map<string, ReplicaRecord>()
+  for (const event of events) {
+    const sourceId = event.data['source_id']
+    if (typeof sourceId === 'string') eventBySourceId.set(sourceId, event)
+  }
   const noteByEvent = new Map<string, string>()
   for (const row of rows) {
     if (row.kind !== 'fact' || row.type !== 'Note') continue
-    const relations = row.data['relations']
-    const containedBy =
-      Array.isArray(relations)
-        ? relations
-            .filter((r) => r !== null && typeof r === 'object')
-            .map((r) => (r as Record<string, unknown>)['target'])
-            .find((t): t is string => typeof t === 'string')
-        : undefined
     const description = row.data['description']
-    if (containedBy && typeof description === 'string') noteByEvent.set(containedBy, description)
+    if (typeof description !== 'string') continue
+    const target = noteTargetEventUuid(row, eventBySourceId)
+    if (target) noteByEvent.set(target, description)
   }
   const byDay = new Map<string, Snapshot>()
   for (const event of events) {
@@ -421,6 +427,47 @@ export function snapshotsFromFacts(rows: ReplicaRecord[]): Snapshot[] {
   return [...byDay.values()].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
 }
 
+/** The Note → Event linkage, three idioms in resolution order (F fold-in,
+ *  spec item 10). Returns the EVENT's uuid for the `noteByEvent` map, or
+ *  null when no idiom resolves (a note whose event has not arrived yet
+ *  stays unlinked; the accumulated projection re-runs over it when the
+ *  event's chunk lands — cross-chunk note arrival).
+ *
+ *  1. `record.relations` — the api's relation edges (post-F, item 8): the
+ *     Note's `contained_by` edge names its Event's uuid directly.
+ *  2. `metadata.task_source_id` — the drain-lane shape (today's live
+ *     writes): the entry uid, MATCHED against the walked events'
+ *     `data.source_id` (an unmatched id links nothing — degrade, never
+ *     fabricate).
+ *  3. `data.relations` — legacy importer rows that carried the edge inline:
+ *     a `contained_by`-typed target preferred, else the first string target
+ *     (the pre-F behavior verbatim). */
+function noteTargetEventUuid(
+  note: ReplicaRecord,
+  eventBySourceId: Map<string, ReplicaRecord>,
+): string | null {
+  const containedBy = note.relations?.find((edge) => edge.relation_type === 'contained_by')
+  if (containedBy) return containedBy.target
+  const taskSourceId = note.metadata?.['task_source_id']
+  if (typeof taskSourceId === 'string') {
+    const event = eventBySourceId.get(taskSourceId)
+    if (event) return event.uuid
+  }
+  const inline = note.data['relations']
+  if (Array.isArray(inline)) {
+    const targets = inline
+      .filter((r) => r !== null && typeof r === 'object')
+      .map((r) => r as Record<string, unknown>)
+    const typed = targets.find(
+      (r) => r['relation_type'] === 'contained_by' && typeof r['target'] === 'string',
+    )
+    if (typed) return typed['target'] as string
+    const fallback = targets.map((r) => r['target']).find((t): t is string => typeof t === 'string')
+    if (fallback) return fallback
+  }
+  return null
+}
+
 // ============================================================================
 // The pull (refresh) + flush (replay) lanes
 // ============================================================================
@@ -430,14 +477,29 @@ export interface SessionPullOutcome {
   facts: number
   /** Entity rows the adapter could not project (skipped, never invented). */
   skipped: number
-  /** P3: the probe matched the last completed walk's stamp — the full walk
-   *  (and the apply + invalidation with it) was skipped; three one-row
-   *  queries were the whole pull. */
+  /** P3: the probe matched the last completed walk's stamp — no walk (and
+   *  no apply, no invalidation) ran; the one-row probes were the whole
+   *  pull. */
   probeSkipped?: boolean
+  /** P4: the pull's mode when it ran — a delta cursor walk or a full walk. */
+  mode?: 'delta' | 'full'
+  /** P4 delta: the delta answers' vanished drop-list size (the subset the
+   *  replica actually held is in the appkit summary's deleted* arrays). */
+  vanished?: number
 }
 
-/** The session IDB meta key holding the last COMPLETED walk's probe stamp. */
+/** The session IDB meta key holding the last COMPLETED walk's probe stamp
+ *  (the LEGACY-api fallback gate's baseline — delta-era pulls don't touch
+ *  it; a legacy rollback re-baselines it on its first full walk). */
 const PROBE_META_KEY = 'last-walk-probe'
+
+/** P4: the session IDB meta key holding the last delta's per-plane cursors
+ *  (`{entity?, fact?}` — core.change_log / soil.change_log seq). */
+const LAST_SEQ_META_KEY = 'last-walk-seq'
+
+/** P4: the last full walk's live-row totals (the delta safety valve's
+ *  baseline; deltas never learn live totals). */
+const LAST_TOTALS_META_KEY = 'last-walk-totals'
 
 /** Key-order-stamp equality: both sides are constructed by the same
  *  deterministic shape (entityTypes order, facts last), so a stringify
@@ -447,47 +509,109 @@ function probeStampEquals(stored: unknown, probe: ReplicaProbe): boolean {
   return JSON.stringify(stored) === JSON.stringify(probe)
 }
 
+/** A cursor stamp proven present on BOTH planes (the delta contract needs
+ *  a range per plane; assignable to {@link ReplicaDeltaCursors}). */
+interface SaneCursors {
+  entity: number
+  fact: number
+}
+
+/** Shape-check the stored per-plane cursor stamp; the epoch check (cursor
+ *  beyond the server's current MAX = the change_log went backwards → cold
+ *  start) runs against the DELTA PROBE's fresh echoes in sessionPull. */
+function deltaCursorsFrom(stored: unknown): SaneCursors | null {
+  if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) return null
+  const entity = (stored as Record<string, unknown>)['entity']
+  const fact = (stored as Record<string, unknown>)['fact']
+  if (typeof entity !== 'number' || !Number.isFinite(entity) || entity < 0) return null
+  if (typeof fact !== 'number' || !Number.isFinite(fact) || fact < 0) return null
+  return { entity, fact }
+}
+
+/** Shape-check the stored live-row totals (the valve's baseline); absent or
+ *  malformed → no valve. */
+function walkTotalsFrom(stored: unknown): ReplicaWalkTotals | undefined {
+  if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) return undefined
+  const raw = stored as Record<string, unknown>
+  const entitiesRaw = raw['entities']
+  if (entitiesRaw === null || typeof entitiesRaw !== 'object' || Array.isArray(entitiesRaw)) return undefined
+  const entities: Record<string, number> = {}
+  for (const [key, value] of Object.entries(entitiesRaw as Record<string, unknown>)) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) entities[key] = value
+  }
+  const facts = raw['facts']
+  const totals: ReplicaWalkTotals = { entities }
+  if (typeof facts === 'number' && Number.isFinite(facts) && facts >= 0) totals.facts = facts
+  return totals
+}
+
 /** One write-lane pull: /mg refresh (C3 replica) + projection onto the tada
- *  replica as a full replace (stale uids not in the answer are gone —
- *  optimistic pending rows project through and survive). Failures never
- *  blank cached views; MgAuthError propagates to the caller's banner lane.
+ *  replica (full replace on a full walk; incremental upserts + the vanished
+ *  drop list on a delta). Failures never blank cached views; MgAuthError
+ *  propagates to the caller's banner lane.
  *
- *  P3 probe-before-walk: three one-row queries ({total, newestUuid} per
- *  walked query — readly's cheapest-freshness pattern) gate the full walk.
- *  Unchanged Core → the pull IS just the probe (no refresh, no apply, no
- *  invalidation). Changed → the walk runs and only a COMPLETED walk+apply
- *  stamps the probe, so a killed walk leaves the stamp unset and the next
- *  trigger walks again. Probe failure throws (conservative: the caller keeps
- *  its previous state and the next tick retries). A pure in-place entity
- *  amend is invisible to {total, newestUuid} — documented P4 gap; the flush
- *  path's own facts/entity writes move the probe for everything the lane
- *  authors.
+ *  P4 delta-as-probe: with a per-plane cursor stamp (LAST_SEQ_META_KEY), the
+ *  pull's liveness check IS a delta — ONE count-1 delta query per plane
+ *  (`since_seq` = the stamp; every write — in-place entity amends included
+ *  — moves the plane's change_log, so nothing is invisible). Quiet planes
+ *  ride the api's §6(a) empty-range fast path: a VERIFIED-empty answer (no
+ *  rows, no drops, a next_seq echo) advances the stamp to next_seq
+ *  (condition b — the tick examined every change through it) and applies
+ *  nothing: no chip, no invalidation, two queries and done. A changed
+ *  plane's probe answer IS the delta pull's first page — the pull continues
+ *  from it fused (no repeated first fetch) through the SAME progressive
+ *  apply path (chunks through onChunk); the vanished drop list maps to
+ *  deletedItems/deletedSeries (P1's mapping) and whole-day re-projections
+ *  for vanished facts; the safety valve (a delta beyond half the stamped
+ *  live totals) routes into the full walk's exact post-conditions.
  *
- *  UX-P8 progressive hydration: the walk now RENDERS AS IT WALKS. Each
- *  durable chunk the replica emits (entity type put / fact-journal flush)
- *  is applied to the visible store while the walk is still running — the
+ *  A probe answer without a next_seq echo (a LEGACY api never carries the
+ *  delta fields — it can never read as quiet), an EPOCH mismatch (a plane's
+ *  echo BELOW its stamp: the server's change_log went backwards — a
+ *  re-seeded instance — and a delta would silently skip the replayed
+ *  range), or no stamp at all drops to the cold-start path: the P3 probe
+ *  (three one-row {total, newestUuid} queries — the legacy gate; unchanged
+ *  stamp → probe-skip) then a per-plane seq harvest (sentinel delta queries
+ *  — taken BEFORE the walk: anything landing mid-walk re-delivers through
+ *  the next delta, never a skip) and the full walk. Stamps land only after
+ *  a COMPLETED walk+apply — a killed walk leaves them unset and the next
+ *  tick re-walks. Probe failure throws (conservative: the caller keeps its
+ *  previous state and the next tick retries).
+ *
+ *  UX-P8 progressive hydration: the walk RENDERS AS IT WALKS. Each durable
+ *  chunk the replica emits (entity type put / fact-journal flush) is
+ *  applied to the visible store while the walk is still running — the
  *  server already delivers facts newest-first (`realized_at DESC`; entities
  *  `created_at DESC`), so today's days populate first and the deep importer
  *  backfill trails. A walk the phone's lifecycle kills mid-journal keeps
  *  every ALREADY-APPLIED day on screen (no deletions, no stamp — the next
  *  tick re-walks and converges). Walk progress rides the store's
- *  `walkProgress` for the status chip; the chip state clears in a `finally`
- *  (success or failure), while the applied days persist. */
+ *  `walkProgress` for the status chip ('hydrating N days · a/b' for full
+ *  walks, 'syncing N changes' for deltas); the chip state clears in a
+ *  `finally` (success or failure), while the applied days persist. */
 export async function sessionPull(): Promise<SessionPullOutcome> {
   const { replica, storage } = sessionLane()
-  const probe = await replica.probe()
-  if (probeStampEquals(await storage.getMeta(PROBE_META_KEY), probe)) {
-    return { entities: 0, facts: 0, skipped: 0, probeSkipped: true }
-  }
-  const factsTotal = typeof probe.facts?.total === 'number' ? probe.facts.total : null
-  // Walk-scoped progressive state. A day's rows can straddle chunk
-  // boundaries, so each fact chunk re-projects the ACCUMULATED fact rows and
-  // applies only the days whose day-snapshot changed — the whole-day replace
-  // semantics of applySyncPull(full:false) stay correct and monotone. The
-  // per-day signature is the projected entries JSON: entry count, uid set,
-  // order, and Note-attached notes all move it (cheap; days are small).
+  const storedCursors = deltaCursorsFrom(await storage.getMeta(LAST_SEQ_META_KEY))
+  let factsTotal: number | null = null
+  // The chip follows the MODE actually being walked — a delta that trips
+  // the safety valve mid-flight becomes a full walk, chip included.
+  let chipMode: 'full' | 'delta' = storedCursors !== null ? 'delta' : 'full'
+  // Walk-scoped progressive state (FULL walks): a day's rows can straddle
+  // chunk boundaries, so each fact chunk re-projects the ACCUMULATED fact
+  // rows and applies only the days whose day-snapshot changed — the
+  // whole-day replace semantics of applySyncPull(full:false) stay correct
+  // and monotone. (Delta pulls project from the replica's journal instead —
+  // see projectAndApplyFacts.) The per-day signature is the projected
+  // entries JSON: entry count, uid set, order, and Note-attached notes all
+  // move it (cheap; days are small).
   const accumulatedFacts: ReplicaRecord[] = []
   const appliedDaySignatures = new Map<string, string>()
+  // P4 delta chip counter: rows applied + vanished dropped so far.
+  let changesApplied = 0
+
+  const raiseDeltaChip = (phase: 'entities' | 'facts'): void => {
+    localStore.setWalkProgress({ mode: 'delta', phase, factsApplied: 0, factsTotal: null, daysHydrated: 0, changesApplied })
+  }
 
   const applyEntityChunk = async (type: string, records: ReplicaRecord[]): Promise<void> => {
     const items: Item[] = []
@@ -500,6 +624,12 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
       if (!item) continue
       if (type === 'Recurrence') series.push(item)
       else items.push(item)
+    }
+    if (chipMode === 'delta') {
+      // A delta has no end-of-walk full re-projection: the chip counts the
+      // changes as their chunks land.
+      changesApplied += records.length
+      raiseDeltaChip('entities')
     }
     if (items.length === 0 && series.length === 0) return
     const changed = await localStore.applySyncPull({
@@ -519,28 +649,48 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     if (changed) invalidateReadQueries()
   }
 
-  const applyFactChunk = async (records: ReplicaRecord[]): Promise<void> => {
-    accumulatedFacts.push(...records)
-    const snapshots = snapshotsFromFacts(accumulatedFacts)
+  const projectAndApplyFacts = async (): Promise<void> => {
+    // The projection SOURCE is mode-critical: a full walk's accumulated
+    // journal grows to the whole answer (the killed-walk partial-days
+    // property rides it), but a DELTA's accumulated set is only the CHANGED
+    // rows — projecting shared days from it would wipe untouched entries.
+    // A delta therefore projects from the replica's CURRENT fact journal
+    // (the appkit walk puts chunks + deletes vanished rows there), so every
+    // interim projection is already convergence-shaped.
+    const source =
+      chipMode === 'delta' ? (await replica.all()).filter((r) => r.kind === 'fact') : accumulatedFacts
+    const snapshots = snapshotsFromFacts(source)
     const changedDays: Snapshot[] = []
     const changedSignatures = new Map<string, string>()
     for (const snap of snapshots) {
       const signature = JSON.stringify(snap.entries)
-      if (appliedDaySignatures.get(snap.date) === signature) continue
+      if (chipMode === 'delta') {
+        // Diff against the UI store itself: a delta touches few rows, so
+        // most days already hold exactly the projected entries — re-applying
+        // them would rewrite the whole journal per chunk.
+        const current = localStore.memory.snapshots.get(snap.date)
+        if (current && JSON.stringify(current.entries) === signature) continue
+      } else if (appliedDaySignatures.get(snap.date) === signature) {
+        continue
+      }
       changedSignatures.set(snap.date, signature)
       changedDays.push(snap)
     }
-    const daysHydrated = new Set(
-      accumulatedFacts
-        .map((r) => r.metadata?.['day'])
-        .filter((day): day is string => typeof day === 'string'),
-    ).size
-    localStore.setWalkProgress({
-      phase: 'facts',
-      factsApplied: accumulatedFacts.length,
-      factsTotal,
-      daysHydrated,
-    })
+    if (chipMode === 'delta') {
+      raiseDeltaChip('facts')
+    } else {
+      const daysHydrated = new Set(
+        source
+          .map((r) => r.metadata?.['day'])
+          .filter((day): day is string => typeof day === 'string'),
+      ).size
+      localStore.setWalkProgress({
+        phase: 'facts',
+        factsApplied: source.length,
+        factsTotal,
+        daysHydrated,
+      })
+    }
     if (changedDays.length === 0) return
     const changed = await localStore.applySyncPull({
       type: 'sync',
@@ -563,16 +713,21 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     if (changed) invalidateReadQueries()
   }
 
-  localStore.setWalkProgress({ phase: 'entities', factsApplied: 0, factsTotal, daysHydrated: 0 })
-  try {
-    const summary = await replica.refresh({
-      onChunk: (chunk) =>
-        chunk.kind === 'entity' ? applyEntityChunk(chunk.type, chunk.records) : applyFactChunk(chunk.records),
-    })
-    const rows = await replica.all()
+  const applyFactChunk = async (records: ReplicaRecord[]): Promise<void> => {
+    if (chipMode !== 'delta') accumulatedFacts.push(...records)
+    else changesApplied += records.length
+    await projectAndApplyFacts()
+  }
+
+  const onChunk = (chunk: ReplicaChunk): void | Promise<void> =>
+    chunk.kind === 'entity' ? applyEntityChunk(chunk.type, chunk.records) : applyFactChunk(chunk.records)
+
+  /** The completed walk's converged entity projection (the full walk's end
+   *  apply + the delta path's chunk-apply-error heal share it). */
+  const projectEntityRows = (rows: ReplicaRecord[]): { items: Item[]; series: Item[]; skipped: number } => {
     const items: Item[] = []
     const series: Item[] = []
-    let skipped = summary.skipped
+    let skipped = 0
     for (const row of rows) {
       if (row.kind !== 'entity') continue
       const item = row.type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
@@ -583,6 +738,17 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
       if (row.type === 'Recurrence') series.push(item)
       else items.push(item)
     }
+    return { items, series, skipped }
+  }
+
+  const finishFullWalk = async (
+    summary: ReplicaRefreshSummary,
+    seq: ReplicaDeltaCursors,
+    probeStamp?: ReplicaProbe,
+  ): Promise<SessionPullOutcome> => {
+    const rows = await replica.all()
+    const { items, series, skipped: projectedSkipped } = projectEntityRows(rows)
+    let skipped = summary.skipped + projectedSkipped
     const snapshots = snapshotsFromFacts(rows)
     // P1 deletion propagation: the completed walk IS the truth snapshot — the
     // replica rows it found absent are retired/deleted in Core (and already
@@ -614,14 +780,185 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     })
     invalidateReadQueries()
     // Stamp AFTER the completed walk + apply: a killed walk (or a failed
-    // apply) leaves the previous stamp, so the next trigger walks again.
-    await storage.setMeta(PROBE_META_KEY, probe)
-    return { entities: items.length + series.length, facts: summary.facts, skipped }
+    // apply) leaves the previous stamps, so the next trigger walks again.
+    // P4: the per-plane cursors are the PRE-WALK seq harvest — measured
+    // before the walk's first page, so every mid-walk write has seq above
+    // them and re-delivers through the next delta (a post-walk MAX could
+    // stamp away a write the pagination race skipped). An empty harvest
+    // (legacy api — no echo) stamps nothing: the legacy gate below owns
+    // quiet ticks instead.
+    if (seq.entity !== undefined || seq.fact !== undefined) {
+      await storage.setMeta(
+        LAST_SEQ_META_KEY,
+        {
+          ...(seq.entity !== undefined ? { entity: seq.entity } : {}),
+          ...(seq.fact !== undefined ? { fact: seq.fact } : {}),
+        },
+      )
+    }
+    // The valve's live-totals baseline (deltas never learn live totals).
+    if (summary.totals) {
+      await storage.setMeta(LAST_TOTALS_META_KEY, summary.totals)
+    }
+    // The P3 stamp — the LEGACY-api fallback gate's baseline only; delta-era
+    // ticks never consult it, and a legacy rollback re-baselines it on its
+    // first full walk. The valve fallback (which runs mid-delta, probeless)
+    // passes no stamp and leaves it untouched.
+    if (probeStamp) {
+      await storage.setMeta(PROBE_META_KEY, probeStamp)
+    }
+    return { entities: items.length + series.length, facts: summary.facts, skipped, mode: 'full' }
+  }
+
+  const finishDeltaWalk = async (
+    summary: ReplicaDeltaSummary,
+    walked: ReplicaDeltaCursors,
+  ): Promise<SessionPullOutcome> => {
+    // P1's deletedItems/deletedSeries mapping, delta edition: the replica
+    // rows the delta DELETED (Core's vanished drop list) leave the UI store
+    // too — applySyncPull honors the deletion arrays under full:false.
+    const deletedItems: string[] = []
+    const deletedSeries: string[] = []
+    for (const row of summary.deletedEntities) {
+      const uid = row.data['source_id']
+      if (typeof uid !== 'string' || uid.length === 0) continue
+      if (row.type === 'Recurrence') deletedSeries.push(uid)
+      else deletedItems.push(uid)
+    }
+    if (deletedItems.length > 0 || deletedSeries.length > 0) {
+      const changed = await localStore.applySyncPull({
+        type: 'sync',
+        full: false,
+        items: [],
+        series: [],
+        snapshots: [],
+        deletedItems,
+        deletedSeries,
+        syncCursor: 0,
+        dbEpoch: 'session-lane',
+        hasMore: false,
+        nextCursor: null,
+        zone: DEFAULT_TADA_ZONE,
+      })
+      if (changed) invalidateReadQueries()
+    }
+    // Vanished facts: their days re-project from the replica's current fact
+    // journal — the appkit walk already deleted those rows there, so the
+    // journal-wide re-projection drops exactly the retired entries (the
+    // whole-day replace semantics, P1-analog) while untouched entries on
+    // shared days survive.
+    if (summary.deletedFacts.length > 0) {
+      await projectAndApplyFacts()
+    }
+    // A failed chunk apply (counted into chunkApplyErrors, the walk
+    // continued) leaves its rows durable in the replica but unapplied here
+    // — heal by re-projecting the converged replica incrementally
+    // (full:false: optimistic pending rows survive; no deletions — the
+    // vanished handling above already ran).
+    if (summary.chunkApplyErrors > 0) {
+      const { items, series } = projectEntityRows(await replica.all())
+      if (items.length > 0 || series.length > 0) {
+        const changed = await localStore.applySyncPull({
+          type: 'sync',
+          full: false,
+          items,
+          series,
+          snapshots: [],
+          deletedItems: [],
+          deletedSeries: [],
+          syncCursor: 0,
+          dbEpoch: 'session-lane',
+          hasMore: false,
+          nextCursor: null,
+          zone: DEFAULT_TADA_ZONE,
+        })
+        if (changed) invalidateReadQueries()
+      }
+    }
+    // Stamp the per-plane cursors (condition b — an empty delta examined
+    // every change through next_seq). Where a plane's pages echoed no
+    // next_seq (legacy), keep the walked cursor — a repeated range
+    // re-applies idempotently.
+    await storage.setMeta(LAST_SEQ_META_KEY, {
+      ...(summary.nextSeq.entity !== undefined ? { entity: summary.nextSeq.entity } : { entity: walked.entity }),
+      ...(summary.nextSeq.fact !== undefined ? { fact: summary.nextSeq.fact } : { fact: walked.fact }),
+    })
+    return {
+      entities: summary.entities,
+      facts: summary.facts,
+      skipped: summary.skipped,
+      mode: 'delta',
+      vanished: summary.vanished,
+    }
+  }
+
+  try {
+    if (storedCursors) {
+      // Delta-as-probe: two count-1 delta queries decide the whole tick.
+      const deltaProbe = await replica.probeDelta(storedCursors)
+      const entity = deltaProbe.entity
+      const fact = deltaProbe.fact
+      const modern = entity.nextSeq !== null && fact !== undefined && fact.nextSeq !== null
+      if (modern) {
+        // EPOCH check: a plane's echo BELOW its stamp means the server's
+        // change_log went backwards (a re-seeded instance) — a delta would
+        // silently skip the replayed range. CLEAR the cursor (no pre-stamp:
+        // a walk killed later this tick must leave nothing that reads as
+        // caught-up) and drop to the cold-start path: unchanged Core skips
+        // at the P3 gate; moved data full-walks, converges, and re-stamps
+        // everything. The stale-high cursor cannot re-detect the epoch
+        // forever — it is gone this tick.
+        const epochReset = entity.nextSeq! < storedCursors.entity || fact!.nextSeq! < storedCursors.fact
+        if (epochReset) {
+          await storage.setMeta(LAST_SEQ_META_KEY, {})
+        } else {
+          if (entity.quiet && fact!.quiet) {
+            // Verified-empty fast-path answers: the tick examined every
+            // change through next_seq — advance the stamp (condition b),
+            // apply nothing, raise no chip, invalidate nothing.
+            await storage.setMeta(LAST_SEQ_META_KEY, { entity: entity.nextSeq!, fact: fact!.nextSeq! })
+            return { entities: 0, facts: 0, skipped: 0, probeSkipped: true }
+          }
+          // Changed plane(s): the probe answer IS the delta's first page —
+          // the pull continues from it fused.
+          const summary = await replica.refreshDelta(storedCursors, {
+            totals: walkTotalsFrom(await storage.getMeta(LAST_TOTALS_META_KEY)),
+            firstPages: { entity, fact },
+            onChunk,
+          })
+          if (summary.mode === 'delta') {
+            return await finishDeltaWalk(summary, storedCursors)
+          }
+          // The safety valve tripped: a complete full walk ran instead — its
+          // post-conditions (full replace, absence reconciliation, stamps
+          // from the pre-fallback harvest riding summary.nextSeq) are
+          // exactly finishFullWalk's.
+          chipMode = 'full'
+          return await finishFullWalk(summary, summary.nextSeq)
+        }
+      }
+      // Legacy-shaped probe answers (no next_seq echo — a legacy api can
+      // never read as quiet) fall through to the P3 gate: without it a
+      // rolled-back api would full-walk on every tick.
+    }
+    const probe = await replica.probe()
+    if (probeStampEquals(await storage.getMeta(PROBE_META_KEY), probe)) {
+      return { entities: 0, facts: 0, skipped: 0, probeSkipped: true }
+    }
+    factsTotal = typeof probe.facts?.total === 'number' ? probe.facts.total : null
+    // The full walk's stamp source, taken BEFORE the walk (see
+    // finishFullWalk): sentinel delta queries answer the per-plane MAX(seq)
+    // through the fast path.
+    const harvest = await replica.seqCursors()
+    chipMode = 'full'
+    localStore.setWalkProgress({ phase: 'entities', factsApplied: 0, factsTotal, daysHydrated: 0 })
+    const summary = await replica.refresh({ onChunk })
+    return await finishFullWalk(summary, harvest, probe)
   } finally {
     // Cleared on success AND failure: a killed walk keeps its applied days
     // visible (that is the UX point) but the walk is over — the chip's
-    // hydrating state must not outlive it. The existing flushSessionLane
-    // catch keeps the error posture; the next tick re-walks.
+    // state must not outlive it. The existing flushSessionLane catch keeps
+    // the error posture; the next tick re-walks.
     localStore.setWalkProgress(null)
   }
 }

@@ -54,6 +54,12 @@ interface StoreListener {
  *  while the companion walk is applying its durable chunks (newest-first) to
  *  the visible store. Null = no walk in progress. */
 export interface WalkProgress {
+  /**
+   * P4: the pull's mode — 'delta' renders the chip as "syncing N changes",
+   * absent/'full' keeps the "hydrating N days" copy (pre-P4 callers never
+   * set it).
+   */
+  mode?: 'full' | 'delta'
   /** Entity types are still walking (`facts` from the first journal flush on). */
   phase: 'entities' | 'facts'
   /** Fact rows applied to the visible store so far (the accumulated chunks). */
@@ -62,6 +68,11 @@ export interface WalkProgress {
   factsTotal: number | null
   /** Distinct `metadata.day`s hydrated so far — the number the chip shows. */
   daysHydrated: number
+  /**
+   * P4 delta mode only: rows applied + vanished dropped so far — the chip's
+   * "syncing N changes" N.
+   */
+  changesApplied?: number
 }
 
 export interface LocalStoreSnapshot {
