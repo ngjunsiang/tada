@@ -1,7 +1,7 @@
 {
   "name": "@tada/adapters",
   "version": "0.2.0",
-  "description": "tada adapters: FileStore over the JSON layout and the tada CLI",
+  "description": "tada adapters: FileStore over the JSON layout, cached store, and the web-push notify engine",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -11,16 +11,12 @@
       "default": "./dist/index.js"
     }
   },
-  "bin": {
-    "tada": "dist/bin/tada.js"
-  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@tada/core": "0.2.0",
-    "commander": "^13",
     "web-push": "^3.6.7"
   },
   "devDependencies": {

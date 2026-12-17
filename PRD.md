@@ -630,6 +630,9 @@ CLI keeps referencing items by uid.
 
 ## 8. CLI
 
+> **RETIRED 2026-12-17** — the CLI was removed with the tada backend;
+> MemoGarden Core is the write-truth. This section is kept as history.
+
 Same store, no server required. Machine-readable output via `--json`; stable
 exit codes. This is also the agent-assisted migration path (see §10).
 

@@ -14,7 +14,6 @@
     "build": "npm run build -w @tada/core && npm run build -w @tada/adapters && npm run build -w @memogarden/appkit && npm run build -w @memogarden/electron-shell-template && npm run build -w @tada/web && npm run build -w @tada/electron",
     "pretest": "node scripts/ensure-built.mjs",
     "test": "npm run test -w @tada/core && npm run test -w @tada/adapters && npm run test -w @memogarden/appkit && npm run test -w @memogarden/electron-shell-template && npm run test -w @tada/electron && npm run test -w @tada/web",
-    "tada": "node packages/adapters/dist/bin/tada.js",
     "electron": "packages/electron/bin/tada-electron.sh",
     "migrate": "node scripts/migrate-tada-store.mjs",
     "verify-migration": "node scripts/verify-tada-migration.mjs",

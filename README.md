@@ -5,9 +5,11 @@ or event — is a calendar-event record; resolved work (done or deliberately
 dropped) lands in immutable daily snapshots; not-yet-done work floats along
 with you day by day. See [PRD.md](PRD.md) for the full product spec.
 
-**Status: v0.2 — core domain + CLI + serve + web/PWA.** Daily-driven since
+**Status: v0.2 — core domain + web app + Electron client.** Daily-driven since
 2026-10-11 (TickTick import complete, zero drift; the user runs it as an
-installed PWA on phone and desktop with web-push reminders). Change history
+installed PWA on phone and desktop with web-push reminders). The tada CLI and
+`tada serve` were retired on 2026-12-17 with the tada backend; tasks are now
+written through MemoGarden Core. Change history
 lives in annotated CalVer tags (`git tag -n`) and the per-tag changelog in
 `.notes/CHANGELOG.md` (local-only); PRD §10 is the decision ledger.
 
@@ -17,19 +19,20 @@ lives in annotated CalVer tags (`git tag -n`) and the per-tag changelog in
 packages/
   core/       @tada/core — pure domain logic: zod schemas, command dispatcher,
               rollover, recurrence (RRULE), search, review, chains. No I/O.
-  adapters/   @tada/adapters — FileStore (JSON on disk), the tada CLI, and
-              `tada serve` (HTTP bridge + web host).
+  adapters/   @tada/adapters — FileStore (JSON on disk), cached store +
+              applied-ops log, and the web-push notify engine shared with
+              the Electron app.
   web/        @tada/web — Vite + React UI: the vertical timeline, review,
               item detail card, search; design tokens + ui/ primitives
               (PRD §7).
-scripts/      sync-ticktick.mjs (manual TickTick sync), backfill-notify.mjs,
-              mock-access-edge.mjs (service-worker regression rig).
+scripts/      sync-ticktick.mjs (manual TickTick sync), backfill-notify.mjs.
 reference/    TickTick export (private, gitignored) for the migration.
 ```
 
-All mutations flow through one command dispatcher in core (PRD §9.2): the CLI
-parses argv into a `Command`, the web UI POSTs `{op, args}` to `tada serve` —
-both render the same `CommandResult`.
+All mutations flow through one command dispatcher in core (PRD §9.2). The
+tada CLI and `tada serve` were retired on 2026-12-17 with the tada backend;
+tasks are written through MemoGarden Core (the platform-hosted webapp via
+the session lane, the Electron app via the Core drain).
 
 ## Setup
 
@@ -39,69 +42,19 @@ npm run build          # all three workspaces
 npm test               # node:test via tsx (core, adapters) + vitest (web)
 ```
 
-The CLI reads/writes `~/.local/share/tada/` by default; set `TADA_HOME` to
-point it anywhere else (tests and experiments use this). Data is plain JSON —
-`items/<uid>.json`, `series/<uid>.json`, `snapshots/<date>.json` — written
-atomically, never deleted.
-
-Run it via `npm run tada -- <command>`, or put it on PATH once (wrapper
-survives rebuilds; no sudo — `npm link` would need it since the global npm
-prefix `/usr/lib` is root-owned on this machine):
-
-```sh
-install -m 755 /dev/null ~/.local/bin/tada && cat > ~/.local/bin/tada <<'EOF'
-#!/bin/sh
-exec node /home/kureshii/ngjunsiang/tada/packages/adapters/dist/bin/tada.js "$@"
-EOF
-```
+The FileStore reads/writes `~/.local/share/tada/` by default; set `TADA_HOME`
+to point it anywhere else (tests and experiments use this). Data is plain
+JSON — `items/<uid>.json`, `series/<uid>.json`, `snapshots/<date>.json` —
+written atomically, never deleted.
 
 ## A tour
 
-```sh
-tada add "Buy milk" --tag errand              # floating: lands in the frame
-tada add "Standup" --kind event --start "tomorrow 09:30"
-tada add "Water plants" --rrule "FREQ=DAILY;INTERVAL=2" --start "2026-10-09 09:00"
-tada add "Book mover" --after <uid>           # follow-on of another item
-
-tada list                                     # frame + today
-tada list --floating | --day YYYY-MM-DD | --all [--tag …] [--json]
-tada schedule <uid> 2026-10-12 09:00          # out of the frame, onto the day
-tada done <uid>                               # task → snapshot entry
-tada done <series-uid>@2026-10-11T09:00       # materializes the occurrence
-tada cancel <uid>                             # task/event → snapshot entry with the don't-do decision (§10.57); a series template → series ends
-tada defer <uid> 2026-11-01                   # hidden until that date
-tada focus <uid>                              # pin to top of the frame
-tada notify <uid> --on                        # web-push reminder at start
-tada tag <uid> add|remove <tag>
-tada followon <uid> --after <pred> | --detach # chain-of-events link
-tada review [date] [--json]                   # what happened / didn't / floated
-
-tada search "garden north"                    # title+notes+tags, live & history
-```
-
-Item refs accept unique uid prefixes (≥4 chars). Series occurrences are
-addressed as `<uid>@<YYYY-MM-DDTHH:MM>`. Same-millisecond batches (imports)
-can share long prefixes — when a ref is ambiguous, use the full uid.
-
-Every item also has a stable web URL: `/i/<uid>` on the serve origin opens
-the web app with that item's detail card (PRD §7.8). The full uuid is the
-stable form for shared links; the detail card's **copy link** button
-produces it.
+Every item also has a stable web URL: `/i/<uid>` under the webapp origin on
+the MemoGarden platform opens the web app with that item's detail card
+(PRD §7.8). The full uuid is the stable form for shared links; the detail
+card's **copy link** button produces it.
 
 ## The web UI
-
-```sh
-npm run build            # builds core, adapters, and the web bundle
-tada serve               # http://127.0.0.1:7427  (--port to change)
-```
-
-`tada serve` hosts the built bundle and `POST /cmd {op, args}` on
-127.0.0.1 — a dumb bridge over the dispatcher (PRD §9.3). While it runs it is
-the single writer: the CLI detects a live server on the same store and proxies
-commands through it; with no server (or a different `TADA_HOME`) the CLI
-writes directly. Reads are cached in the server process and invalidated on
-each write. For live-reload development: `tada serve` + `npm run web:dev`
-(Vite proxies `/cmd` to 7427).
 
 The product view is the **vertical timeline** (PRD §7.1): one scroller where
 position is time — done days receding above the now divider, the **afloat
@@ -124,23 +77,21 @@ the frame's add form from anywhere (PRD §7.7, §7.8).
 ## TickTick sync (transitional, until tada is on mobile)
 
 ```sh
-node scripts/sync-ticktick.mjs        # or the topbar ⟳ ticktick button
+node scripts/sync-ticktick.mjs
 TADA_SYNC_DRY_RUN=1 node scripts/...  # print the plan, write nothing
 TADA_SYNC_NO_PUSH=1 node scripts/...  # pull-only
 ```
 
-There is no schedule — the sync runs when triggered: the topbar **⟳
-ticktick** button (→ `POST /sync/ticktick`, which spawns the same script and
-toasts the counts), or the script directly. TickTick is master. Pull: new
-tasks become items/series (same mapping as the import), edits to open tasks
-mirror in, remote completions mark the tada item done with a snapshot entry,
-and tasks deleted in TickTick are deleted here. Push: checkoffs made in tada
-are completed in TickTick first, so the two agree before pulling. Completed
-history is append-only and never deleted (the CLI cannot enumerate old
-completions anyway); open-task deletion is the one removal path. Idempotent —
-state in `~/.local/share/tada/import/ticktick-map.json` (section `sync`), run
-log in `import/sync-log.jsonl`. A running `tada serve` gets its read cache
-refreshed via `POST /reload` after each run.
+There is no schedule — the sync runs when triggered, by the script directly
+(the Electron app additionally carries an in-app sync). TickTick is master.
+Pull: new tasks become items/series (same mapping as the import), edits to
+open tasks mirror in, remote completions mark the tada item done with a
+snapshot entry, and tasks deleted in TickTick are deleted here. Push:
+checkoffs made in tada are completed in TickTick first, so the two agree
+before pulling. Completed history is append-only and never deleted;
+open-task deletion is the one removal path. Idempotent — state in
+`~/.local/share/tada/import/ticktick-map.json` (section `sync`), run log in
+`import/sync-log.jsonl`.
 
 ### Behaviour worth knowing
 
@@ -152,13 +103,11 @@ refreshed via `POST /reload` after each run.
   with `at` (the check-off, or the don't-do decision) and the notes carrying
   the decision's reasoning; done/cancelled items are frozen.
 - **Imported items (`source: 'ticktick'`) are master-owned** for
-  title/notes/tags: the CLI `tag` op conflicts on them, there is no `edit`
-  command, and the card shows them with a "from ticktick" chip (PRD §10.26).
-  `done`, `schedule`, `defer`, `focus`, `notify` still work.
+  title/notes/tags: the card shows them with a "from ticktick" chip
+  (PRD §10.26).
 - **`when` parsing**: `2026-10-12` (→ 09:00 default), `2026-10-12 14:30`,
   `today` / `tomorrow` / `yesterday`, bare `HH:MM`. Durations: ISO-8601
   (`PT1H`) or shorthand (`90`, `45m`, `1h30m`, `2d`).
-- Exit codes: 0 ok · 1 command error · 2 usage.
 
 ## Electron desktop app (MemoGarden client platform)
 
@@ -255,8 +204,10 @@ adopting a Core-side reset) → an optimistic edit queues a redrain amend that
 viewer-before-flip regression: health omits `apps`, capture surfaces hidden,
 detail mutations inert, ZERO `POST /mg/drain`.
 
-`tada serve` and the web/PWA mode remain in place and unchanged until operator
-cutover.
+`tada serve` was retired with the tada backend on 2026-12-17 (operator
+cutover has happened): the webapp is hosted on the MemoGarden platform
+(`/apps/tada/`) and MemoGarden Core is the write-truth. The Electron desktop
+app remains.
 
 ### Snapshot fact feeder (slice 5.1b)
 
@@ -344,9 +295,5 @@ malformed flip files read as absent (fail-safe).
   millisecond (batch imports share 8–13 char prefixes) — use longer prefixes
   or full uids there, and full uids in durable web links.
 - No recurring-task editing: the series template is view-only (the card
-  renders templates read-only, PRD §7.5); recurrence changes are not a CLI
-  op.
-- Direct file edits (or store surgery like the TickTick import) are invisible
-  to a running `tada serve` until `POST /reload` (or a restart) — the server
-  caches reads.
+  renders templates read-only, PRD §7.5).
 - Default scheduled duration is a fixed 60 min; no config file yet.
