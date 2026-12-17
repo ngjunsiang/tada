@@ -49,6 +49,15 @@ export interface ReplicaRecord {
    * their first replay.
    */
   client_ref?: string
+  /**
+   * F fold-in: the relation edges the api echoed on the row
+   * (`[{relation_type, target}]` — relation edges whose source is this row;
+   * e.g. a Note's `contained_by` edge naming its Event). Present only when
+   * the answer carried the field (post-F api); never synthesized. Rows the
+   * api sends it for but with malformed entries keep only the well-formed
+   * edges.
+   */
+  relations?: Array<{ relation_type: string; target: string }>
 }
 
 /** One full re-pull's tally. */
@@ -81,6 +90,45 @@ export interface ReplicaRefreshSummary {
 }
 
 /**
+ * One delta walk's tally (`refreshDelta`, P4): per walked query only the
+ * change_log range `(since_seq, now]` — `results` upserted, `vanished`
+ * dropped — applied to the replica INCREMENTALLY. A delta is never a truth
+ * snapshot: absence from its answer means nothing, so there is no absence
+ * reconciliation here (that is the full walk's alone); the drop list is
+ * Core's `vanished` answer. Structurally extends
+ * {@link ReplicaRefreshSummary} so callers can treat either walk's summary
+ * uniformly.
+ */
+export interface ReplicaDeltaSummary extends ReplicaRefreshSummary {
+  /**
+   * 'delta' — the cursor range was walked and applied. 'full' — the safety
+   * valve tripped (this delta's rows exceeded half the probe total) or an
+   * in-flight FULL walk was joined: a complete full walk ran instead,
+   * `nextSeq` is empty, and the caller must stamp its cursors from the
+   * probe's `maxSeq` — the full walk's pull-scoped seq snapshot (measured
+   * at the pull's probe; anything landing after it re-delivers through the
+   * next delta and converges by upsert).
+   */
+  mode: 'delta' | 'full'
+  /** Rows upserted (`entities + facts`). */
+  applied: number
+  /**
+   * Vanished (drop-list) uuids across the walked queries — the delta
+   * answers' explicit drop lists in full, whether or not the replica held
+   * the rows (prefix-guarded deletions below are the held subset).
+   */
+  vanished: number
+  /**
+   * Per-plane change_log cursors for the NEXT delta — the MINIMUM
+   * `next_seq` echoed across each plane's pages (a write landing mid-walk
+   * moves the plane's MAX between pages; the minimum re-examines the whole
+   * walked tail next round and can never skip). A plane the walk did not
+   * cover, or whose pages never echoed `next_seq` (legacy api), is absent.
+   */
+  nextSeq: ReplicaDeltaCursors
+}
+
+/**
  * One progressive-hydration emission (UX-P8, "show status as the walk is
  * happening"): the records of ONE durable storage flush, surfaced outward
  * through `refresh({ onChunk })` while the walk is still running. Every
@@ -101,6 +149,29 @@ export interface ReplicaProbeState {
   newestUuid: string | null
 }
 
+/**
+ * Per-plane change_log MAX(seq) (probe-v2): the `entity` plane's
+ * core.change_log cursor and the `fact` plane's soil.change_log cursor.
+ * Null on a plane the server could not answer with a seq (legacy api — no
+ * `next_seq` echo) or the client does not walk (includeFacts false).
+ */
+export interface ReplicaPlaneSeq {
+  entity: number | null
+  fact: number | null
+}
+
+/**
+ * Per-plane change_log cursors for a delta walk: the caller's last-applied
+ * seq per plane. The two planes' change_logs are independent counters, so a
+ * delta is always cursor-per-plane. A plane without a cursor is NOT walked
+ * — the delta contract is "walk the range since your stamp", never "delta
+ * from nothing" (that is what the full walk is for).
+ */
+export interface ReplicaDeltaCursors {
+  entity?: number
+  fact?: number
+}
+
 /** The `probe()` answer: one {@link ReplicaProbeState} per entity type plus
  *  the fact query. Key order is deterministic (entityTypes order), so
  *  `JSON.stringify` comparisons are stable. */
@@ -108,6 +179,18 @@ export interface ReplicaProbe {
   entities: Record<string, ReplicaProbeState>
   /** Present only when the client was constructed with includeFacts. */
   facts?: ReplicaProbeState
+  /**
+   * Probe-v2: per-plane change_log MAX(seq), harvested through ONE extra
+   * one-row delta query per plane whose `since_seq` sits beyond every
+   * possible row — the api's empty-range fast path answers it with
+   * `{results: [], vanished: [], next_seq: MAX(seq)}` without touching
+   * entity/item (one MAX lookup). With `maxSeq` in the stamp, EVERY write
+   * (in-place entity amends included — the UPDATE trigger fires on data
+   * change) moves the stamp and opens a delta pull within one tick; and the
+   * stored delta cursor's epoch is checked against it (cursor beyond the
+   * current MAX = the server's log went backwards → cold start).
+   */
+  maxSeq: ReplicaPlaneSeq
 }
 
 /** A subscribe notification. `keys` empty = coarse invalidation (re-read byType); otherwise the touched row keys. */

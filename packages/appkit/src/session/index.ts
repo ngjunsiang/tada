@@ -6,7 +6,10 @@
  * - {@link CoreReplicaClient} — the replica: hydrate/refresh from `/mg`
  *   queries keyed on GLOBAL uuids from birth, refresh-on-focus/visibility
  *   via injected {@link RefreshTrigger}s, a plain read model
- *   (get/byType/all/subscribe).
+ *   (get/byType/all/subscribe). P4: the probe-v2 stamp carries the
+ *   per-plane change_log seq ({@link ReplicaProbe.maxSeq}) and
+ *   {@link CoreReplicaClient.refreshDelta} walks only the range since the
+ *   caller's cursors — the full walk stays the cold-start path.
  * - {@link OutboxClient} — the write lane: translated effects
  *   (create/edit/fact-pair builders), a crash-safe journal
  *   (persist-before-send / mark-after-ack), idempotent replay through the
@@ -52,7 +55,10 @@ export type {
   RefreshTrigger,
   ReplicaChange,
   ReplicaChunk,
+  ReplicaDeltaCursors,
+  ReplicaDeltaSummary,
   ReplicaKind,
+  ReplicaPlaneSeq,
   ReplicaProbe,
   ReplicaProbeState,
   ReplicaRecord,
