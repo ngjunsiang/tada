@@ -30,7 +30,7 @@ export function SeriesRulePicker({
   if (!parsed) {
     return (
       <p className="series-rule series-rule--custom">
-        custom rule <code>{rule}</code> — the presets can't express it (edit via CLI)
+        custom rule <code>{rule}</code> — the presets can't express it
       </p>
     )
   }
