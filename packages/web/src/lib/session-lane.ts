@@ -1056,6 +1056,78 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
   }
 }
 
+// ============================================================================
+// Dead letters (operator UX ruling 2026-12-17): a rejected effect is terminal
+// ============================================================================
+
+/**
+ * The drain reject-reason taxonomy, enumerated from the deployed drain
+ * handler (`~/memogarden/memogarden-api/api/handlers/drain.py`, read at
+ * deployed main `b719f17`). Every `rejected` result is a TERMINAL verdict —
+ * a validation or target-resolution failure no retry can fix (transient
+ * failures never enter the journal as rejected: transport death, 5xx, 429
+ * and 401 stay pending and ride the existing replay backoff / auth lane).
+ * Therefore rejected ⇒ dead letter ⇒ inform once, auto-retire, no retry.
+ * Raw drain strings are not user-facing (plain-language ruling); each
+ * family maps to one plain sentence. Verbatim current vocabulary:
+ *
+ * | family    | drain reason (verbatim, parameterized)                                                                                                                                                        | plain copy                           |
+ * |-----------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------|
+ * | dead-target | `amend for unknown internal uuid (no prior drained create)`                                                                                                                                                 | the item it edited no longer exists  |
+ * | dead-target | `amend for unknown global uuid: <uuid>`                                                                                                                                                     | the item it edited no longer exists  |
+ * | dead-target | `unknown global relation target: <target>` (entity AND fact lane)                                                                                                                           | the item it edited no longer exists  |
+ * | ambiguous | `ambiguous source ref: <exc>` (entity adopt + fact adopt)                                                                                                                                     | it matched more than one item        |
+ * | ambiguous | `ambiguous relation target: <exc>` (fact relation adopt)                                                                                                                                      | it matched more than one item        |
+ * | invalid   | payload/shape validation failures — `record must be an object`; `invalid internal_uuid (non-empty string, <=128 chars, no control chars)`; `unknown or non-drainable type: <t> (drainable: …)`; `op must be one of ['create', 'amend'], got <op>`; `payload must be an object`; `payload must not carry the drain-owned 'drain' key`; `payload.refs must be an object`; `payload must not carry the drain-owned refs.<app_id> mapping key`; `<client_created_at\|client_updated_at> must be an ISO-8601 string`; `payload.relations must be a list`; `payload.relations entries must be objects with a non-empty 'target' string`; `create with a core_-prefixed internal_uuid …`; `type mismatch: entity is <t>, amend as <t>`; `type mismatch: drained as <t>, amend as <t>`; `unknown or non-drainable fact type: <t> …`; `facts are immutable: op must be 'create', got <op> …`; `unknown payload field(s): <k> (allowed: …)`; `payload.data must be an object`; `payload.metadata …` (shape / drain-owned key / refs.<app_id> key / source mismatch); `payload.canonical_at must be an ISO-8601 string`; `fact relations reference soil facts, not core entities: <target>` (the relation-plane mismatch) | the change couldn't be applied to current data |
+ * | unknown   | anything unmapped (incl. a locally-discarded effect's `last_error`)                                                                                                                           | the change couldn't be applied to current data |
+ *
+ * NOT a reject: `relation target not yet drained: <target>` — the handler
+ * answers that as `deferred` (never `rejected`); the record stays queued
+ * and retries on a later flush.
+ */
+
+interface DeadLetterFamily {
+  family: 'dead-target' | 'ambiguous'
+  /** Case-insensitive substring needles into the raw drain reason. */
+  needles: string[]
+  plain: string
+}
+
+const DEAD_LETTER_FAMILIES: DeadLetterFamily[] = [
+  {
+    family: 'dead-target',
+    needles: ['unknown internal uuid', 'unknown global uuid', 'unknown global relation target'],
+    plain: 'the item it edited no longer exists',
+  },
+  {
+    family: 'ambiguous',
+    needles: ['ambiguous'],
+    plain: 'it matched more than one item',
+  },
+]
+
+/** The invalid family AND every unmapped reason share the generic copy. */
+const DEAD_LETTER_GENERIC = "the change couldn't be applied to current data"
+
+/** One raw drain reason → its family's plain copy (case-insensitive
+ *  substring-family matching per the table above). */
+export function plainDeadLetterReason(reason: string): string {
+  const haystack = reason.toLowerCase()
+  for (const fam of DEAD_LETTER_FAMILIES) {
+    if (fam.needles.some((needle) => haystack.includes(needle))) return fam.plain
+  }
+  return DEAD_LETTER_GENERIC
+}
+
+/** The dead-letter chip copy: count-aware, led by the FIRST letter's plain
+ *  reason (the ruled singular/plural shapes). */
+export function deadLetterCopy(reasons: string[]): string {
+  const plain = plainDeadLetterReason(reasons[0] ?? '')
+  return reasons.length <= 1
+    ? `a queued change was dropped — ${plain}`
+    : `${reasons.length} queued changes were dropped — ${plain}`
+}
+
 export interface SessionFlushOutcome {
   flushed: number
   remaining: number
@@ -1066,8 +1138,12 @@ export interface SessionFlushOutcome {
 
 /** One write-lane flush: replay the outbox through the session-drain lane,
  *  then converge the replica from Core. Auth death pauses (status chip +
- *  banner); rejected effects surface in the non-blocking banner and are
- *  never replayed (journal state `rejected`). */
+ *  banner). Rejected effects are DEAD LETTERS (operator UX ruling
+ *  2026-12-17 — rejected is terminal, transient failures never enter the
+ *  journal as rejected): the flush informs once through the dead-letter
+ *  chip lane (plain copy, no retry button; the chip auto-retires the
+ *  letters after 15 s via {@link discardDeadLetters}) and they are never
+ *  replayed (journal state `rejected`). */
 export async function flushSessionLane(): Promise<SessionFlushOutcome> {
   await localStore.ensureReady()
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -1083,13 +1159,17 @@ export async function flushSessionLane(): Promise<SessionFlushOutcome> {
   localStore.setSyncStatus('syncing')
   try {
     const summary: OutboxFlushSummary = await sessionLane().outbox.flush()
-    const rejected = await firstRejected()
-    if (rejected) {
-      localStore.setSyncError(`queued change rejected — ${rejected.reason}`)
+    const letters = await rejectedLetters()
+    if (letters.length > 0) {
+      // The dead-letter lane (ruling 2026-12-17): terminal rejects inform
+      // once in plain language — the chip renders it WITHOUT the retry
+      // button and arms the 15 s auto-retire. Transport-class errors keep
+      // the retryable lane untouched.
+      localStore.setSyncDeadLetter(deadLetterCopy(letters.map((l) => l.reason)))
     } else {
       localStore.setSyncError(null)
     }
-    localStore.setSyncStatus(rejected !== null ? 'error' : (await pendingCount()) > 0 ? 'pending' : 'idle')
+    localStore.setSyncStatus(letters.length > 0 ? 'error' : (await pendingCount()) > 0 ? 'pending' : 'idle')
     // Core truth convergence: refresh right after a flush (mirrors the
     // legacy engine's post-flush pull; failures degrade to the cached view).
     // AUTH DEATH PROPAGATES (C5 fix, E2E S17): a 401 here is the session's
@@ -1098,7 +1178,7 @@ export async function flushSessionLane(): Promise<SessionFlushOutcome> {
     // failures keep the flushed posture; the next focus refreshes again.
     try {
       await sessionPull()
-      if (rejected === null) localStore.setSyncStatus((await pendingCount()) > 0 ? 'pending' : 'idle')
+      if (letters.length === 0) localStore.setSyncStatus((await pendingCount()) > 0 ? 'pending' : 'idle')
     } catch (err) {
       if (isUnauthorized(err) || err instanceof MgAuthError) throw err
       /* keep the flushed posture; the next focus refreshes again */
@@ -1115,7 +1195,7 @@ export async function flushSessionLane(): Promise<SessionFlushOutcome> {
       flushed: summary.applied + summary.replayed,
       remaining: await pendingCount(),
       authExpired: false,
-      ...(rejected ? { rejected } : {}),
+      ...(letters.length > 0 ? { rejected: letters[0] } : {}),
     }
   } catch (err) {
     // An explicit 401 from the platform (appkit's PlatformHttpError carries
@@ -1152,13 +1232,37 @@ async function pendingCount(): Promise<number> {
   return (await sessionLane().outbox.pending()).length
 }
 
-async function firstRejected(): Promise<{ effect_id: string; reason: string } | null> {
+/** Every unsettled dead letter (journal state `rejected`), seq order, with
+ *  the entry's RAW drain reason (`results`' rejected reason, else the
+ *  `last_error` the local rollback stamped, else the bare verdict).
+ *  Discarded letters — already retired by {@link discardDeadLetters} — are
+ *  not enumerated again, so a later flush raises nothing. */
+async function rejectedLetters(): Promise<Array<{ effect_id: string; reason: string }>> {
+  const letters: Array<{ effect_id: string; reason: string }> = []
   for (const entry of await sessionLane().outbox.entries()) {
     if (entry.state !== 'rejected') continue
     const reason = entry.results?.find((r) => r.status === 'rejected')?.reason ?? entry.last_error ?? 'rejected'
-    return { effect_id: entry.effect_id, reason }
+    letters.push({ effect_id: entry.effect_id, reason })
   }
-  return null
+  return letters
+}
+
+/**
+ * Retire the dead letters — what the dead-letter chip's × dismiss calls
+ * early and its 15 s timer calls (operator UX ruling 2026-12-17: rejected
+ * effects are terminal; nothing is gained by keeping them). Discards every
+ * rejected journal entry (`outbox.discardRejected()`), then — when the
+ * dead-letter state is still the one showing — clears it and re-evaluates
+ * the pending posture. If a transport-class error replaced the display in
+ * the meantime (a flush raced the timer), the discard STILL ran (retire the
+ * change) but that error keeps its lane and the status is left alone.
+ * Idempotent.
+ */
+export async function discardDeadLetters(): Promise<void> {
+  await sessionLane().outbox.discardRejected()
+  if (localStore.snapshotState().syncErrorKind !== 'dead-letter') return
+  localStore.setSyncError(null)
+  localStore.setSyncStatus((await pendingCount()) > 0 ? 'pending' : 'idle')
 }
 
 /** The webapp pull entry point (boot + comeback triggers, via companion.ts):

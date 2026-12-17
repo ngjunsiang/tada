@@ -320,7 +320,10 @@ export interface OutboxEffect {
  * sent/acked pair (§7.5 discipline): the entry is PERSISTED before its
  * records go on the wire (`sent` marked pre-POST) and settled only after
  * the ack is in hand. A crash anywhere replays `pending`/`sent` entries
- * idempotently; `rejected` entries are kept, flagged, and never replayed.
+ * idempotently; `rejected` entries are kept, flagged, and never replayed;
+ * `discarded` entries are retired rejected letters (dead-letter ruling,
+ * 2026-12-17 — see {@link OutboxClient.discardRejected}): kept in storage
+ * for observability, excluded from rejected enumeration, never replayed.
  */
 export interface OutboxJournalEntry {
   /**
@@ -332,7 +335,14 @@ export interface OutboxJournalEntry {
   /** Monotonic enqueue order — send order within a flush and replay order. */
   seq: number
   kind: OutboxEffectKind
-  state: 'pending' | 'sent' | 'applied' | 'rejected'
+  /**
+   * Journal state machine: `pending` → `sent` → `applied` | `rejected`;
+   * `pending` → `rejected` (the local rollback, `discardPending`);
+   * `rejected` → `discarded` (the dead-letter retire, `discardRejected`).
+   * Every terminal state (`applied`/`rejected`/`discarded`) is settled
+   * history — never replayed, never re-enqueued.
+   */
+  state: 'pending' | 'sent' | 'applied' | 'rejected' | 'discarded'
   /** The translated records, verbatim as sent — crash replay re-sends exactly these. */
   records: DrainRecord[]
   enqueued_at: string

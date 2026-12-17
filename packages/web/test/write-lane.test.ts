@@ -449,7 +449,7 @@ describe('flushSessionLane — replay, offline, auth pause', () => {
     expect(wire.drainBodies.length).toBe(1)
   })
 
-  it('rejected effects surface in the non-blocking banner and are never replayed', async () => {
+  it('rejected effects surface once as dead letters (dead-letter lane, plain copy) and are never replayed', async () => {
     const wire = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
     vi.stubGlobal('fetch', wire.fetchMock)
     setWriteLaneForTests(true)
@@ -471,17 +471,22 @@ describe('flushSessionLane — replay, offline, auth pause', () => {
     )
     await queueMutation({ op: 'add', args: { title: 'doomed' } })
     await triggerFlush()
+    // dead-letter lane (ruling 2026-12-17): unmapped reason → the generic
+    // plain copy — NOT the retryable error lane, NOT raw drain strings
     const state = localStore.snapshotState()
-    expect(state.syncError).toContain('rejected')
+    expect(state.syncErrorKind).toBe('dead-letter')
+    expect(state.syncError).toBe("a queued change was dropped — the change couldn't be applied to current data")
     const journal = await sessionLane().outbox.entries()
     expect(journal[0]?.state).toBe('rejected')
-    // never replayed: a healthy wire still has nothing queued
+    // never replayed: a healthy wire still has nothing queued; the letter
+    // is not yet discarded, so its state re-raises (inform until retired)
     const second = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
     vi.stubGlobal('fetch', second.fetchMock)
     second.wire.queryAnswers.push({ ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
     await triggerFlush()
     expect(second.wire.drainBodies.length).toBe(0)
-    expect(localStore.snapshotState().syncError).toContain('rejected')
+    expect(localStore.snapshotState().syncErrorKind).toBe('dead-letter')
+    expect(localStore.snapshotState().syncError).toContain('dropped')
   })
 
   it('a successful flush converges the replica from Core (projection incl. optimistic rows)', async () => {

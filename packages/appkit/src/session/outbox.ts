@@ -32,7 +32,9 @@
  * (`pending`), marked `sent` BEFORE the POST, settled only after the ack —
  * a crash anywhere replays `pending`/`sent` entries idempotently; zero
  * double-mints, zero losses. `rejected` entries are kept, flagged, and
- * never replayed.
+ * never replayed (they are terminal — transient failures stay replayable);
+ * `discardRejected()` additionally retires them `discarded` once the UI
+ * has informed (the dead-letter ruling, 2026-12-17).
  *
  * Results (mapped/duplicate global uuids) feed back to the REPLICA KEY
  * SPACE: an applied create/fact re-keys its optimistic row from the
@@ -405,10 +407,16 @@ export class OutboxClient {
       effect.kind === 'entity-edit'
         ? null // every edit is a distinct LWW event
         : await this.storage.getOutboxEntry(effectIdOf(effect))
-    if (existing && (existing.state === 'applied' || existing.state === 'rejected')) {
+    if (
+      existing &&
+      (existing.state === 'applied' || existing.state === 'rejected' || existing.state === 'discarded')
+    ) {
       // Re-enqueueing an already-settled effect: keep the journal history —
       // the wire replay would be idempotent, but the entry's settled state
       // is the truth of record. Surface instead of silently resetting.
+      // `discarded` counts too: a retired dead letter stays the truth of
+      // record for that identity (the ruling retires the CHANGE, not just
+      // the display).
       throw new AppkitError(
         `effect ${existing.effect_id} is already ${existing.state} — re-enqueueing the identical effect is a caller bug`,
         'effect_already_settled',
@@ -726,7 +734,31 @@ export class OutboxClient {
     return true
   }
 
-  /** The full journal (seq order) — rejected entries are read here. */
+  /**
+   * Retire every `rejected` journal entry as `discarded` — the dead-letter
+   * retire (operator UX ruling 2026-12-17). The class property behind it:
+   * every journal-`rejected` entry is TERMINAL (the drain handler's rejects
+   * are validation/target-resolution verdicts that cannot succeed on a
+   * retry; transient failures never enter the journal as rejected — they
+   * stay pending and ride the replay backoff). So once the dead letter has
+   * informed once, retiring the change itself is the remediation: discarded
+   * entries are never replayed (rejected already weren't), drop out of
+   * rejected enumeration, and stay in storage (observability, tiny).
+   *
+   * Idempotent: `discarded` entries are not re-counted. Returns the number
+   * of entries transitioned by THIS call.
+   */
+  async discardRejected(): Promise<number> {
+    let discarded = 0
+    for (const entry of await this.storage.listOutboxEntries()) {
+      if (entry.state !== 'rejected') continue
+      await this.storage.putOutboxEntry({ ...entry, state: 'discarded' })
+      discarded++
+    }
+    return discarded
+  }
+
+  /** The full journal (seq order) — rejected and discarded entries are read here. */
   entries(): Promise<OutboxJournalEntry[]> {
     return this.storage.listOutboxEntries()
   }

@@ -1440,3 +1440,68 @@ test('discardPending refuses sent, applied, rejected, and unknown entries (retur
   // empty id is a loud caller bug
   await assert.rejects(outbox.discardPending(''), /non-empty effect_id/)
 })
+
+// ============================================================================
+// discardRejected (the dead-letter retire — operator UX ruling 2026-12-17:
+// a journal-rejected effect is terminal, so once the UI has informed the
+// letters are retired: never replayed, excluded from rejected enumeration,
+// kept in storage)
+// ============================================================================
+
+test('discardRejected retires every rejected entry discarded: excluded from pending, kept in the journal, idempotent', async () => {
+  const platform = mockPlatform(undefined)
+  const storage = new InMemorySessionStorage()
+  const { outbox } = makeOutboxHarness(platform, storage)
+  // one doomed effect + one healthy one — the retire must touch ONLY the letters
+  platform.state.forceResults.set('mint-r1', 'rejected')
+  await outbox.enqueue(buildCreateEffect('tada', { internalUuid: 'mint-r1', type: 'Task', data: {} }))
+  await outbox.enqueue(buildCreateEffect('tada', { internalUuid: 'mint-ok', type: 'Task', data: {} }))
+  const summary = await outbox.flush()
+  assert.equal(summary.rejected, 1)
+  assert.equal(summary.applied, 1)
+
+  const discarded = await outbox.discardRejected()
+  assert.equal(discarded, 1)
+  const letter = await storage.getOutboxEntry('entity-create:mint-r1')
+  assert.equal(letter?.state, 'discarded') // marked…
+  assert.equal(letter?.results?.[0]?.reason, 'schema validation: forced') // …with its history retained
+  assert.equal((await storage.getOutboxEntry('entity-create:mint-ok'))?.state, 'applied') // untouched
+  // excluded from pending (the offline backlog) but RETAINED in the journal
+  assert.deepEqual(await outbox.pending(), [])
+  const journal = await outbox.entries()
+  assert.equal(journal.length, 2)
+  assert.deepEqual(journal.map((e) => e.state), ['discarded', 'applied'])
+  // idempotent: the second call re-counts nothing
+  assert.equal(await outbox.discardRejected(), 0)
+  // an empty journal of rejects answers 0 without touching storage
+  assert.equal((await outbox.entries()).length, 2)
+})
+
+test('a discarded entry never replays and is untouched by later flushes; re-enqueueing the identical effect stays a loud caller bug', async () => {
+  const platform = mockPlatform(undefined)
+  const { outbox, storage } = makeOutboxHarness(platform, new InMemorySessionStorage())
+  platform.state.forceResults.set('mint-r2', 'rejected')
+  await outbox.enqueue(buildCreateEffect('tada', { internalUuid: 'mint-r2', type: 'Task', data: {} }))
+  await outbox.flush()
+  assert.equal(await outbox.discardRejected(), 1)
+  const before = await storage.getOutboxEntry('entity-create:mint-r2')
+
+  // a later flush (new traffic) replays ONLY the new pending entry — the
+  // discarded letter is not on the wire and its row is byte-identical
+  await outbox.enqueue(buildCreateEffect('tada', { internalUuid: 'mint-later', type: 'Task', data: {} }))
+  const summary = await outbox.flush()
+  assert.equal(summary.replayed, 0) // `sent`-count only; the letter is not even considered
+  assert.equal(summary.applied, 1)
+  assert.equal(platform.drainBodies().length, 2)
+  const sentInternals = platform.drainBodies()[1].records.map((r: DrainRecord) => r.internal_uuid)
+  assert.deepEqual(sentInternals, ['mint-later'])
+  const after = await storage.getOutboxEntry('entity-create:mint-r2')
+  assert.deepEqual(after, before) // replay never touches discarded entries
+
+  // re-enqueueing the identical (deterministic-id) effect: discarded is a
+  // settled state like applied/rejected — the caller-bug error stands
+  await assert.rejects(
+    outbox.enqueue(buildCreateEffect('tada', { internalUuid: 'mint-r2', type: 'Task', data: {} })),
+    (err: AppkitError) => err.code === 'effect_already_settled' && err.message.includes('discarded'),
+  )
+})

@@ -46,6 +46,16 @@ import { isElectronRuntime, type AppkitStatus } from './electron-bridge.js'
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'pending' | 'auth-expired' | 'error'
 
+/**
+ * Which lane the current `syncError` came from (dead-letter ruling,
+ * 2026-12-17): `retryable` errors are transport-class (the chip's retry
+ * button is meaningful); `dead-letter` errors inform about terminal
+ * `rejected` journal entries (no remediation path — the chip drops the
+ * retry button and auto-retires the letters after 15 s). Meaningful only
+ * while `syncError !== null`.
+ */
+export type SyncErrorKind = 'retryable' | 'dead-letter'
+
 interface StoreListener {
   (): void
 }
@@ -87,6 +97,8 @@ export interface LocalStoreSnapshot {
   syncStatus: SyncStatus
   pendingCount: number
   syncError: string | null
+  /** The syncError's lane ({@link SyncErrorKind}) — retryable vs dead-letter. */
+  syncErrorKind: SyncErrorKind
   /** Non-null while a session-lane walk is progressively applying (UX-P8). */
   walkProgress: WalkProgress | null
 }
@@ -186,6 +198,7 @@ class LocalStoreSingleton {
     syncStatus: 'idle',
     pendingCount: 0,
     syncError: null,
+    syncErrorKind: 'retryable',
     walkProgress: null,
   }
   /** Test hook: pin the dispatch clock so component tests can render items in
@@ -195,6 +208,7 @@ class LocalStoreSingleton {
   syncStatus: SyncStatus = 'idle'
   pendingCount = 0
   syncError: string | null = null
+  syncErrorKind: SyncErrorKind = 'retryable'
   /** UX-P8: walk progress for the status chip (null = no walk in progress). */
   walkProgress: WalkProgress | null = null
   /** Cursor bookkeeping for delta sync. */
@@ -212,6 +226,7 @@ class LocalStoreSingleton {
       syncStatus: this.syncStatus,
       pendingCount: this.pendingCount,
       syncError: this.syncError,
+      syncErrorKind: this.syncErrorKind,
       walkProgress: this.walkProgress,
     }
     for (const fn of this.listeners) fn()
@@ -243,12 +258,29 @@ class LocalStoreSingleton {
     }
   }
 
+  /** Transport-class sync error (retryable lane — the chip keeps its retry button). */
   setSyncError(message: string | null): void {
-    const next = message
-    if (this.syncError !== next) {
-      this.syncError = next
-      if (next !== null && this.syncStatus !== 'auth-expired') this.setSyncStatus('error')
-      if (next === null && this.syncStatus === 'error') this.setSyncStatus('idle')
+    this.setError(message, 'retryable')
+  }
+
+  /**
+   * Dead-letter error (operator UX ruling 2026-12-17): the message renders
+   * through the same sync-error chip state, but the kind marks it terminal —
+   * the chip drops the retry button and auto-retires the letters. Null
+   * clears it exactly like `setSyncError(null)`.
+   */
+  setSyncDeadLetter(message: string | null): void {
+    this.setError(message, 'dead-letter')
+  }
+
+  /** Shared error lane: `setSyncError`'s exact status transitions, plus the kind stamp. */
+  private setError(message: string | null, kind: SyncErrorKind): void {
+    const nextKind: SyncErrorKind = message === null ? 'retryable' : kind
+    if (this.syncError !== message || this.syncErrorKind !== nextKind) {
+      this.syncError = message
+      this.syncErrorKind = nextKind
+      if (message !== null && this.syncStatus !== 'auth-expired') this.setSyncStatus('error')
+      if (message === null && this.syncStatus === 'error') this.setSyncStatus('idle')
       this.emit()
     }
   }
@@ -256,6 +288,7 @@ class LocalStoreSingleton {
   /** User dismissed the error banner — clear it (the next failure re-raises). */
   dismissSyncError(): void {
     this.syncError = null
+    this.syncErrorKind = 'retryable'
     if (this.syncStatus === 'error') this.syncStatus = 'idle'
     this.emit()
   }
@@ -277,17 +310,20 @@ class LocalStoreSingleton {
     this.pendingCount = status.pendingCount
     if (!status.enrolled) {
       this.syncError = null
+      this.syncErrorKind = 'retryable'
       this.syncStatus = 'offline'
       this.emit()
       return
     }
     if (status.lastDrainError) {
       this.syncError = status.lastDrainError.message
+      this.syncErrorKind = 'retryable'
       this.syncStatus = 'error'
       this.emit()
       return
     }
     this.syncError = null
+    this.syncErrorKind = 'retryable'
     this.syncStatus = status.pendingCount > 0 ? 'pending' : 'idle'
     this.emit()
   }
@@ -344,6 +380,7 @@ class LocalStoreSingleton {
     this.dbEpoch = null
     this.pendingCount = 0
     this.syncError = null
+    this.syncErrorKind = 'retryable'
     this.syncStatus = 'idle'
     this.walkProgress = null
     this.seedLock = new Promise<void>((resolve) => {
@@ -550,6 +587,7 @@ class LocalStoreSingleton {
     this.dbEpoch = null
     this.pendingCount = 0
     this.syncError = null
+    this.syncErrorKind = 'retryable'
     this.syncStatus = 'idle'
     this.walkProgress = null
     this.emit()
