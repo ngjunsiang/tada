@@ -20,6 +20,13 @@
  *   installed (standalone) context with the API present, one-off
  *   'tada-flush' wherever the API exists; a missing API or a rejected
  *   register is a silent skip (attempt, never throw).
+ * - P6 entity-change push: the /mg/events SSE stream is the URGENCY lane —
+ *   entity_changed / fact_changed notifications trigger ONE coalesced pull
+ *   (a burst costs exactly one tick; single-flight is the coalescer), the
+ *   'push' reason is never gated (the server said it changed), a dead
+ *   stream never disables liveness (the 60s interval still pulls), a
+ *   closed stream revives on the next comeback, and teardown closes the
+ *   stream.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setWebappModeForTests } from '../src/lib/base.js'
@@ -298,5 +305,199 @@ describe('background-sync registration (UX-P8 slice B)', () => {
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(registration.periodicSync?.register).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+// ============================================================================
+// P6 entity-change push — the SSE stream is the URGENCY lane
+// ============================================================================
+
+/** EventSource double (jsdom has none): records instances + listeners so
+ *  tests drive frames and lifecycle events. ReadyState mimics WHATWG
+ *  (1 connecting/open, 2 closed). */
+class FakeSSE {
+  static readonly instances: FakeSSE[] = []
+  readonly readyState = 1
+  onopen: (() => void) | null = null
+  onerror: (() => void) | null = null
+  readonly listeners = new Map<string, Array<(event: { data: unknown }) => void>>()
+  closed = false
+
+  constructor(readonly url: string) {
+    FakeSSE.instances.push(this)
+  }
+
+  addEventListener(type: string, listener: (event: { data: unknown }) => void): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(listener)
+    this.listeners.set(type, list)
+  }
+
+  close(): void {
+    this.closed = true
+  }
+
+  emit(type: string, data: string): void {
+    for (const listener of this.listeners.get(type) ?? []) listener({ data })
+  }
+}
+
+function stubSSE(): void {
+  FakeSSE.instances.length = 0
+  vi.stubGlobal('EventSource', FakeSSE)
+}
+
+function lastStream(): FakeSSE {
+  expect(FakeSSE.instances.length).toBeGreaterThan(0)
+  return FakeSSE.instances[FakeSSE.instances.length - 1]
+}
+
+/** Poll until the /mg POST count stops moving (pull settled). */
+async function waitForQuiet(mgCalls: unknown[]): Promise<void> {
+  await vi.waitFor(() => expect(mgCalls.length).toBeGreaterThan(0))
+  let stable = mgCalls.length
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    if (mgCalls.length === stable) return
+    stable = mgCalls.length
+  }
+}
+
+describe('P6 entity-change push lane', () => {
+  it('subscribes /mg/events for the P6 vocabulary; teardown closes the stream', () => {
+    stubSSE()
+    const { fetchMock } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    stopTriggers = wireCompanionTriggers()
+    const source = lastStream()
+    expect(source.url).toBe('/mg/events')
+    expect(source.listeners.has('entity_changed')).toBe(true)
+    expect(source.listeners.has('fact_changed')).toBe(true)
+    expect(source.listeners.has('artifact_delta')).toBe(false)
+
+    stopTriggers?.()
+    stopTriggers = null
+    expect(source.closed).toBe(true)
+  })
+
+  it('a notification triggers exactly one pull; a 6-event burst costs exactly one tick more than a lone event (no storm)', async () => {
+    stubSSE()
+    const { fetchMock, mgCalls } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    stopTriggers = wireCompanionTriggers()
+
+    // One notification → one pull (the lane's flush + convergence pull).
+    lastStream().emit('entity_changed', JSON.stringify({ changes: [{ uuid: 'a', seq: 1 }] }))
+    await waitForQuiet(mgCalls)
+    const afterOne = mgCalls.length
+
+    // Six notifications in a burst → still exactly ONE pull more than the
+    // lone event (the burst's first event starts the pull; the rest join
+    // the same single-flight).
+    for (const seq of [2, 3, 4, 5, 6, 7]) {
+      lastStream().emit('fact_changed', JSON.stringify({ changes: [{ uuid: `f${seq}`, seq }] }))
+    }
+    await waitForQuiet(mgCalls)
+    const afterBurst = mgCalls.length
+
+    // And one more lone event prices the warm tick.
+    lastStream().emit('entity_changed', JSON.stringify({ changes: [{ uuid: 'z', seq: 8 }] }))
+    await waitForQuiet(mgCalls)
+    const warmTick = mgCalls.length - afterBurst
+    expect(warmTick).toBeGreaterThan(0)
+    expect(afterBurst - afterOne).toBe(warmTick)
+  })
+
+  it("reason 'push' pulls ungated (SaveData on — the server said it changed)", async () => {
+    const { fetchMock } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+    setConnection({ saveData: true })
+
+    await pullCompanion({ reason: 'push' })
+    expect(fetchMock).toHaveBeenCalled()
+  })
+
+  it('a CLOSED stream never disables liveness — the interval timer still pulls', async () => {
+    stubSSE()
+    const { fetchMock, mgCalls } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+    // Fake timers FIRST so the wiring's setInterval lands on the fake clock.
+    vi.useFakeTimers()
+    stopTriggers = wireCompanionTriggers()
+    // The api refuses the stream (auth death / redeploy) → hard close.
+    const source = lastStream()
+    Object.defineProperty(source, 'readyState', { value: 2, configurable: true })
+    source.onerror?.()
+
+    try {
+      // Step the fake clock until the interval tick's pull chain lands
+      // (each advance flushes the chain's microtasks; the 60 s tick fires
+      // somewhere in the first two dozen steps).
+      for (let i = 0; i < 24 && mgCalls.length === 0; i++) {
+        await vi.advanceTimersByTimeAsync(5_000)
+      }
+      expect(mgCalls.length).toBeGreaterThan(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a comeback revives a closed stream — one fresh subscription, no busy loop', async () => {
+    stubSSE()
+    const { fetchMock } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    stopTriggers = wireCompanionTriggers()
+    expect(FakeSSE.instances.length).toBe(1)
+    const dead = lastStream()
+    Object.defineProperty(dead, 'readyState', { value: 2, configurable: true })
+    dead.onerror?.()
+
+    // The next focus/comeback: revive first, then pull.
+    window.dispatchEvent(new Event('focus'))
+    await vi.waitFor(() => expect(FakeSSE.instances.length).toBe(2))
+    expect(lastStream().url).toBe('/mg/events')
+
+    // A revive is one attempt per comeback, not a retry storm: idling
+    // without focus events creates no further instances.
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(FakeSSE.instances.length).toBe(2)
+  })
+
+  it('a COMPLETED pull re-arms a closed stream — the sign-in recovery lane (boot opens pre-auth)', async () => {
+    stubSSE()
+    const { fetchMock } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    stopTriggers = wireCompanionTriggers()
+    // The boot-time open on a fresh tab is PRE-auth: the api refuses the
+    // stream and EventSource closes hard.
+    const dead = lastStream()
+    Object.defineProperty(dead, 'readyState', { value: 2, configurable: true })
+    dead.onerror?.()
+
+    // The post-login pull (App's onSignedIn → pullCompanion, reason
+    // 'manual') completes → the stream re-arms with the now-live session.
+    await pullCompanion({ reason: 'manual' })
+    await vi.waitFor(() => expect(FakeSSE.instances.length).toBe(2))
+    expect(lastStream().url).toBe('/mg/events')
+    // One attempt per completed pull — not a loop.
+    const count = FakeSSE.instances.length
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(FakeSSE.instances.length).toBe(count)
+  })
+
+  it('a runtime without EventSource wires interval-only liveness (absence is honest)', () => {
+    const { fetchMock } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+    // jsdom has no EventSource and we do NOT stub it in — construction
+    // throws, wiring stays alive, nothing throws out.
+    expect(() => {
+      stopTriggers = wireCompanionTriggers()
+    }).not.toThrow()
+    stopTriggers?.()
+    stopTriggers = null
   })
 })

@@ -17,6 +17,7 @@
  *  never erase the lane's pulled rails. */
 import type { Item } from '@tada/core'
 import { defaultZone } from '@tada/core'
+import { SessionEventStream } from '@memogarden/appkit/session'
 import { isWebappMode } from './base.js'
 import { entityToItem, entityToTemplate, mgQueryAll, MgAuthError } from './mg.js'
 import { authSessionDead } from './session.js'
@@ -25,6 +26,19 @@ import { localStore } from './sync-store.js'
 import { flushSessionLane, webappPull } from './session-lane.js'
 
 let pullInFlight: Promise<void> | null = null
+
+// The P6 push stream (one per tab; wireCompanionTriggers owns its
+// lifecycle — construction, close on teardown). Module-level so a
+// COMPLETED pull can re-arm it: the stream is opened at boot, which on
+// a fresh tab is PRE-auth (401 → EventSource closes hard), and the
+// auth-recovery moments (sign-in, re-focus after re-auth, api redeploy)
+// are exactly the pulls — one revive attempt per completed pull, never a
+// busy loop. `revive()` is a no-op while the stream is live.
+let pushStream: SessionEventStream | null = null
+
+function revivePushStreamAfterPull(): void {
+  pushStream?.revive()
+}
 
 /** How many Core rows were dropped by the adapter's identity gate (skipped,
  *  never invented) — surfaced in tests and diagnostics. */
@@ -83,9 +97,18 @@ async function loadOnce(): Promise<CompanionLoad> {
  *  slice B): the unsupervised 60 s interval tick is GATED by sane defaults
  *  (SaveData / slow connection / low battery — see intervalPullGateSkips),
  *  while every explicit user action (manual/sign-in), a boot, a focus
- *  comeback, or a platform-granted background-sync window pulls
- *  ungated — those are worth spending the walk on by construction. */
-export type PullReason = 'boot' | 'focus' | 'interval' | 'background-sync' | 'sign-in' | 'manual'
+ *  comeback, a platform-granted background-sync window, or a server push
+ *  pulls ungated — those are worth spending the walk on by construction
+ *  ('push' is P6: the /mg/events SSE notification lane; the SERVER said
+ *  something changed, so the pull is the point). */
+export type PullReason =
+  | 'boot'
+  | 'focus'
+  | 'interval'
+  | 'background-sync'
+  | 'sign-in'
+  | 'manual'
+  | 'push'
 
 /**
  * Sane-default gates for the 'interval' reason ONLY. Absent APIs never gate
@@ -149,12 +172,16 @@ export async function pullCompanion(opts: { reason?: PullReason } = {}): Promise
       // and skipped the viewer pull entirely — a fresh-profile companion
       // never fetched, never saw the 401, and never raised the login
       // banner. Caught by E2E S16, pinned by the write-lane routing test.)
-      if ((await webappPull()) === 'lane') return
+      if ((await webappPull()) === 'lane') {
+        revivePushStreamAfterPull()
+        return
+      }
       localStore.setSyncStatus('syncing')
       await loadOnce()
       localStore.setSyncError(null)
       localStore.setSyncStatus('idle')
       invalidateReadQueries()
+      revivePushStreamAfterPull()
     } catch (err) {
       if (err instanceof MgAuthError) {
         // mgQueryAll already raised the LoginPanel banner via the 401 lane
@@ -239,9 +266,40 @@ async function registerBackgroundSync(): Promise<void> {
  *  the page routes them through its own session lane (the worker itself
  *  holds no credentials and no IDB), and (b) the one-shot background-sync
  *  registration attempt. Unknown payloads are ignored; the handlers never
- *  throw into the SW event. */
+ *  throw into the SW event.
+ *
+ *  P6 entity-change push: the /mg/events SSE stream is the URGENCY lane —
+ *  each entity_changed / fact_changed notification (the api names what
+ *  moved: table, uuid, feed seq; never row data) triggers ONE pull with
+ *  reason 'push' (ungated — the server said something changed). Coalescing
+ *  is pullCompanion's single-flight, exactly the pinned design: N events
+ *  in a burst ⇒ one tick, and an event arriving mid-tick joins the
+ *  running tick (whose own delta pass covers it — the walk pages past its
+ *  probe watermark). The event carries no data, so the tick re-reads
+ *  through the app's OWN scoped delta pull — scope visibility is never
+ *  bypassed. The 60 s interval stays the liveness fallback (missed
+ *  events, suspended tabs, gated conditions); EventSource's native retry
+ *  covers transport blips, and a stream the api CLOSED (refused auth —
+ *  notably the boot-time open on a fresh tab is PRE-auth — or a
+ *  redeploy) revives on the next comeback focus AND on the next
+ *  COMPLETED pull (one revive attempt each, never a busy loop). A
+ *  runtime without EventSource (and a failed construction) is a silent
+ *  skip — absence is honest, the interval owns liveness as before. */
 export function wireCompanionTriggers(): () => void {
-  const onComeback = () => void pullCompanion({ reason: 'focus' })
+  try {
+    pushStream = new SessionEventStream({
+      path: '/mg/events',
+      onChange: () => {
+        void pullCompanion({ reason: 'push' }).catch(() => {})
+      },
+    })
+  } catch {
+    pushStream = null // no EventSource here — interval-only liveness
+  }
+  const onComeback = () => {
+    pushStream?.revive()
+    void pullCompanion({ reason: 'focus' })
+  }
   window.addEventListener('online', onComeback)
   document.addEventListener('visibilitychange', onComeback)
   window.addEventListener('focus', onComeback)
@@ -266,6 +324,8 @@ export function wireCompanionTriggers(): () => void {
   void registerBackgroundSync()
   return () => {
     clearInterval(timer)
+    pushStream?.close()
+    pushStream = null
     window.removeEventListener('online', onComeback)
     document.removeEventListener('visibilitychange', onComeback)
     window.removeEventListener('focus', onComeback)

@@ -11,11 +11,15 @@
  * retained on the row so later edits can be addressed back to the
  * internal-uuid form when the record HAS a drain mapping (§5.2 outbox).
  *
- * Liveness is refresh-on-focus/visibility in v1 (no entity-change SSE
- * event exists — the `/mg/events` vocabulary is a closed frozenset): the
- * caller injects {@link RefreshTrigger}s (browser wiring in C4); each
- * trigger emission re-pulls. Paging respects the api's ≤100/page cap
- * (schemas/semantic.py `le=100` — a larger `count` 400s the whole pull).
+ * Liveness triggers are INJECTED ({@link RefreshTrigger}s — browser
+ * wiring in C4; each trigger emission re-pulls): focus/visibility in v1,
+ * and since P6 the entity-change SSE push
+ * ({@link SessionEventStream} — `/mg/events` entity_changed /
+ * fact_changed notifications) — the host wires each notification to a
+ * trigger emission, so server push drives convergence in seconds while
+ * the interval tick stays the liveness fallback. Paging respects the
+ * api's ≤100/page cap (schemas/semantic.py `le=100` — a larger `count`
+ * 400s the whole pull).
  *
  * P4 delta walks restore "pull cost ∝ change, not history": the delta
  * itself is the probe — {@link CoreReplicaClient.probeDelta} issues ONE
