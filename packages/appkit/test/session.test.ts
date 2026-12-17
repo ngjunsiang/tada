@@ -23,6 +23,7 @@ import {
   buildCreateEffect,
   buildEditEffect,
   buildFactPairEffect,
+  buildRetireEffect,
   eventInternalUuid,
   noteInternalUuid,
 } from '../src/session/outbox.js'
@@ -151,6 +152,9 @@ interface MockCoreState {
   mappings: Map<string, string>
   /** global uuid → minted entity row (for amend existence/type checks) */
   entities: Map<string, { uuid: string; type: string; data: Record<string, unknown> }>
+  /** global uuid → RETIRED entity row (include_superseded=False posture:
+   *  amends never see it; a retire replay resolves here as duplicate) */
+  retired: Map<string, { uuid: string; type: string; data: Record<string, unknown> }>
   counter: number
   /** every received request (url, headers, parsed body) */
   received: Array<{ url: string; headers: Record<string, string>; body: any }>
@@ -167,6 +171,7 @@ function makeMockCore(): MockCoreState {
   return {
     mappings: new Map(),
     entities: new Map(),
+    retired: new Map(),
     counter: 0,
     received: [],
     batchSizes: [],
@@ -227,29 +232,65 @@ function handleDrain(state: MockCoreState, body: any): { batch_id: string; resul
       results.push({ internal_uuid: internal, status: 'mapped', global_uuid: global, via: 'mint' })
       continue
     }
-    // op === 'amend': internal-uuid address = refs mapping; global address = existence + type check (C2 contract)
-    let entity: { uuid: string; type: string; data: Record<string, unknown> } | undefined
+    if (rec.op === 'amend') {
+      // op === 'amend': internal-uuid address = refs mapping; global address = existence + type check (C2 contract)
+      let entity: { uuid: string; type: string; data: Record<string, unknown> } | undefined
+      if (internal.startsWith('core_')) {
+        entity = state.entities.get(internal)
+        if (!entity) {
+          results.push({ internal_uuid: internal, status: 'rejected', reason: `amend by unknown global uuid: ${internal}` })
+          continue
+        }
+      } else {
+        const global = state.mappings.get(internal)
+        entity = global ? state.entities.get(global) : undefined
+        if (!entity) {
+          results.push({ internal_uuid: internal, status: 'rejected', reason: `amend for unknown internal uuid (no refs mapping)` })
+          continue
+        }
+      }
+      if (entity.type !== rec.type) {
+        results.push({ internal_uuid: internal, status: 'rejected', reason: `type mismatch: ${rec.type} vs ${entity.type}` })
+        continue
+      }
+      // set-merge (the server applies it; mirror minimally so feedback-then-requery is honest)
+      entity.data = { ...entity.data, ...rec.payload }
+      results.push({ internal_uuid: internal, status: 'mapped', global_uuid: entity.uuid })
+      continue
+    }
+    if (rec.op !== 'retire') {
+      results.push({ internal_uuid: internal, status: 'rejected', reason: `op must be one of ['amend', 'create', 'retire'], got ${String(rec.op)}` })
+      continue
+    }
+    // op === 'retire': resolve like the amend, then handle_forget's
+    // mechanics — a bare tombstone + supersede (the row leaves the live
+    // map; the superseded-aware replay lookup finds it → duplicate).
+    let target: { uuid: string; type: string; data: Record<string, unknown> } | undefined
     if (internal.startsWith('core_')) {
-      entity = state.entities.get(internal)
-      if (!entity) {
-        results.push({ internal_uuid: internal, status: 'rejected', reason: `amend by unknown global uuid: ${internal}` })
+      target = state.entities.get(internal) ?? state.retired.get(internal)
+      if (!target) {
+        results.push({ internal_uuid: internal, status: 'rejected', reason: `retire for unknown global uuid: ${internal}` })
         continue
       }
     } else {
       const global = state.mappings.get(internal)
-      entity = global ? state.entities.get(global) : undefined
-      if (!entity) {
-        results.push({ internal_uuid: internal, status: 'rejected', reason: `amend for unknown internal uuid (no refs mapping)` })
+      target = global ? (state.entities.get(global) ?? state.retired.get(global)) : undefined
+      if (!target) {
+        results.push({ internal_uuid: internal, status: 'rejected', reason: 'retire for unknown internal uuid (no prior drained create)' })
         continue
       }
     }
-    if (entity.type !== rec.type) {
-      results.push({ internal_uuid: internal, status: 'rejected', reason: `type mismatch: ${rec.type} vs ${entity.type}` })
+    if (target.type !== rec.type) {
+      results.push({ internal_uuid: internal, status: 'rejected', reason: `type mismatch: ${rec.type} vs ${target.type}` })
       continue
     }
-    // set-merge (the server applies it; mirror minimally so feedback-then-requery is honest)
-    entity.data = { ...entity.data, ...rec.payload }
-    results.push({ internal_uuid: internal, status: 'mapped', global_uuid: entity.uuid })
+    if (state.retired.has(target.uuid)) {
+      results.push({ internal_uuid: internal, status: 'duplicate', global_uuid: target.uuid })
+      continue
+    }
+    state.entities.delete(target.uuid)
+    state.retired.set(target.uuid, target)
+    results.push({ internal_uuid: internal, status: 'mapped', global_uuid: target.uuid })
   }
   return { batch_id: body.batch_id, results }
 }
@@ -1285,6 +1326,136 @@ test('an amend by an unknown global is rejected loudly (C2 existence check)', as
   const summary = await outbox.flush()
   assert.equal(summary.rejected, 1)
   assert.match(summary.rejects[0].reason, /unknown global/)
+})
+
+// ============================================================================
+// Retire effect (the 2026-12-17 lane-completion slice): the drain verb
+// that ends a Task in Core's own grammar (CONVERSION — Tombstone +
+// supersede), replacing the completion-blind amend.
+// ============================================================================
+
+test('buildRetireEffect: the edit-addressing triple, empty wire payload, fact types rejected', () => {
+  const byRef = buildRetireEffect('tada', {
+    type: 'Task',
+    clientRef: UID,
+    replicaUuid: 'core_task1',
+  })
+  assert.equal(byRef.kind, 'entity-retire')
+  assert.deepEqual(byRef.records[0], {
+    internal_uuid: UID,
+    type: 'Task',
+    op: 'retire',
+    payload: {},
+  })
+  assert.deepEqual(byRef.idempotencyKeys, [UID])
+  assert.deepEqual(byRef.replicaKeys, ['core_task1'])
+
+  const byGlobal = buildRetireEffect('tada', { type: 'Task', targetGlobalUuid: 'core_importerrow' })
+  assert.equal(byGlobal.records[0].internal_uuid, 'core_importerrow')
+  assert.equal(byGlobal.records[0].op, 'retire')
+  assert.deepEqual(byGlobal.replicaKeys, ['core_importerrow'])
+
+  assert.throws(
+    () => buildRetireEffect('tada', { type: 'Task' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildRetireEffect('tada', { type: 'Task', targetGlobalUuid: 'no_prefix' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildRetireEffect('tada', { type: 'Event', targetGlobalUuid: 'core_x' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+})
+
+test('enqueue retire deletes the replica row optimistically (the superseded end state)', async () => {
+  const storage = new InMemorySessionStorage()
+  await storage.putReplicaRecord({
+    uuid: 'core_task1',
+    kind: 'entity',
+    type: 'Task',
+    data: { title: 'Set up Christmas tree', source_id: UID },
+    metadata: null,
+    created_at: null,
+    updated_at: null,
+    client_ref: UID,
+  })
+  const { outbox, changes } = makeOutboxHarness(mockPlatform(undefined), storage)
+  await outbox.enqueue(buildRetireEffect('tada', { type: 'Task', clientRef: UID, replicaUuid: 'core_task1' }))
+  // the float is gone from the replica the moment the effect is queued
+  assert.equal(await storage.getReplicaRecord('core_task1'), null)
+  assert.deepEqual(changes, [{ keys: ['core_task1'], reason: 'optimistic' }])
+})
+
+test('flush settles a retire mapped and feeds NOTHING back (no resurrection synthesis)', async () => {
+  const platform = mockPlatform(undefined)
+  platform.state.mappings.set(UID, 'core_task1')
+  platform.state.entities.set('core_task1', {
+    uuid: 'core_task1',
+    type: 'Task',
+    data: { source_id: UID, title: 'Set up Christmas tree', refs: { tada: UID } },
+  })
+  const storage = new InMemorySessionStorage()
+  await storage.putReplicaRecord({
+    uuid: 'core_task1',
+    kind: 'entity',
+    type: 'Task',
+    data: { source_id: UID, title: 'Set up Christmas tree', refs: { tada: UID } },
+    metadata: null,
+    created_at: null,
+    updated_at: null,
+    client_ref: UID,
+  })
+  const { outbox, changes } = makeOutboxHarness(platform, storage)
+  await outbox.enqueue(buildRetireEffect('tada', { type: 'Task', clientRef: UID, replicaUuid: 'core_task1' }))
+  const summary = await outbox.flush()
+  assert.equal(summary.applied, 1)
+  // the server forgot the row (the mock mirrors include_superseded=False)
+  assert.equal(platform.state.entities.has('core_task1'), false)
+  assert.equal(platform.state.retired.has('core_task1'), true)
+  // no feedback resurrection: the row stays absent, no 'feedback' change fired
+  assert.equal(await storage.getReplicaRecord('core_task1'), null)
+  assert.deepEqual(changes.filter((c) => c.reason === 'feedback'), [])
+  const entries = await outbox.entries()
+  assert.equal(entries[0].state, 'applied')
+  assert.equal(entries[0].results![0].global_uuid, 'core_task1')
+})
+
+test('a retired effect replays idempotently (§7.5 crash window: the server already forgot, the replay answers duplicate)', async () => {
+  const platform = mockPlatform(undefined)
+  platform.state.mappings.set(UID, 'core_task1')
+  platform.state.entities.set('core_task1', {
+    uuid: 'core_task1',
+    type: 'Task',
+    data: { source_id: UID, title: 'x', refs: { tada: UID } },
+  })
+  const { outbox } = makeOutboxHarness(platform, new InMemorySessionStorage())
+  await outbox.enqueue(buildRetireEffect('tada', { type: 'Task', clientRef: UID }))
+  // the batch lands (the forget is applied server-side) and the transport
+  // dies before the ack — the entry stays `sent`, replayable
+  platform.state.dieAfterProcess = true
+  await assert.rejects(outbox.flush(), /kill -9/)
+  assert.equal(platform.state.entities.has('core_task1'), false)
+  assert.equal(platform.state.retired.has('core_task1'), true)
+  // the crash replay re-sends the identical record: the superseded-aware
+  // resolution answers duplicate → the entry settles applied, no error
+  const summary = await outbox.flush()
+  assert.equal(summary.applied, 1)
+  assert.equal(summary.replayed, 1)
+  const entries = await outbox.entries()
+  assert.equal(entries[0].state, 'applied')
+  assert.equal(entries[0].results![0].status, 'duplicate')
+  assert.equal(entries[0].results![0].global_uuid, 'core_task1')
+})
+
+test('a retire on an unknown record is a loud dead letter, never applied', async () => {
+  const platform = mockPlatform(undefined)
+  const { outbox } = makeOutboxHarness(platform, new InMemorySessionStorage())
+  await outbox.enqueue(buildRetireEffect('tada', { type: 'Task', clientRef: 'never-drained' }))
+  const summary = await outbox.flush()
+  assert.equal(summary.rejected, 1)
+  assert.match(summary.rejects[0].reason, /unknown internal uuid/)
 })
 
 // ============================================================================

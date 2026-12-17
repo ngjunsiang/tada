@@ -279,6 +279,27 @@ describe('entityToTemplate — Recurrence entities', () => {
     expect(template!.recurrenceRule).toBeUndefined()
   })
 
+  // --- the series-end stamp (the lane-completion slice, B): a Recurrence
+  // --- ends by STAMPING source_status: 'ended' — project it to cancelled.
+
+  it('maps source_status: ended to a cancelled template (the series-end stamp projection)', () => {
+    const ended = entityToTemplate(recurrenceEntity({ data: { ...recurrenceEntity().data, source_status: 'ended' } }))
+    expect(ended).not.toBeNull()
+    expect(ended!.status).toBe('cancelled')
+    // the stamp rides Task rows harmlessly too (they never carry it —
+    // Tasks end by conversion and never project at all) — but an ended
+    // Task-shaped row, if one ever existed, reads cancelled the same way
+    const taskShaped = entityToItem({ ...recurrenceEntity(), type: 'Task', data: { ...recurrenceEntity().data, source_status: 'ended' } })
+    expect(taskShaped!.status).toBe('cancelled')
+  })
+
+  it('a live template (no stamp, no cancelled status) stays confirmed', () => {
+    expect(entityToTemplate(recurrenceEntity())!.status).toBe('confirmed')
+    // an explicit live-source_status never exists, but any other value
+    // must not flip the status (only the exact 'ended' stamp does)
+    expect(entityToTemplate(recurrenceEntity({ data: { ...recurrenceEntity().data, source_status: 'live' } }))!.status).toBe('confirmed')
+  })
+
   // --- the kind gate (operator-ruled 2026-12-17): tada renders only its own ---
 
   it('skips a foreign-kind series — the billy MOM levy shape renders nothing', () => {

@@ -50,7 +50,7 @@ export type RemapTable = Record<string, string>
 // Drain (§7)
 // ============================================================================
 
-export type DrainOp = 'create' | 'amend'
+export type DrainOp = 'create' | 'amend' | 'retire'
 export type DrainRecordStatus = 'mapped' | 'duplicate' | 'deferred' | 'rejected'
 
 /** One record on the drain wire (`POST /mg/drain`, §7.3). */

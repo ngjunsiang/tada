@@ -240,7 +240,18 @@ export function entityToItem(entity: MgEntity): Item | null {
   if (!isUuid(uid) || typeof title !== 'string' || title.length === 0) return null
   const zone = typeof data['time_zone'] === 'string' && data['time_zone'].length > 0 ? data['time_zone'] : DEFAULT_TADA_ZONE
   const kind = data['kind'] === 'event' ? 'event' : 'task'
-  const status = data['status'] === 'tentative' || data['status'] === 'cancelled' ? data['status'] : 'confirmed'
+  // Series-end stamp (the lane-completion slice, B): a Recurrence's
+  // lifecycle ends by STAMPING `source_status: 'ended'` (unlike Task's
+  // conversion) — project it to the template's tada status so an ended
+  // series renders cancelled and §10.54 stops generating its occurrences.
+  // Runs for Task rows too, harmlessly: Tasks never carry the stamp (they
+  // end by conversion — the row is superseded and never projects at all).
+  const status =
+    data['source_status'] === 'ended'
+      ? 'cancelled'
+      : data['status'] === 'tentative' || data['status'] === 'cancelled'
+        ? data['status']
+        : 'confirmed'
   const start = utcIsoToNaive(data['start_at'], zone) ?? undefined
   const updatedAt = honestTimestamp(data, entity, zone, 'updated')
   const appearAfterRaw = data['appear_after']

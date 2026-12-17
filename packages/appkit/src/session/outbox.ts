@@ -18,6 +18,11 @@
  *   (importer-drained, or edits composed before hydration) are addressed by
  *   their `core_`-prefixed GLOBAL uuid per the C2 amend-by-global-uuid
  *   contract (existence-checked, type-checked, set-merged);
+ * - entity retire: `op:"retire"` (the 2026-12-17 lane-completion slice) —
+ *   the same addressing ladder, an EMPTY payload, and handle_forget's
+ *   server mechanics (Tombstone + supersede; duplicate on replay). The
+ *   optimistic view deletes the replica row; feedback re-converges nothing
+ *   (the next refresh's deletion reconciliation owns the row's absence).
  * - fact pair: an Event record then its Note record (decisions 11–15) —
  *   closed payload `{data, metadata?, canonical_at?, relations?}`,
  *   deterministic internal uuids `<uid>::<day>` / `<uid>::<day>::note`, the
@@ -218,6 +223,68 @@ export function buildEditEffect(appId: string, input: EditEffectInput): OutboxEf
   if (input.clientUpdatedAt !== undefined) record.client_updated_at = input.clientUpdatedAt
   return {
     kind: 'entity-edit',
+    idempotencyKeys: [address],
+    records: [record],
+    replicaKeys,
+  }
+}
+
+export interface RetireEffectInput {
+  type: string
+  /**
+   * Recovered internal uuid (`data.refs.<slug>`) — the preferred address
+   * when the record HAS a drain mapping (same ladder as the edit effect).
+   */
+  clientRef?: string
+  /** `core_`-prefixed global uuid — required when no clientRef. */
+  targetGlobalUuid?: string
+  /** Replica row key the retire optimistically deletes (appkit-internal hint). */
+  replicaUuid?: string
+}
+
+/**
+ * Entity retire effect (the 2026-12-17 lane-completion slice): the
+ * drain-vocabulary verb for ending an entity in Core's own grammar —
+ * the Task schema ends by CONVERSION ("retire the entity, the fact
+ * carries the memory; a Task never records that anything happened"),
+ * so a done/cancel must supersede, not amend a status the schema does
+ * not admit. The server resolves the address exactly like an amend and
+ * applies handle_forget's mechanics (Tombstone + core.entity.supersede);
+ * idempotent on replay (an already-superseded target answers duplicate).
+ * Addressing mirrors {@link buildEditEffect}'s triple; the wire record
+ * carries an EMPTY payload (the forget mechanics take no data — the api
+ * rejects anything else).
+ */
+export function buildRetireEffect(appId: string, input: RetireEffectInput): OutboxEffect {
+  if (isFactRecordType(input.type)) {
+    throw new AppkitError(
+      `retire effect cannot carry fact type ${input.type} — facts are immutable and are never retired`,
+      'invalid_effect',
+    )
+  }
+  let address: string
+  let replicaKeys: string[]
+  if (input.clientRef !== undefined && input.clientRef !== '') {
+    address = validateInternalUuid(input.clientRef, 'retire clientRef')
+    replicaKeys = input.replicaUuid ? [input.replicaUuid] : []
+  } else {
+    if (typeof input.targetGlobalUuid !== 'string' || !input.targetGlobalUuid.startsWith('core_')) {
+      throw new AppkitError(
+        'retire effect requires clientRef or a core_-prefixed targetGlobalUuid (C2 amend-by-global contract)',
+        'invalid_effect',
+      )
+    }
+    address = input.targetGlobalUuid
+    replicaKeys = input.replicaUuid ? [input.replicaUuid] : [address]
+  }
+  const record: DrainRecord = {
+    internal_uuid: address,
+    type: input.type,
+    op: 'retire',
+    payload: {},
+  }
+  return {
+    kind: 'entity-retire',
     idempotencyKeys: [address],
     records: [record],
     replicaKeys,
@@ -445,6 +512,16 @@ export class OutboxClient {
   /** Optimistic local apply (§5.2 posture — the offline view over the replica). */
   private async applyOptimistic(effect: OutboxEffect, now: string): Promise<string[]> {
     const touched: string[] = []
+    if (effect.kind === 'entity-retire') {
+      // The optimistic view of a supersede is the row's ABSENCE — Core
+      // answers include_superseded=False queries, so once the retire
+      // lands the row stops surfacing; deleting it here mirrors that
+      // end state (a rejected letter's next refresh brings it back).
+      const key = effect.replicaKeys?.[0] ?? effect.records[0].internal_uuid
+      await this.storage.deleteReplicaRecord(key)
+      touched.push(key)
+      return touched
+    }
     if (effect.kind === 'entity-edit') {
       const record = effect.records[0]
       const key = effect.replicaKeys?.[0] ?? record.internal_uuid
@@ -650,6 +727,15 @@ export class OutboxClient {
     now: string,
   ): Promise<string[]> {
     const touched: string[] = []
+    if (entry.kind === 'entity-retire') {
+      // A retire carries no row to converge — the optimistic delete at
+      // enqueue already mirrors the superseded end state, and the
+      // deletion reconciliation (full walk) / vanished drop list (delta)
+      // removes the row from the replica on the next refresh. No
+      // synthesis: the entity is superseded in Core; re-materializing
+      // its row here would resurrect exactly what the retire retired.
+      return touched
+    }
     if (entry.kind === 'entity-edit') {
       // Addressed by global uuid → the row IS that key; addressed by the
       // recovered client ref → the row lives under its global key with
@@ -799,7 +885,12 @@ function validateEffectShape(effect: OutboxEffect): void {
   if (effect === null || typeof effect !== 'object') {
     throw new AppkitError('outbox effect must be an object', 'invalid_effect')
   }
-  if (effect.kind !== 'entity-create' && effect.kind !== 'entity-edit' && effect.kind !== 'fact-pair') {
+  if (
+    effect.kind !== 'entity-create' &&
+    effect.kind !== 'entity-edit' &&
+    effect.kind !== 'fact-pair' &&
+    effect.kind !== 'entity-retire'
+  ) {
     throw new AppkitError(`unknown outbox effect kind: ${String(effect.kind)}`, 'invalid_effect')
   }
   if (!Array.isArray(effect.records) || effect.records.length === 0) {
@@ -815,8 +906,11 @@ function validateEffectShape(effect: OutboxEffect): void {
     if (typeof record.internal_uuid !== 'string' || !record.internal_uuid) {
       throw new AppkitError('outbox effect record requires internal_uuid', 'invalid_effect')
     }
-    if (record.op !== 'create' && record.op !== 'amend') {
-      throw new AppkitError(`outbox effect record op must be create|amend, got ${String(record.op)}`, 'invalid_effect')
+    if (record.op !== 'create' && record.op !== 'amend' && record.op !== 'retire') {
+      throw new AppkitError(
+        `outbox effect record op must be create|amend|retire, got ${String(record.op)}`,
+        'invalid_effect',
+      )
     }
     if (record.payload === null || typeof record.payload !== 'object' || Array.isArray(record.payload)) {
       throw new AppkitError('outbox effect record payload must be an object', 'invalid_effect')
@@ -824,6 +918,14 @@ function validateEffectShape(effect: OutboxEffect): void {
   }
   if (effect.kind === 'entity-edit' && effect.records.some((r) => r.op !== 'amend')) {
     throw new AppkitError('entity-edit effect must carry amend records', 'invalid_effect')
+  }
+  if (effect.kind === 'entity-retire') {
+    if (effect.records.some((r) => r.op !== 'retire' || isFactRecordType(r.type))) {
+      throw new AppkitError('entity-retire effect must carry entity retire records', 'invalid_effect')
+    }
+    if (effect.records.some((r) => Object.keys(r.payload).length > 0)) {
+      throw new AppkitError('entity-retire records carry an empty payload (the forget mechanics take no data)', 'invalid_effect')
+    }
   }
   if (effect.kind === 'entity-create' && effect.records.some((r) => r.op !== 'create' || isFactRecordType(r.type))) {
     throw new AppkitError('entity-create effect must carry entity create records (facts: buildFactPairEffect)', 'invalid_effect')

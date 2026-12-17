@@ -133,16 +133,16 @@ function parseDate(s: string): string {
 }
 
 /** The item a new series adopts as its first occurrence (§10.55): an open,
- *  tada-created, not-yet-linked item — same freeze lines as the edit op,
- *  plus "already belongs to a series". Its content was mastered by args. */
+ *  not-yet-linked item — same eligibility lines as the edit op, plus
+ *  "already belongs to a series". Its content was mastered by args.
+ *  TickTick-origin rows are tada-mastered in the Core era (the TickTick
+ *  sync lane is dormant since the flip; operator ruling 2026-12-17, the
+ *  lane-completion freeze lift), so provenance is metadata, not a gate. */
 async function adoptable(store: Store, ref: string): Promise<Item> {
   const { item, isTemplate } = await resolveAny(store, ref)
   if (isTemplate) throw conflict(`adopt an item, not a series — ${item.uid} is already a template`)
   if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
   if (item.status === 'cancelled') throw conflict(`item ${item.uid} is cancelled and frozen`)
-  if (item.source === 'ticktick') {
-    throw conflict(`${item.uid} is imported from TickTick — its series is mastered there, not adoptable`)
-  }
   if (item.recurrenceOf !== undefined) {
     throw conflict(`${item.uid} is already an occurrence of series ${item.recurrenceOf}`)
   }
@@ -173,13 +173,12 @@ export async function handleCancel(
   const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
   // Ending a series (§10.54): the template flips to cancelled — it stops
   // generating occurrences (and its outstanding toasts retract via §10.51)
-  // while its materialized history stays frozen. TickTick-derived series are
-  // master-owned there, same rule as imported items. A template is not an
+  // while its materialized history stays frozen. A template is not an
   // occurrence, so ending a series writes no snapshot entry (§10.57).
+  // TickTick-origin rows are tada-mastered in the Core era: the freeze
+  // that routed them to the (dormant) TickTick lane died with the flip —
+  // operator ruling 2026-12-17, the lane-completion freeze lift.
   if (isTemplate) {
-    if (item.source === 'ticktick') {
-      throw conflict(`${item.uid} is imported from TickTick — end the series there and sync`)
-    }
     if (item.status === 'cancelled') return { item } // idempotent, like done
     const cancelled: Item = { ...item, status: 'cancelled', updatedAt: ctx.now }
     await store.putTemplate(cancelled)
@@ -196,20 +195,17 @@ export async function handleCancel(
 }
 
 /** Edit title/notes on a live item, or (§10.54) any content field on a
- *  tada-created series template. TickTick-imported items and series are
- *  frozen either way: their content is master-owned there, and the next
- *  sync's edit-mirror would silently overwrite any tada-side change. An
- *  empty-notes string clears the notes field (same shape the sync mirror
- *  uses). */
+ *  series template. TickTick-origin rows are tada-mastered in the Core
+ *  era (the sync lane whose edit-mirror motivated the freeze is dormant
+ *  since the flip; operator ruling 2026-12-17, the lane-completion
+ *  freeze lift) — `source` stays on the row as provenance metadata, not
+ *  a gate. An empty-notes string clears the notes field. */
 export async function handleEdit(store: Store, cmd: Command & { op: 'edit' }, ctx: Ctx): Promise<Item> {
   const a = cmd.args
   const { item, isTemplate } = await resolveAny(store, a.ref)
   if (isTemplate) return await editTemplate(store, a, item, ctx)
   if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)
   if (item.status === 'cancelled') throw conflict(`item ${item.uid} is cancelled and frozen`)
-  if (item.source === 'ticktick') {
-    throw conflict(`${item.uid} is imported from TickTick — edit it there and sync`)
-  }
   const title = a.title?.trim()
   if (title !== undefined && !title) throw new CommandError('title must not be empty')
   if (a.title === undefined && a.notes === undefined) {
@@ -238,9 +234,6 @@ async function editTemplate(
   template: Item,
   ctx: Ctx,
 ): Promise<Item> {
-  if (template.source === 'ticktick') {
-    throw conflict(`${template.uid} is imported from TickTick — edit the series there and sync`)
-  }
   if (template.status === 'cancelled') throw conflict(`series ${template.uid} is cancelled and frozen`)
   const touched =
     a.title !== undefined ||
@@ -344,9 +337,10 @@ export async function handleNotify(store: Store, cmd: Command & { op: 'notify' }
 }
 
 /** Add/remove one tag — tada-created open items and series templates (§10.54).
- *  Imported items' tags are master-owned in TickTick (the sync mirror re-stamps
- *  them from the record on every run), so a tada-side change there would be
- *  silently reverted — same rule as the edit op. */
+ *  Imported items' tags keep the freeze (unlike edit/cancel/adopt, whose
+ *  freeze the 2026-12-17 ruling lifted): tags were the one field the
+ *  dormant TickTick mirror re-stamped from its record on every run, and
+ *  the ruling named the three completion-path guards only. */
 export async function handleTag(store: Store, cmd: Command & { op: 'tag' }, ctx: Ctx): Promise<Item> {
   const { item, isTemplate } = await resolveAny(store, cmd.args.ref)
   if (item.completedAt) throw conflict(`item ${item.uid} is done and frozen`)

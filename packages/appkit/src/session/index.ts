@@ -33,6 +33,7 @@ export {
   buildCreateEffect,
   buildEditEffect,
   buildFactPairEffect,
+  buildRetireEffect,
   eventInternalUuid,
   noteInternalUuid,
 } from './outbox.js'
@@ -41,6 +42,7 @@ export type {
   EditEffectInput,
   FactPairEffectInput,
   OutboxClientOptions,
+  RetireEffectInput,
 } from './outbox.js'
 
 export { InMemorySessionStorage } from './storage-memory.js'

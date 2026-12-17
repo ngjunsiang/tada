@@ -294,7 +294,7 @@ export interface SessionStorageAdapter {
 // Outbox (translated effects + journal)
 // ============================================================================
 
-export type OutboxEffectKind = 'entity-create' | 'entity-edit' | 'fact-pair'
+export type OutboxEffectKind = 'entity-create' | 'entity-edit' | 'fact-pair' | 'entity-retire'
 
 /**
  * One translated effect (§5.2): the offline write already expressed in the

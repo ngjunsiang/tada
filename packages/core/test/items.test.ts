@@ -348,11 +348,15 @@ test('edit rewrites title/notes on tada-created items; empty notes clears', asyn
   assert.equal(shown.item.notes, undefined)
 })
 
-test('edit is frozen for ticktick-imported, done and cancelled items; empty edit rejected', async () => {
+test('edit is tada-mastered for ticktick-origin items (freeze lifted 2026-12-17); done/cancelled stay frozen; empty edit rejected', async () => {
   const store = new InMemoryStore()
   const tt = await addItem(store, 'Imported')
   await store.putItem({ ...tt, source: 'ticktick' })
-  await expectThrows(() => run(store, { op: 'edit', args: { ref: tt.uid, title: 'X' } }), 'TickTick')
+  // the freeze lift: provenance is metadata, not a gate — the edit lands
+  const edited = await run(store, { op: 'edit', args: { ref: tt.uid, title: 'X' } })
+  if (edited.type !== 'item') throw new Error('bad type')
+  assert.equal(edited.item.title, 'X')
+  assert.equal(edited.item.source, 'ticktick') // provenance kept
 
   const d = await addItem(store, 'Done thing')
   await run(store, { op: 'done', args: { ref: d.uid } })

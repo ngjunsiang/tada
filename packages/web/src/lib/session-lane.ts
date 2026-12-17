@@ -31,6 +31,7 @@ import {
   buildCreateEffect,
   buildEditEffect,
   buildFactPairEffect,
+  buildRetireEffect,
   type OutboxEffect,
   type OutboxFlushSummary,
   type ReplicaChunk,
@@ -157,7 +158,12 @@ export function taskPayload(item: Item): Record<string, unknown> {
   }
 }
 
-/** One series template → the full-mirror Recurrence payload. */
+/** One series template → the full-mirror Recurrence payload. A Recurrence
+ *  ends by STAMPING (unlike Task's conversion): a cancelled template drains
+ *  `source_status: 'ended'` — the Recurrence grammar's lifecycle-end marker
+ *  (schemas/recurrence.yaml) that §10.54's stop-generating rule reads. The
+ *  undefined branch serializes as a key omitted (JSON.stringify drops it):
+ *  a live template never carries the stamp. */
 export function recurrencePayload(template: Item): Record<string, unknown> {
   const zone = itemZone(template)
   return {
@@ -165,6 +171,7 @@ export function recurrencePayload(template: Item): Record<string, unknown> {
     title: template.title,
     kind: template.kind ?? 'task',
     rrule: template.recurrenceRule,
+    source_status: template.status === 'cancelled' ? 'ended' : undefined,
     start_at: isoOrNull(template.start, zone),
     duration: template.duration ?? null,
     time_zone: zone,
@@ -217,15 +224,31 @@ async function isTemplateRow(uid: string): Promise<boolean> {
 }
 
 /** Effects for one applied op. Returns [] when the op changed nothing that
- *  drains (e.g. an alreadyDone completion — no new snapshot entry exists).
+ *  drains (e.g. an alreadyDone completion — no new snapshot entry exists,
+ *  and the entity was retired by the first done's effect).
  *
  *  Candidate policy: `done` resolves through its RESULT only (a
  *  `<seriesUid>@<start>` ref materializes an occurrence; the series template
  *  itself is never touched — resolving the ref would amend the wrong row).
  *  Every other op resolves its args' refs pre-dispatch and reads the final
  *  items post-dispatch. Created uids (minted by mintArgs) produce
- *  entity-create effects; touched existing uids produce full-mirror amends
- *  (the desktop lane's posture: every write op re-projects the record). */
+ *  entity-create effects.
+ *
+ *  LANE-COMPLETION TRANSLATION (the 2026-12-17 fix slice; operator-ratified
+ *  spec `notes/sync-reliability/tada-lane-completion-fix-spec.md`): ending
+ *  records drain in CORE'S OWN GRAMMAR, never as status amends the schema
+ *  does not admit —
+ *  - `done` → RETIRE (Task ends by CONVERSION: the entity is superseded,
+ *    Tombstone + supersede server-side; "a Task never records that anything
+ *    happened" — the fact pair carries the memory) + the existing completed
+ *    fact pair. An amend would write `status: confirmed` over a done — the
+ *    resurrection defect this replaces. alreadyDone drains nothing: the
+ *    first done's effect owns the retirement.
+ *  - `cancel` on a plain item → RETIRE (same conversion; the Task schema
+ *    enum admits no 'cancelled') + the existing cancelled fact pair.
+ *  - `cancel` on a TEMPLATE → the full-mirror Recurrence amend, whose
+ *    payload now carries `source_status: 'ended'` (a Recurrence ends by
+ *    STAMPING — no retire; templates end, they are not converted). */
 export async function translateMutation(
   op: string,
   finalArgs: Record<string, unknown>,
@@ -239,6 +262,24 @@ export async function translateMutation(
   },
 ): Promise<OutboxEffect[]> {
   const effects: OutboxEffect[] = []
+  // Amend addressing (refs-preferred, core_-fallback — the C3 documented
+  // choice): a replica row carrying refs.tada = uid has the drain mapping →
+  // address by the original internal uuid (refs-replay path); a record
+  // Core holds WITHOUT a ref (importer-era) is addressed by its global
+  // uuid (C2 amend-by-global contract); neither → the record is an
+  // offline create still pending in the outbox — address by the pending
+  // internal uuid, whose create the same flush topo-orders first.
+  const addressOf = async (
+    uid: string,
+    type: string,
+  ): Promise<{ clientRef?: string; targetGlobalUuid?: string; replicaUuid?: string }> => {
+    const { replica } = sessionLane()
+    const byRef = await replica.getByClientRef(uid)
+    if (byRef) return { clientRef: uid, replicaUuid: byRef.uuid }
+    const match = (await replica.byType(type)).find((r) => r.data['source_id'] === uid)
+    if (match) return { targetGlobalUuid: match.uuid, replicaUuid: match.uuid }
+    return { clientRef: uid }
+  }
   const pushEntityEffect = async (uid: string) => {
     const item = await itemOf(uid)
     if (!item) return
@@ -259,37 +300,37 @@ export async function translateMutation(
       )
       return
     }
-    // Amend addressing (refs-preferred, core_-fallback — the C3 documented
-    // choice): a replica row carrying refs.tada = uid has the drain mapping →
-    // address by the original internal uuid (refs-replay path); a record
-    // Core holds WITHOUT a ref (importer-era) is addressed by its global
-    // uuid (C2 amend-by-global contract); neither → the record is an
-    // offline create still pending in the outbox — address by the pending
-    // internal uuid, whose create the same flush topo-orders first.
-    const { replica } = sessionLane()
-    const byRef = await replica.getByClientRef(uid)
-    let clientRef: string | undefined
-    let targetGlobalUuid: string | undefined
-    let replicaUuid: string | undefined
-    if (byRef) {
-      clientRef = uid
-      replicaUuid = byRef.uuid
-    } else {
-      const match = (await replica.byType(type)).find((r) => r.data['source_id'] === uid)
-      if (match) {
-        targetGlobalUuid = match.uuid
-        replicaUuid = match.uuid
-      } else {
-        clientRef = uid
-      }
-    }
-    effects.push(buildEditEffect(APP_ID, { type, set: payload, clientRef, targetGlobalUuid, replicaUuid }))
+    effects.push(
+      buildEditEffect(APP_ID, { type, set: payload, ...(await addressOf(uid, type)) }),
+    )
+  }
+  // The retire effect for a done/cancelled row: same addressing ladder,
+  // empty payload — the server resolves the target and supersedes it.
+  // Idempotent server-side (an already-superseded target answers
+  // duplicate), so a crash-window replay double-forgets nothing.
+  const pushRetireEffect = async (uid: string) => {
+    const template = await isTemplateRow(uid)
+    const type = template ? 'Recurrence' : 'Task'
+    effects.push(
+      buildRetireEffect(APP_ID, { type, ...(await addressOf(uid, type)) }),
+    )
   }
 
   if (op === 'done') {
-    if (result.item) await pushEntityEffect(result.item.uid)
+    if (result.item && !result.alreadyDone) await pushRetireEffect(result.item.uid)
   } else {
-    for (const uid of candidateUids(op, finalArgs)) await pushEntityEffect(uid)
+    for (const uid of candidateUids(op, finalArgs)) {
+      if (op === 'cancel' && (await isTemplateRow(uid))) {
+        // §10.54 series end: the template stamps `source_status: 'ended'`
+        // through the full-mirror amend — no retire (B).
+        await pushEntityEffect(uid)
+      } else if (op === 'cancel') {
+        // A plain item's cancellation is a conversion, not a status (A).
+        await pushRetireEffect(uid)
+      } else {
+        await pushEntityEffect(uid)
+      }
+    }
   }
 
   // Fact pair for completed / cancelled occurrences (R1): the snapshot entry
@@ -1078,7 +1119,7 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
  * | dead-target | `unknown global relation target: <target>` (entity AND fact lane)                                                                                                                           | the item it edited no longer exists  |
  * | ambiguous | `ambiguous source ref: <exc>` (entity adopt + fact adopt)                                                                                                                                     | it matched more than one item        |
  * | ambiguous | `ambiguous relation target: <exc>` (fact relation adopt)                                                                                                                                      | it matched more than one item        |
- * | invalid   | payload/shape validation failures — `record must be an object`; `invalid internal_uuid (non-empty string, <=128 chars, no control chars)`; `unknown or non-drainable type: <t> (drainable: …)`; `op must be one of ['create', 'amend'], got <op>`; `payload must be an object`; `payload must not carry the drain-owned 'drain' key`; `payload.refs must be an object`; `payload must not carry the drain-owned refs.<app_id> mapping key`; `<client_created_at\|client_updated_at> must be an ISO-8601 string`; `payload.relations must be a list`; `payload.relations entries must be objects with a non-empty 'target' string`; `create with a core_-prefixed internal_uuid …`; `type mismatch: entity is <t>, amend as <t>`; `type mismatch: drained as <t>, amend as <t>`; `unknown or non-drainable fact type: <t> …`; `facts are immutable: op must be 'create', got <op> …`; `unknown payload field(s): <k> (allowed: …)`; `payload.data must be an object`; `payload.metadata …` (shape / drain-owned key / refs.<app_id> key / source mismatch); `payload.canonical_at must be an ISO-8601 string`; `fact relations reference soil facts, not core entities: <target>` (the relation-plane mismatch) | the change couldn't be applied to current data |
+ * | invalid   | payload/shape validation failures — `record must be an object`; `invalid internal_uuid (non-empty string, <=128 chars, no control chars)`; `unknown or non-drainable type: <t> (drainable: …)`; `op must be one of ['amend', 'create', 'retire'], got <op>`; `retire payload must be empty (the forget mechanics take no data)`; `payload must be an object`; `payload must not carry the drain-owned 'drain' key`; `payload.refs must be an object`; `payload must not carry the drain-owned refs.<app_id> mapping key`; `<client_created_at\|client_updated_at> must be an ISO-8601 string`; `payload.relations must be a list`; `payload.relations entries must be objects with a non-empty 'target' string`; `create with a core_-prefixed internal_uuid …`; `type mismatch: entity is <t>, amend as <t>`; `type mismatch: entity is <t>, retire as <t>`; `type mismatch: drained as <t>, amend as <t>`; `type mismatch: drained as <t>, retire as <t>`; `unknown or non-drainable fact type: <t> …`; `facts are immutable: op must be 'create', got <op> …`; `unknown payload field(s): <k> (allowed: …)`; `payload.data must be an object`; `payload.metadata …` (shape / drain-owned key / refs.<app_id> key / source mismatch); `payload.canonical_at must be an ISO-8601 string`; `fact relations reference soil facts, not core entities: <target>` (the relation-plane mismatch) | the change couldn't be applied to current data |
  * | unknown   | anything unmapped (incl. a locally-discarded effect's `last_error`)                                                                                                                           | the change couldn't be applied to current data |
  *
  * NOT a reject: `relation target not yet drained: <target>` — the handler

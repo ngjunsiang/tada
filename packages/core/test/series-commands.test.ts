@@ -53,11 +53,15 @@ test('template edit toggles the notify flag', async () => {
   assert.equal(off.item.notify, undefined)
 })
 
-test('template edit is rejected on ticktick series and bad input', async () => {
+test('template edit is tada-mastered for ticktick series (freeze lifted 2026-12-17); bad input still rejected', async () => {
   const store = new InMemoryStore()
   const series = await daily(store)
   await store.putTemplate({ ...series, source: 'ticktick' })
-  await expectThrows(() => run(store, { op: 'edit', args: { ref: series.uid, title: 'x' } }), 'imported from TickTick')
+  // the freeze lift: provenance is metadata, not a gate — the edit lands
+  const r = await run(store, { op: 'edit', args: { ref: series.uid, title: 'x' } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.title, 'x')
+  assert.equal(r.item.source, 'ticktick') // provenance kept
 
   const store2 = new InMemoryStore()
   const local = await daily(store2)
@@ -120,11 +124,21 @@ test('cancel ends a series: occurrences vanish and completions 404', async () =>
   assert.equal(again.item.status, 'cancelled')
 })
 
-test('cancelling a ticktick series is rejected', async () => {
+test('series end on a ticktick-marked template succeeds (freeze lifted 2026-12-17, operator ruling)', async () => {
+  // The operator hit this live: the pre-flip freeze routed TickTick-derived
+  // series to the (dormant) TickTick lane, so the companion could not end
+  // them. tada-mastered now — the cancel lands, provenance kept.
   const store = new InMemoryStore()
   const series = await daily(store)
   await store.putTemplate({ ...series, source: 'ticktick' })
-  await expectThrows(() => run(store, { op: 'cancel', args: { ref: series.uid } }), 'imported from TickTick')
+  const r = await run(store, { op: 'cancel', args: { ref: series.uid } })
+  if (r.type !== 'item') throw new Error('bad type')
+  assert.equal(r.item.status, 'cancelled')
+  assert.equal(r.item.source, 'ticktick')
+  // §10.54: a cancelled series generates no occurrences
+  const day = await run(store, { op: 'list', args: { day: '2026-10-07' } })
+  if (day.type !== 'day') throw new Error('bad type')
+  assert.equal(day.day.occurrences.length, 0)
 })
 
 test('a cancelled template is frozen: no edits, no occurrences', async () => {
@@ -231,7 +245,7 @@ test('adopt: a floating item gains the anchor slot', async () => {
   assert.equal(day.day.occurrences.length, 0)
 })
 
-test('adopt is guarded: ticktick, done, cancelled, linked, template, missing rrule', async () => {
+test('adopt guards: done, cancelled, linked, template, missing rrule (the ticktick freeze lifted 2026-12-17)', async () => {
   const store = new InMemoryStore()
   const tick = await addItem(store, 'imported', { start: '2026-10-14T09:00' })
   await store.putItem({ ...tick, source: 'ticktick' })
@@ -245,7 +259,6 @@ test('adopt is guarded: ticktick, done, cancelled, linked, template, missing rru
   const plain = await addItem(store, 'plain', { start: '2026-10-14T09:00' })
 
   for (const [ref, needle] of [
-    [tick.uid, 'imported from TickTick'],
     [done.uid, 'done and frozen'],
     [cancelled.uid, 'cancelled and frozen'],
     [occ.uid, 'already an occurrence'],
@@ -262,6 +275,12 @@ test('adopt is guarded: ticktick, done, cancelled, linked, template, missing rru
   )
   // plain survives every rejected attempt
   assert.equal((await store.getItem(plain.uid))?.recurrenceOf, undefined)
+  // the ticktick freeze lifted: a TickTick-origin item is adoptable now —
+  // tada-mastered in the Core era, provenance kept
+  const adopted = await run(store, { op: 'add', args: { title: 'x', rrule: 'FREQ=DAILY', adopt: tick.uid } })
+  if (adopted.type !== 'item') throw new Error('bad type')
+  assert.equal((await store.getItem(tick.uid))?.recurrenceOf, adopted.item.uid)
+  assert.equal((await store.getItem(tick.uid))?.source, 'ticktick')
 })
 
 test('show on a template lists its materialized occurrences in start order (§10.62)', async () => {

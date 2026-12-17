@@ -260,7 +260,7 @@ describe('gating — absent flag is the 5.1b viewer, advertised flag opens the l
 // ============================================================================
 
 describe('translateMutation — the drain-wire shapes', () => {
-  it('done: full-mirror amend + Event fact pair (metadata.status/resolved_at, canonical_at)', async () => {
+  it('done: RETIRE effect (Task ends by conversion, NO amend) + Event fact pair (metadata.status/resolved_at, canonical_at)', async () => {
     setWriteLaneForTests(true)
     const item = makeItem({ notes: 'shaped notes', start: '2026-12-15T09:00', duration: 'PT1H' })
     await freshReplica({ items: [item] })
@@ -272,11 +272,14 @@ describe('translateMutation — the drain-wire shapes', () => {
     ], 'Asia/Singapore')
     const effects = await translateMutation('done', { ref: item.uid }, [], result)
     expect(effects.length).toBe(2)
-    const [amend, pair] = effects
-    expect(amend.kind).toBe('entity-edit')
-    const amendSet = amend.records[0].payload as Record<string, unknown>
-    expect(amendSet['source_id']).toBe(item.uid)
-    expect(amendSet['title']).toBe(item.title)
+    const [retire, pair] = effects
+    // the entity grammar: retire, not amend — a Task never records that
+    // anything happened; the fact pair carries the memory
+    expect(retire.kind).toBe('entity-retire')
+    expect(retire.records[0].op).toBe('retire')
+    expect(retire.records[0].type).toBe('Task')
+    expect(retire.records[0].internal_uuid).toBe(item.uid)
+    expect(retire.records[0].payload).toEqual({})
     const event = pair.records[0]
     expect(pair.kind).toBe('fact-pair')
     expect(event.type).toBe('Event')
@@ -299,7 +302,7 @@ describe('translateMutation — the drain-wire shapes', () => {
     ])
   })
 
-  it('done on an already-done item: no new fact pair', async () => {
+  it('done on an already-done item: drains nothing (the first done owns the retirement)', async () => {
     setWriteLaneForTests(true)
     const item = makeItem()
     await freshReplica({ items: [item] })
@@ -309,8 +312,7 @@ describe('translateMutation — the drain-wire shapes', () => {
       [],
       { type: 'done', item, snapshotDate: '2026-12-15', alreadyDone: true, materialized: false },
     )
-    expect(effects.length).toBe(1) // the amend only — no duplicate fact
-    expect(effects[0].kind).toBe('entity-edit')
+    expect(effects.length).toBe(0) // no retire replay, no duplicate fact
   })
 
   it('add with rrule: a Recurrence create; the minted uid is the create identity', async () => {
@@ -325,7 +327,7 @@ describe('translateMutation — the drain-wire shapes', () => {
     expect(pending[0].records[0].internal_uuid).toBe(template.uid)
   })
 
-  it('cancel: status edit + cancelled fact pair', async () => {
+  it('cancel on a plain item: RETIRE + cancelled fact pair (a Task never carries cancelled)', async () => {
     setWriteLaneForTests(true)
     const item = makeItem()
     await freshReplica({ items: [item] })
@@ -343,12 +345,48 @@ describe('translateMutation — the drain-wire shapes', () => {
       { type: 'item', item: cancelledItem, snapshotDate: '2026-12-15' },
     )
     expect(effects.length).toBe(2)
-    expect((effects[0].records[0].payload as Record<string, unknown>)['status']).toBe('cancelled')
+    // conversion, not a status amend — the Task schema enum admits only
+    // confirmed|tentative ("no completed/cancelled here: those are conversions")
+    expect(effects[0].kind).toBe('entity-retire')
+    expect(effects[0].records[0].op).toBe('retire')
+    expect(effects[0].records[0].internal_uuid).toBe(item.uid)
     expect((effects[1].records[0].payload as Record<string, unknown>)['metadata']).toMatchObject({
       source: 'tada',
       day: '2026-12-15',
       status: 'cancelled',
     })
+  })
+
+  it('cancel on a series TEMPLATE: the Recurrence amend stamps source_status: ended (no retire)', async () => {
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    const { result } = await queueMutation({ op: 'add', args: { title: 'water ferns', rrule: 'FREQ=DAILY;INTERVAL=2' } })
+    const template = (result as { item: { uid: string } }).item
+    // mirror the dispatcher: the series end cancelled the template
+    const cancelledTemplate = { ...template, status: 'cancelled' as const, updatedAt: '2026-12-15T10:00' }
+    await localStore.memory.putTemplate(cancelledTemplate)
+    const effects = await translateMutation(
+      'cancel',
+      { ref: template.uid },
+      [],
+      { type: 'item', item: cancelledTemplate },
+    )
+    expect(effects.length).toBe(1)
+    expect(effects[0].kind).toBe('entity-edit') // STAMPING, not conversion
+    expect(effects[0].records[0].type).toBe('Recurrence')
+    expect(effects[0].records[0].op).toBe('amend')
+    const set = effects[0].records[0].payload as Record<string, unknown>
+    expect(set['source_status']).toBe('ended')
+    // a live template never carries the stamp: an open template's amend omits it
+    const openTemplate = { ...template }
+    await localStore.memory.putTemplate(openTemplate)
+    const liveEffects = await translateMutation('edit', { ref: template.uid, title: 'renamed' }, [], {
+      type: 'item',
+      item: openTemplate,
+    })
+    const liveSet = liveEffects[0].records[0].payload as Record<string, unknown>
+    expect(liveSet['source_status']).toBeUndefined()
+    expect(JSON.stringify(liveSet)).not.toContain('source_status')
   })
 
   it('amend addressing: refs-preferred, core_-fallback, pending-internal for offline creates', async () => {
@@ -400,6 +438,66 @@ describe('translateMutation — the drain-wire shapes', () => {
       item: makeItem({ uid: minted, focus: true }),
     })
     expect(effects3[0].records[0].internal_uuid).toBe(minted)
+  })
+
+  it('retire addressing rides the same ladder: refs-replay, core_-global for importer-era, pending internal', async () => {
+    setWriteLaneForTests(true)
+    const drainedUid = '22222222-2222-4e6f-8000-00000000aaa1'
+    const importerUid = '11111111-1111-4e6f-8000-00000000abc2'
+    const drainedRow: ReplicaRecord = {
+      uuid: 'core_drained9',
+      kind: 'entity',
+      type: 'Task',
+      data: { source_id: drainedUid, title: 'x' },
+      metadata: null,
+      created_at: null,
+      updated_at: null,
+      client_ref: drainedUid,
+    }
+    const importerRow: ReplicaRecord = {
+      uuid: 'core_importer9',
+      kind: 'entity',
+      type: 'Task',
+      data: { source_id: importerUid, title: 'y' },
+      metadata: null,
+      created_at: null,
+      updated_at: null,
+    }
+    const { outbox } = sessionLane()
+    const storage = (outbox as unknown as { storage: import('@memogarden/appkit').SessionStorageAdapter }).storage
+    await storage.putReplicaRecord(drainedRow)
+    await storage.putReplicaRecord(importerRow)
+    await freshReplica({ items: [makeItem({ uid: drainedUid }), makeItem({ uid: importerUid, title: 'y' })] })
+    pinClock('2026-12-15T10:00')
+    // a done on the drained record → refs-replay address
+    const doneEffects = await translateMutation(
+      'done',
+      { ref: drainedUid },
+      [],
+      { type: 'done', item: makeItem({ uid: drainedUid }), snapshotDate: '2026-12-15', alreadyDone: false, materialized: false },
+    )
+    expect(doneEffects[0].kind).toBe('entity-retire')
+    expect(doneEffects[0].records[0].internal_uuid).toBe(drainedUid)
+    expect(doneEffects[0].records[0].payload).toEqual({})
+    // a done on the importer-era record (no refs) → the core_ global address
+    const importerEffects = await translateMutation(
+      'done',
+      { ref: importerUid },
+      [],
+      { type: 'done', item: makeItem({ uid: importerUid }), snapshotDate: '2026-12-15', alreadyDone: false, materialized: false },
+    )
+    expect(importerEffects[0].records[0].internal_uuid).toBe('core_importer9')
+    // an offline-created row (create still pending) → the pending internal uuid,
+    // whose create the same flush topo-orders first (retire-after-create is
+    // order-independent server-side; both land in one batch)
+    const pendingUid = 'abcd1234-4d5a-4e6f-8000-00000000abcd'
+    const pendingEffects = await translateMutation(
+      'done',
+      { ref: pendingUid },
+      [],
+      { type: 'done', item: makeItem({ uid: pendingUid }), snapshotDate: '2026-12-15', alreadyDone: false, materialized: false },
+    )
+    expect(pendingEffects[0].records[0].internal_uuid).toBe(pendingUid)
   })
 })
 
