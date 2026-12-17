@@ -1,19 +1,28 @@
 /** "A newer build is live" detection (§10.44): ordinary deploys change only
  *  the hashed bundle — never sw.js — so the service worker gives no hint and
- *  an open page runs old code silently. Two triggers close that: a
- *  focus/visibility poll fetches `/` (no-store) and compares the served
- *  shell's hashed /assets/ refs against the running document's, and a
- *  service-worker controllerchange (only meaningful on a page that already
- *  had a controller — the first claim is not an update) catches
- *  shell-strategy deploys. The banner is the user's to act on: reload is a
- *  tap, never automatic (drafts live in open panels). Once notified about a
+ *  an open page runs old code silently. Two triggers close that, in both web
+ *  runtimes (PWA and the platform-served companion webapp alike): a
+ *  focus/visibility poll fetches the app shell's own directory (no-store —
+ *  `/` on the root-anchored build, the app's path directory on the platform
+ *  origin, never the platform root that owns `/` there) and compares the
+ *  served shell's hashed /assets/ refs against the running document's, and
+ *  a service-worker controllerchange (only meaningful on a page that
+ *  already had a controller — the first claim is not an update) catches
+ *  SW-reinstalling deploys (the webapp worker carries the build hash, so a
+ *  reinstalled worker means a new build). The webapp lane used to be a
+ *  deliberate no-op here: its path-scoped worker's build-hash reinstall was
+ *  trusted to own deploy pickup — but that pickup only lands on a cold
+ *  restart, so long-lived tabs (the operator's desktop + phone, observed
+ *  twice, 2026-12-17) sat on stale bundles for half a day while fresh
+ *  deploys shipped. The banner is the user's to act on: reload is a tap,
+ *  never automatic (drafts live in open panels). Once notified about a
  *  build, that build stays notified (dismissal sticks); a different served
  *  build re-notifies.
  *
  *  Electron runtime: a clean no-op (§12.2) — updates ride the package
- *  manager, the app origin is app://tada, and the page never fetches '/'. */
+ *  manager, the app origin is app://tada, and the page never fetches the
+ *  shell directory. */
 import { isElectronRuntime } from './electron-bridge.js'
-import { isWebappMode } from './base.js'
 
 type UpdateHandler = () => void
 
@@ -35,19 +44,25 @@ export function reloadIntoUpdate(): void {
   window.location.reload()
 }
 
-/** Hashed /assets/ URLs a document pulls — the build's fingerprint. Empty
- *  for anything that isn't the app shell (the dead-session login page, the
- *  dev server), which is exactly what we want to stay silent about. */
+/** Hashed /assets/ URLs a document pulls — the build's fingerprint. The
+ *  match is anchor-agnostic (any `…/assets/…` ref): the root-anchored build
+ *  emits `/assets/…`, the webapp build `/apps/tada/assets/…`. Empty for
+ *  anything that isn't the app shell (the dead-session login page, the dev
+ *  server), which is exactly what we want to stay silent about. */
 function assetRefs(doc: Document): string[] {
   return [...doc.querySelectorAll('script[src], link[rel="stylesheet"]')]
     .map((el) => (el.getAttribute('src') ?? el.getAttribute('href')) ?? '')
-    .filter((ref) => ref.startsWith('/assets/'))
+    .filter((ref) => ref.includes('/assets/'))
     .sort()
 }
 
 async function checkServedBuild(): Promise<void> {
   try {
-    const res = await fetch('/', { cache: 'no-store' })
+    // The app's own directory — the document URL's parent path. Root-
+    // anchored build: `/`. Companion webapp: `/apps/tada/` (the platform
+    // root owns `/` on that origin). The platform serves the shell
+    // per-request, so the no-store fetch sees the CURRENT build.
+    const res = await fetch(new URL('.', document.baseURI), { cache: 'no-store' })
     if (!res.ok) return
     const served = new DOMParser().parseFromString(await res.text(), 'text/html')
     const build = assetRefs(served).join('|')
@@ -60,12 +75,10 @@ async function checkServedBuild(): Promise<void> {
 }
 
 /** Register the triggers; returns the cleanup (App effect convention).
- *  Companion webapp: no shell-poll update watch — the path-scoped worker's
- *  build-hash reinstall owns deploy pickup there (and '/' is the platform
- *  root on that origin, not the app shell). */
+ *  Both web runtimes get both triggers (the shell poll + controllerchange);
+ *  Electron stays a no-op. */
 export function watchForAppUpdates(): () => void {
   if (isElectronRuntime()) return () => {}
-  if (isWebappMode()) return () => {}
   const onVisible = () => {
     if (document.visibilityState === 'visible') void checkServedBuild()
   }

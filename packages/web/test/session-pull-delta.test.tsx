@@ -362,9 +362,16 @@ describe('sessionPull delta walks (P4)', () => {
     // Stamps advanced to the walk's echoes (core: 7 cold inserts + the
     // amend; soil: 8 cold inserts + the insert/delete pair).
     expect(await storage.getMeta('last-walk-seq')).toEqual({ entity: 8, fact: 10 })
-    // The delta chip fired mid-walk and cleared at the end.
-    const nonNull = seen.filter((p) => p !== null) as Array<{ mode?: string; changesApplied?: number }>
+    // The delta chip fired mid-walk and cleared at the end. The ruled
+    // denominator rode the probe's first pages: 1 changed Task + 1 changed
+    // live fact + the vanished drop = 3 total changes.
+    const nonNull = seen.filter((p) => p !== null) as Array<{
+      mode?: string
+      changesApplied?: number
+      factsTotal?: number | null
+    }>
     expect(nonNull.some((p) => p.mode === 'delta' && (p.changesApplied ?? 0) >= 2)).toBe(true)
+    expect(nonNull.some((p) => p.mode === 'delta' && p.factsTotal === 3)).toBe(true)
     expect(localStore.snapshotState().walkProgress).toBeNull()
   })
 

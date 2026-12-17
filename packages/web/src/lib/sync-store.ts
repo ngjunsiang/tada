@@ -55,22 +55,29 @@ interface StoreListener {
  *  the visible store. Null = no walk in progress. */
 export interface WalkProgress {
   /**
-   * P4: the pull's mode — 'delta' renders the chip as "syncing N changes",
-   * absent/'full' keeps the "hydrating N days" copy (pre-P4 callers never
-   * set it).
+   * P4: the pull's mode — 'delta' pairs the chip's numbers as changes
+   * applied / total changes, absent/'full' pairs facts applied / total
+   * facts (pre-P4 callers never set it). The copy is the same plain
+   * `syncing … (a/b)` for both (operator ruling 2026-12-17).
    */
   mode?: 'full' | 'delta'
   /** Entity types are still walking (`facts` from the first journal flush on). */
   phase: 'entities' | 'facts'
   /** Fact rows applied to the visible store so far (the accumulated chunks). */
   factsApplied: number
-  /** The probe's fact-journal total (null when facts aren't walked / unknown). */
+  /**
+   * The walk's known total: full walks = the probe's fact-journal total,
+   * delta walks = the delta's total change count (probe-derived: changed
+   * rows + the vanished drop list). Null when unknown — the chip then
+   * renders bare `syncing …`.
+   */
   factsTotal: number | null
-  /** Distinct `metadata.day`s hydrated so far — the number the chip shows. */
+  /** Distinct `metadata.day`s hydrated so far (debug-surface material —
+   *  no longer part of the chip copy). */
   daysHydrated: number
   /**
-   * P4 delta mode only: rows applied + vanished dropped so far — the chip's
-   * "syncing N changes" N.
+   * P4 delta mode only: chunk rows applied so far — the delta chip's
+   * numerator (the vanished drops are not chunk rows and never count in).
    */
   changesApplied?: number
 }

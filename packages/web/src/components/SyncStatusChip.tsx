@@ -14,30 +14,22 @@ import { setSyncErrorDismissed } from '../lib/sync-store.js'
 export function SyncStatusChip() {
   const state = useSyncExternalStore(subscribeSyncState, getSyncState, getSyncState)
 
-  // UX-P8 progressive hydration: while the companion walk is running, its
-  // per-chunk progress outranks every other state — the days beneath this
-  // chip are already rendering (newest-first), so "hydrating N days" is the
-  // truthful headline even mid-sync. factsTotal is the probe's journal
-  // total; when unknown, the days count alone is shown.
-  //
-  // P4 delta pulls are small and quick: the chip says "syncing N changes"
-  // (rows applied + vanished dropped) — no a/b denominator, 'hydrating'
-  // stays the full walk's word.
+  // UX-P8 progressive hydration + P4 delta pulls, ruled plain (operator copy
+  // ruling 2026-12-17; the billy hydration chip is the reference rendering):
+  // while the companion walk is running, its per-chunk progress outranks
+  // every other state — the days beneath this chip are already rendering
+  // (newest-first) — and the copy is the same plain `syncing … (a/b)` for
+  // both walk modes. a/b pairs facts applied/total on a full walk, changes
+  // applied/total changes on a delta; no known total renders bare
+  // `syncing …`. The technical counts (days, phases) stay out of
+  // user-facing copy.
   if (state.walkProgress) {
     const progress = state.walkProgress
-    if (progress.mode === 'delta') {
-      return (
-        <span className="sync-chip" role="status">
-          <Chip tone="neutral">syncing {progress.changesApplied ?? 0} changes</Chip>
-        </span>
-      )
-    }
-    const counts = progress.factsTotal !== null ? ` · ${progress.factsApplied}/${progress.factsTotal}` : ''
+    const applied = progress.mode === 'delta' ? (progress.changesApplied ?? 0) : progress.factsApplied
+    const label = progress.factsTotal !== null ? `syncing … (${applied}/${progress.factsTotal})` : 'syncing …'
     return (
       <span className="sync-chip" role="status">
-        <Chip tone="neutral">
-          hydrating {progress.daysHydrated} days{counts}
-        </Chip>
+        <Chip tone="neutral">{label}</Chip>
       </span>
     )
   }

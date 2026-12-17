@@ -350,32 +350,40 @@ describe('sessionPull progressive hydration — the walk renders as it walks', (
 // ============================================================================
 
 describe('SyncStatusChip walk progress (UX-P8)', () => {
-  it('renders the hydrating chip while a walk is applying — above error and every other state', () => {
+  it('renders the ruled plain syncing chip while a walk is applying — above error and every other state', () => {
     localStore.setSyncError('sync failed')
     localStore.setSyncStatus('error')
     render(<SyncStatusChip />)
     act(() => {
       localStore.setWalkProgress({ phase: 'facts', factsApplied: 500, factsTotal: 1_050, daysHydrated: 120 })
     })
-    expect(screen.getByRole('status').textContent).toContain('hydrating 120 days · 500/1050')
+    expect(screen.getByRole('status').textContent).toContain('syncing … (500/1050)')
 
-    // Probe total unknown (facts not walked) → the days count alone.
+    // Probe total unknown (facts not walked) → bare `syncing …`, no fraction.
     act(() => {
       localStore.setWalkProgress({ phase: 'entities', factsApplied: 0, factsTotal: null, daysHydrated: 0 })
     })
-    expect(screen.getByRole('status').textContent).toContain('hydrating 0 days')
+    expect(screen.getByRole('status').textContent).toContain('syncing …')
     expect(screen.getByRole('status').textContent).not.toContain('/')
+    // The ruled copy retires the jargon entirely.
+    expect(screen.getByRole('status').textContent).not.toContain('hydrating')
   })
 
-  it('renders the delta syncing chip (P4) — "syncing N changes" while a delta applies', () => {
+  it('renders the ruled delta chip (P4) — syncing … (applied/total) while a delta applies, bare while the total is unknown', () => {
     localStore.setSyncError('sync failed')
     localStore.setSyncStatus('error')
     render(<SyncStatusChip />)
     act(() => {
-      localStore.setWalkProgress({ mode: 'delta', phase: 'facts', factsApplied: 3, factsTotal: null, daysHydrated: 2, changesApplied: 5 })
+      localStore.setWalkProgress({ mode: 'delta', phase: 'facts', factsApplied: 0, factsTotal: 8, daysHydrated: 0, changesApplied: 5 })
     })
-    expect(screen.getByRole('status').textContent).toContain('syncing 5 changes')
+    expect(screen.getByRole('status').textContent).toContain('syncing … (5/8)')
     expect(screen.getByRole('status').textContent).not.toContain('hydrating')
+    // Total unknown → bare `syncing …`.
+    act(() => {
+      localStore.setWalkProgress({ mode: 'delta', phase: 'facts', factsApplied: 0, factsTotal: null, daysHydrated: 0, changesApplied: 5 })
+    })
+    expect(screen.getByRole('status').textContent).toContain('syncing …')
+    expect(screen.getByRole('status').textContent).not.toContain('/')
     act(() => {
       localStore.setWalkProgress(null)
     })

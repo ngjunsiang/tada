@@ -586,13 +586,21 @@ function walkTotalsFrom(stored: unknown): ReplicaWalkTotals | undefined {
  *  backfill trails. A walk the phone's lifecycle kills mid-journal keeps
  *  every ALREADY-APPLIED day on screen (no deletions, no stamp — the next
  *  tick re-walks and converges). Walk progress rides the store's
- *  `walkProgress` for the status chip ('hydrating N days · a/b' for full
- *  walks, 'syncing N changes' for deltas); the chip state clears in a
- *  `finally` (success or failure), while the applied days persist. */
+ *  `walkProgress` for the status chip — the ruled plain `syncing … (a/b)`
+ *  for both walk modes (bare `syncing …` while no total is known; operator
+ *  copy ruling 2026-12-17); the chip state clears in a `finally` (success
+ *  or failure), while the applied days persist. */
 export async function sessionPull(): Promise<SessionPullOutcome> {
   const { replica, storage } = sessionLane()
   const storedCursors = deltaCursorsFrom(await storage.getMeta(LAST_SEQ_META_KEY))
   let factsTotal: number | null = null
+  // Delta walks: the chip's known denominator — the delta's total change
+  // count (changed rows + vanished drops), read off the probe's first pages
+  // before the walk starts. The entity probe covers the FIRST entity type
+  // only (its types share core.change_log but the query is type-scoped), so
+  // a changed Recurrence is not in it — the applied count can end past the
+  // denominator in that rare case; the chip clears at walk end regardless.
+  let deltaChangesTotal: number | null = null
   // The chip follows the MODE actually being walked — a delta that trips
   // the safety valve mid-flight becomes a full walk, chip included.
   let chipMode: 'full' | 'delta' = storedCursors !== null ? 'delta' : 'full'
@@ -606,11 +614,11 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
   // move it (cheap; days are small).
   const accumulatedFacts: ReplicaRecord[] = []
   const appliedDaySignatures = new Map<string, string>()
-  // P4 delta chip counter: rows applied + vanished dropped so far.
+  // P4 delta chip numerator: chunk rows applied so far.
   let changesApplied = 0
 
   const raiseDeltaChip = (phase: 'entities' | 'facts'): void => {
-    localStore.setWalkProgress({ mode: 'delta', phase, factsApplied: 0, factsTotal: null, daysHydrated: 0, changesApplied })
+    localStore.setWalkProgress({ mode: 'delta', phase, factsApplied: 0, factsTotal: deltaChangesTotal, daysHydrated: 0, changesApplied })
   }
 
   const applyEntityChunk = async (type: string, records: ReplicaRecord[]): Promise<void> => {
@@ -919,6 +927,11 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
             await storage.setMeta(LAST_SEQ_META_KEY, { entity: entity.nextSeq!, fact: fact!.nextSeq! })
             return { entities: 0, facts: 0, skipped: 0, probeSkipped: true }
           }
+          // The delta chip's denominator: the walk's total change count —
+          // each plane's changed-row total (the first page's `total`) plus
+          // its vanished drop list (which rides the page whole).
+          deltaChangesTotal =
+            entity.total + entity.vanished.length + (fact ? fact.total + fact.vanished.length : 0)
           // Changed plane(s): the probe answer IS the delta's first page —
           // the pull continues from it fused.
           const summary = await replica.refreshDelta(storedCursors, {

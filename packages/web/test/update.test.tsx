@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Item } from '@tada/core'
 import App from '../src/App.js'
 import { api } from '../src/lib/api.js'
+import { setWebappModeForTests } from '../src/lib/base.js'
 import { reloadIntoUpdate, resetUpdateWatch, setUpdateHandler, watchForAppUpdates } from '../src/lib/update.js'
 
 // reload is a real navigation the browser owns — mock it out (jsdom's
@@ -53,12 +54,13 @@ function serve(html: string | Error, ok = true) {
 }
 
 /** Make the jsdom document look like the app shell pulled RUNNING_JS/CSS —
- *  wiping head and body first so leftovers can't skew the fingerprint. */
-function dressDocument() {
-  document.head.innerHTML = `<link rel="stylesheet" href="${RUNNING_CSS}">`
+ *  wiping head and body first so leftovers can't skew the fingerprint.
+ *  `prefix` re-anchors the refs (the webapp build emits /apps/tada/assets/…). */
+function dressDocument(prefix = '') {
+  document.head.innerHTML = `<link rel="stylesheet" href="${prefix}${RUNNING_CSS}">`
   document.body.innerHTML = ''
   const script = document.createElement('script')
-  script.src = RUNNING_JS
+  script.src = `${prefix}${RUNNING_JS}`
   document.body.appendChild(script)
 }
 
@@ -113,6 +115,8 @@ afterEach(() => {
   watches.length = 0
   vi.unstubAllGlobals()
   setUpdateHandler(null)
+  setWebappModeForTests(null)
+  delete (window as unknown as Record<string, unknown>).memogardenAppkit
   document.head.innerHTML = ''
 })
 
@@ -203,6 +207,62 @@ describe('controllerchange trigger', () => {
     act(() => fireControllerChange())
     expect(onUpdate).not.toHaveBeenCalled()
     unstubSW()
+  })
+})
+
+describe('webapp-mode update watch (companion freshness)', () => {
+  /** The webapp build's refs carry the /apps/tada/ anchor — the fingerprint
+   *  match must be anchor-agnostic or every poll reads as shell-less. */
+  const WEBAPP_JS = '/apps/tada/assets/index-running.js'
+  const WEBAPP_CSS = '/apps/tada/assets/index-running.css'
+
+  it('a focus poll sees a changed served shell (webapp-anchored refs) and notifies', async () => {
+    setWebappModeForTests(true)
+    dressDocument('/apps/tada')
+    serve(shell('/apps/tada/assets/index-new.js', '/apps/tada/assets/index-new.css'))
+    const onUpdate = vi.fn()
+    setUpdateHandler(onUpdate)
+    watch()
+    fireFocus()
+    await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1))
+  })
+
+  it('an unchanged served shell stays silent', async () => {
+    setWebappModeForTests(true)
+    dressDocument('/apps/tada')
+    serve(shell(WEBAPP_JS, WEBAPP_CSS))
+    const onUpdate = vi.fn()
+    setUpdateHandler(onUpdate)
+    watch()
+    fireFocus()
+    await act(async () => {})
+    expect(onUpdate).not.toHaveBeenCalled()
+  })
+
+  it('a controllerchange notifies (the webapp worker carries the build hash — a reinstall is a deploy)', () => {
+    setWebappModeForTests(true)
+    const fireControllerChange = stubSW({})
+    const onUpdate = vi.fn()
+    setUpdateHandler(onUpdate)
+    watch()
+    act(() => fireControllerChange())
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    unstubSW()
+  })
+})
+
+describe('electron runtime no-op', () => {
+  it('the watch registers nothing — no fetch, no handler, even on focus', async () => {
+    ;(window as unknown as Record<string, unknown>).memogardenAppkit = { runtime: 'electron' }
+    const fetchSpy = vi.fn(async () => new Response(RUNNING_BUILD))
+    vi.stubGlobal('fetch', fetchSpy)
+    const onUpdate = vi.fn()
+    setUpdateHandler(onUpdate)
+    watch()
+    fireFocus()
+    await act(async () => {})
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(onUpdate).not.toHaveBeenCalled()
   })
 })
 
