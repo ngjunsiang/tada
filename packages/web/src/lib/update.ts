@@ -44,6 +44,15 @@ export function reloadIntoUpdate(): void {
   window.location.reload()
 }
 
+/** The RUNNING document's build fingerprint — the same anchor-agnostic
+ *  asset-ref join the served-shell poll compares against. Empty for a page
+ *  that isn't the app shell (the dead-session login page, the dev server);
+ *  sessionPull's build-stamp gate treats empty as "unknown, skip the check"
+ *  (never force-walk on a fingerprintless page). */
+export function runningBuildFingerprint(): string {
+  return assetRefs(document).join('|')
+}
+
 /** Hashed /assets/ URLs a document pulls — the build's fingerprint. The
  *  match is anchor-agnostic (any `…/assets/…` ref): the root-anchored build
  *  emits `/assets/…`, the webapp build `/apps/tada/assets/…`. Empty for

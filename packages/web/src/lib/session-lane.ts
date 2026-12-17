@@ -48,6 +48,7 @@ import { DEFAULT_TADA_ZONE, entityToItem, entityToTemplate, utcIsoToNaive, MgAut
 import { IdbSessionStorage } from './session-idb.js'
 import { authSessionDead, cachedCsrfToken, raiseSessionDead } from './session.js'
 import { flushTriggerQueue } from './session-triggers.js'
+import { runningBuildFingerprint } from './update.js'
 import { localStore } from './sync-store.js'
 import { invalidateReadQueries } from './sync-engine.js'
 import { refreshWriteLaneFlag, writeLaneActive } from './write-lane.js'
@@ -501,6 +502,16 @@ const LAST_SEQ_META_KEY = 'last-walk-seq'
  *  baseline; deltas never learn live totals). */
 const LAST_TOTALS_META_KEY = 'last-walk-totals'
 
+/** The RUNNING build's fingerprint recorded by the last COMPLETED walk
+ *  ({@link runningBuildFingerprint} — the page's hashed asset refs).
+ *  Client-semantics deploys (kind filters, mappers) never move Core, so the
+ *  liveness gates would skip the very re-projection that applies the new
+ *  semantics (live 2026-12-17: the kind-filter build booted, the P3 gate
+ *  matched, billy's pre-filter transaction series stayed). A boot on a
+ *  different build therefore force-walks ONCE — re-projecting everything
+ *  under the new build — then re-stamps, and quiet ticks resume. */
+const LAST_BUILD_META_KEY = 'last-walk-build'
+
 /** Key-order-stamp equality: both sides are constructed by the same
  *  deterministic shape (entityTypes order, facts last), so a stringify
  *  compare is exact; structured clone round-trips preserve it. */
@@ -564,6 +575,25 @@ function walkTotalsFrom(stored: unknown): ReplicaWalkTotals | undefined {
  *  deletedItems/deletedSeries (P1's mapping) and whole-day re-projections
  *  for vanished facts; the safety valve (a delta beyond half the stamped
  *  live totals) routes into the full walk's exact post-conditions.
+ *
+ *  Build-change invalidation (before both liveness gates): the gates'
+ *  boundary is CORE movement — Core-moves open deltas (or full walks),
+ *  quiet ticks skip. BUILD movement is invisible to them: a client-
+ *  semantics deploy (kind filters, mappers) never touches Core, so a boot
+ *  on a different build would probe-match and keep the OLD projection. The
+ *  walk stamp therefore records the RUNNING build's fingerprint
+ *  (LAST_BUILD_META_KEY); a stored stamp that differs from the running one
+ *  forces ONE full walk — re-projecting everything under the new
+ *  semantics, probeless (the legacy gate's baseline stays untouched; the
+ *  build meta replaces its role here) — then re-stamps. No stamp at all
+ *  (cold start — neither the build stamp nor the probe stamp) or a
+ *  fingerprintless page (runningBuildFingerprint() empty, on the
+ *  comparison branch) leaves the gates in charge. LEGACY HERITAGE: a
+ *  store carrying the PROBE stamp but no build stamp predates this
+ *  feature (the freshness-bundle desktop of 2026-12-17 — it stamped
+ *  probe/seq/totals but could not write the build key); it force-walks
+ *  too — exactly once per upgraded device, then the build meta exists
+ *  and quiet ticks resume.
  *
  *  A probe answer without a next_seq echo (a LEGACY api never carries the
  *  delta fields — it can never read as quiet), an EPOCH mismatch (a plane's
@@ -815,6 +845,13 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     if (probeStamp) {
       await storage.setMeta(PROBE_META_KEY, probeStamp)
     }
+    // The build stamp — this walk just re-projected the whole store under
+    // the RUNNING build's semantics, so record its fingerprint (the document
+    // is static after load; the read here is the fingerprint the walk ran
+    // under). Same kill-safety rule as every stamp: a killed walk never
+    // reaches this line — the OLD build stamp survives and the next tick
+    // force-walks again.
+    await storage.setMeta(LAST_BUILD_META_KEY, runningBuildFingerprint())
     return { entities: items.length + series.length, facts: summary.facts, skipped, mode: 'full' }
   }
 
@@ -891,6 +928,12 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
       ...(summary.nextSeq.entity !== undefined ? { entity: summary.nextSeq.entity } : { entity: walked.entity }),
       ...(summary.nextSeq.fact !== undefined ? { fact: summary.nextSeq.fact } : { fact: walked.fact }),
     })
+    // Deltas stamp the build too: a completed delta ran the RUNNING build's
+    // adapters over every touched row, so the projection is this build's.
+    // (Unreachable on a changed build — the build gate at the top of
+    // sessionPull intercepts before the delta branch can run — so this only
+    // refreshes a same-build baseline.)
+    await storage.setMeta(LAST_BUILD_META_KEY, runningBuildFingerprint())
     return {
       entities: summary.entities,
       facts: summary.facts,
@@ -901,6 +944,43 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
   }
 
   try {
+    // BUILD-CHANGE INVALIDATION (before both liveness gates): a boot on a
+    // different build than the one that completed the last walk force-walks
+    // ONCE — re-projecting the whole store under the new build's client
+    // semantics — then re-stamps. getMeta answers undefined (not null) for
+    // a missing key: either way there is no baseline, so the gates below
+    // decide as before (cold start stays the normal cold-start path). An
+    // empty running fingerprint (a page that is not the app shell) never
+    // force-walks on the comparison branch.
+    // LEGACY HERITAGE (the operator's live desktop, 2026-12-17): a store
+    // predating this feature carries probe/seq/totals stamps but NO build
+    // stamp — the freshness bundle booted the morning of the kind filter.
+    // Reading that shape as cold start let the probe gate skip the very
+    // first boot of the build-stamp build, and the stale pre-filter
+    // projection survived. Any stamped store without a build stamp is
+    // pre-feature heritage by construction (cold starts have NEITHER
+    // stamp; every completed walk stamps both) — it force-walks too,
+    // exactly once per upgraded device: this walk writes the build meta,
+    // and from then on the comparison branch owns the gate.
+    const running = runningBuildFingerprint()
+    const storedBuild = await storage.getMeta(LAST_BUILD_META_KEY)
+    const storedProbe = storedBuild === undefined ? await storage.getMeta(PROBE_META_KEY) : undefined
+    const legacyHeritage = storedBuild === undefined && storedProbe !== undefined && storedProbe !== null
+    const buildChanged =
+      (storedBuild !== undefined && storedBuild !== null && storedBuild !== running && running !== '') ||
+      legacyHeritage
+    if (buildChanged) {
+      chipMode = 'full'
+      // The probe is skipped, so no facts total is known — the chip runs its
+      // bare "syncing …" shape until the fact phase counts the journal.
+      localStore.setWalkProgress({ phase: 'entities', factsApplied: 0, factsTotal: null, daysHydrated: 0 })
+      const harvest = await replica.seqCursors()
+      const summary = await replica.refresh({ onChunk })
+      // No probeStamp: the legacy gate's baseline stays untouched on a
+      // build-forced walk (the build meta replaces its role here); the seq
+      // + totals stamps re-baseline from the pre-walk harvest as usual.
+      return await finishFullWalk(summary, harvest)
+    }
     if (storedCursors) {
       // Delta-as-probe: two count-1 delta queries decide the whole tick.
       const deltaProbe = await replica.probeDelta(storedCursors)
