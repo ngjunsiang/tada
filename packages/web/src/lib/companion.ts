@@ -17,6 +17,7 @@
  *  never erase the lane's pulled rails. */
 import type { Item } from '@tada/core'
 import { defaultZone } from '@tada/core'
+import { SessionEventStream } from '@memogarden/appkit/session'
 import { isWebappMode } from './base.js'
 import { entityToItem, entityToTemplate, mgQueryAll, MgAuthError } from './mg.js'
 import { authSessionDead } from './session.js'
@@ -83,9 +84,18 @@ async function loadOnce(): Promise<CompanionLoad> {
  *  slice B): the unsupervised 60 s interval tick is GATED by sane defaults
  *  (SaveData / slow connection / low battery — see intervalPullGateSkips),
  *  while every explicit user action (manual/sign-in), a boot, a focus
- *  comeback, or a platform-granted background-sync window pulls
- *  ungated — those are worth spending the walk on by construction. */
-export type PullReason = 'boot' | 'focus' | 'interval' | 'background-sync' | 'sign-in' | 'manual'
+ *  comeback, a platform-granted background-sync window, or a server push
+ *  pulls ungated — those are worth spending the walk on by construction
+ *  ('push' is P6: the /mg/events SSE notification lane; the SERVER said
+ *  something changed, so the pull is the point). */
+export type PullReason =
+  | 'boot'
+  | 'focus'
+  | 'interval'
+  | 'background-sync'
+  | 'sign-in'
+  | 'manual'
+  | 'push'
 
 /**
  * Sane-default gates for the 'interval' reason ONLY. Absent APIs never gate
@@ -239,9 +249,40 @@ async function registerBackgroundSync(): Promise<void> {
  *  the page routes them through its own session lane (the worker itself
  *  holds no credentials and no IDB), and (b) the one-shot background-sync
  *  registration attempt. Unknown payloads are ignored; the handlers never
- *  throw into the SW event. */
+ *  throw into the SW event.
+ *
+ *  P6 entity-change push: the /mg/events SSE stream is the URGENCY lane —
+ *  each entity_changed / fact_changed notification (the api names what
+ *  moved: table, uuid, feed seq; never row data) triggers ONE pull with
+ *  reason 'push' (ungated — the server said something changed). Coalescing
+ *  is pullCompanion's single-flight, exactly the pinned design: N events
+ *  in a burst ⇒ one tick, and an event arriving mid-tick joins the
+ *  running tick (whose own delta pass covers it — the walk pages past its
+ *  probe watermark). The event carries no data, so the tick re-reads
+ *  through the app's OWN scoped delta pull — scope visibility is never
+ *  bypassed. The 60 s interval stays the liveness fallback (missed
+ *  events, suspended tabs, gated conditions); EventSource's native retry
+ *  covers transport blips, and a stream the api CLOSED (refused auth,
+ *  redeploy) revives on the next comeback pull — one revive attempt per
+ *  focus, never a busy loop. A runtime without EventSource (and a failed
+ *  construction) is a silent skip — absence is honest, the interval owns
+ *  liveness as before. */
 export function wireCompanionTriggers(): () => void {
-  const onComeback = () => void pullCompanion({ reason: 'focus' })
+  let pushStream: SessionEventStream | null = null
+  try {
+    pushStream = new SessionEventStream({
+      path: '/mg/events',
+      onChange: () => {
+        void pullCompanion({ reason: 'push' }).catch(() => {})
+      },
+    })
+  } catch {
+    pushStream = null // no EventSource here — interval-only liveness
+  }
+  const onComeback = () => {
+    pushStream?.revive()
+    void pullCompanion({ reason: 'focus' })
+  }
   window.addEventListener('online', onComeback)
   document.addEventListener('visibilitychange', onComeback)
   window.addEventListener('focus', onComeback)
@@ -266,6 +307,8 @@ export function wireCompanionTriggers(): () => void {
   void registerBackgroundSync()
   return () => {
     clearInterval(timer)
+    pushStream?.close()
+    pushStream = null
     window.removeEventListener('online', onComeback)
     document.removeEventListener('visibilitychange', onComeback)
     window.removeEventListener('focus', onComeback)

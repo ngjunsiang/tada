@@ -17,6 +17,10 @@
  *   topo-ordered, with results fed back to the replica key space.
  * - {@link InMemorySessionStorage} — the reference storage backend for
  *   tests; the browser IndexedDB binding is the caller's (C4).
+ * - {@link SessionEventStream} — the push half (P6 entity-change SSE):
+ *   hold the `/mg/events` subscription, parse notification payloads
+ *   defensively, surface stream state. The host wires each notification
+ *   to its own delta tick; the interval stays the liveness fallback.
  *
  * APP-AGNOSTIC, zero npm deps, zero `@tada/*` imports, zero `node:`
  * builtins — transport and storage are INJECTED.
@@ -47,6 +51,27 @@ export type {
 
 export { InMemorySessionStorage } from './storage-memory.js'
 export { MAX_QUERY_PAGE_RECORDS } from './limits.js'
+
+/**
+ * `SessionEventStream` — the session adapter's PUSH half (P6
+ * entity-change SSE): hold the `/mg/events` subscription, parse
+ * notification payloads defensively, surface stream state. The host
+ * wires each notification to its own delta tick; the interval stays the
+ * liveness fallback.
+ */
+export {
+  SESSION_EVENT_NAMES,
+  SessionEventStream,
+  parseSessionChangeEvent,
+} from './events.js'
+export type {
+  EventSourceFactory,
+  EventSourceLike,
+  SessionChangeEventPayload,
+  SessionEventChange,
+  SessionEventStreamOptions,
+  SessionEventStreamState,
+} from './events.js'
 
 export type {
   CsrfProvider,
