@@ -17,13 +17,17 @@
  * trigger emission re-pulls. Paging respects the api's ≤100/page cap
  * (schemas/semantic.py `le=100` — a larger `count` 400s the whole pull).
  *
- * P4 delta walks restore "pull cost ∝ change, not history": the probe-v2
- * stamp carries the per-plane change_log seq ({@link ReplicaProbe.maxSeq},
- * harvested through the api's empty-range fast path) and
+ * P4 delta walks restore "pull cost ∝ change, not history": the delta
+ * itself is the probe — {@link CoreReplicaClient.probeDelta} issues ONE
+ * count-1 delta query per plane (`since_seq` = the caller's lastSeq; the
+ * api's §6(a) empty-range fast path answers a quiet plane from one MAX
+ * lookup, a changed plane's answer IS the pull's first page) and
  * {@link CoreReplicaClient.refreshDelta} walks only the range since the
  * caller's per-plane cursors — results upsert, the `vanished` drop list is
- * deleted, and the FULL walk stays the cold-start path (unknown or
- * epoch-mismatched cursor, or the safety valve).
+ * deleted, and the FULL walk stays the cold-start path (no stamp,
+ * epoch-mismatched cursor, or the safety valve). Every read carries
+ * `bypass_semantic_api: true` — the audit wrapper's own writes must never
+ * seed the cursor's change feed.
  *
  * APP-AGNOSTIC, zero deps: transport (fetch + CSRF provider) and storage
  * (IndexedDB binding) are injected — appkit ships the logic, not the
@@ -39,13 +43,16 @@ import type {
   ReplicaChange,
   ReplicaChunk,
   ReplicaDeltaCursors,
+  ReplicaDeltaFirstPage,
+  ReplicaDeltaProbe,
+  ReplicaDeltaProbeAnswer,
   ReplicaDeltaSummary,
   ReplicaKind,
-  ReplicaPlaneSeq,
   ReplicaProbe,
   ReplicaProbeState,
   ReplicaRecord,
   ReplicaRefreshSummary,
+  ReplicaWalkTotals,
   SessionClientOptionsBase,
 } from './types.js'
 
@@ -60,12 +67,13 @@ type MgQueryBody = {
 }
 
 /**
- * Probe-v2's per-plane MAX(seq) is harvested through a delta query whose
- * `since_seq` sits beyond every possible row: the api's empty-range fast
- * path answers `{results: [], vanished: [], next_seq: MAX(seq)}` without
- * touching entity/item. 2^53-1 keeps the JSON number exact end to end and
- * is unreachably far above any real change_log seq (SQLite INTEGER PRIMARY
- * KEY tops out at 2^63-1, but a log that long is not a thing).
+ * The full walk's stamp source ({@link CoreReplicaClient.seqCursors}): a
+ * delta query whose `since_seq` sits beyond every possible row rides the
+ * api's empty-range fast path — `{results: [], vanished: [], next_seq:
+ * MAX(seq)}` without touching entity/item. 2^53-1 keeps the JSON number
+ * exact end to end and is unreachably far above any real change_log seq
+ * (SQLite INTEGER PRIMARY KEY tops out at 2^63-1, but a log that long is
+ * not a thing).
  */
 const DELTA_PROBE_SENTINEL = Number.MAX_SAFE_INTEGER
 
@@ -241,24 +249,38 @@ export class CoreReplicaClient {
    * Reuses the chunk/timeout/retry machinery verbatim; per walked query the
    * requests are `{…baseBody, since_seq, count}` pages.
    *
+   * `opts.firstPages` fuses the probe with the pull (delta-as-probe): the
+   * per-plane count-1 answers {@link probeDelta} already fetched are
+   * consumed as each plane's first page (quiet planes consume an empty page
+   * and walk nothing further; changed planes continue from row 1 at the
+   * page size) — no repeated first fetch.
+   *
    * Safety valve: when a walked query's FIRST page announces an answer
-   * (results total + vanished) larger than HALF the query's probe total
-   * (`opts.probe`), the cursor era is presumed lost and a FULL walk runs
-   * instead — returned as `mode: 'full'` with `nextSeq` empty; the caller
-   * stamps fresh cursors from its probe's `maxSeq`.
+   * (results total + vanished) larger than HALF the query's live-row total
+   * (`opts.totals` — stamped by the last full walk; the delta-as-probe world
+   * has no per-tick probe totals), the cursor era is presumed lost and a
+   * FULL walk runs instead — returned as `mode: 'full'` with `nextSeq` =
+   * the pre-fallback-walk seq harvest ({@link seqCursors}, taken BEFORE the
+   * fallback walk's first page for the mid-walk-write safety argument);
+   * the caller stamps its cursors from it. Unknown totals → no valve.
    *
    * Concurrency shares the full walk's single slot: a delta joining a delta
    * rides it; a delta joining a full walk gets the full summary wrapped
-   * into the delta contract (`mode: 'full'`); a full `refresh()` joining
+   * into the delta contract (`mode: 'full'`, no harvest — the caller has no
+   * pre-walk cursor for a walk it did not start); a full `refresh()` joining
    * either gets its summary as-is.
    */
   async refreshDelta(
     sinceSeq: ReplicaDeltaCursors,
-    opts: { onChunk?: (chunk: ReplicaChunk) => Promise<void> | void; probe?: ReplicaProbe } = {},
+    opts: {
+      onChunk?: (chunk: ReplicaChunk) => Promise<void> | void
+      totals?: ReplicaWalkTotals
+      firstPages?: { entity?: DeltaFirstPage; fact?: DeltaFirstPage }
+    } = {},
   ): Promise<ReplicaDeltaSummary> {
     if (this.inFlight) {
       if (this.inFlightDelta) return this.inFlightDelta
-      return this.inFlight.then((summary) => this.deltaSummaryOfFullWalk(summary))
+      return this.inFlight.then((summary) => this.deltaSummaryOfFullWalk(summary, {}))
     }
     const run = this._refreshDelta(sinceSeq, opts)
     // Both slots hold the SAME promise (a delta summary is structurally a
@@ -274,13 +296,17 @@ export class CoreReplicaClient {
     }
   }
 
-  private deltaSummaryOfFullWalk(summary: ReplicaRefreshSummary): ReplicaDeltaSummary {
-    return { ...summary, mode: 'full', applied: summary.entities + summary.facts, vanished: 0, nextSeq: {} }
+  private deltaSummaryOfFullWalk(summary: ReplicaRefreshSummary, seq: ReplicaDeltaCursors): ReplicaDeltaSummary {
+    return { ...summary, mode: 'full', applied: summary.entities + summary.facts, vanished: 0, nextSeq: seq }
   }
 
   private async _refreshDelta(
     sinceSeq: ReplicaDeltaCursors,
-    opts: { onChunk?: (chunk: ReplicaChunk) => Promise<void> | void; probe?: ReplicaProbe },
+    opts: {
+      onChunk?: (chunk: ReplicaChunk) => Promise<void> | void
+      totals?: ReplicaWalkTotals
+      firstPages?: { entity?: DeltaFirstPage; fact?: DeltaFirstPage }
+    },
   ): Promise<ReplicaDeltaSummary> {
     const base = await resolveBaseUrl(this.baseUrl)
     const summary: ReplicaDeltaSummary = {
@@ -309,8 +335,9 @@ export class CoreReplicaClient {
           'entity',
           summary,
           {
+            firstPage: type === this.entityTypes[0] ? opts.firstPages?.entity : undefined,
             onFirstPage: (page) =>
-              this.assertValve(page, probeTotalOfEntity(opts.probe, type)),
+              this.assertValve(page, probeTotalOfEntity(opts.totals, type)),
           },
         )
       } catch (err) {
@@ -355,7 +382,8 @@ export class CoreReplicaClient {
           'fact',
           summary,
           {
-            onFirstPage: (page) => this.assertValve(page, opts.probe?.facts?.total ?? null),
+            firstPage: opts.firstPages?.fact,
+            onFirstPage: (page) => this.assertValve(page, opts.totals?.facts ?? null),
             onPage: async (pageRows) => {
               for (const row of pageRows) {
                 const record = this.rowToRecord(row, 'fact', summary)
@@ -385,14 +413,23 @@ export class CoreReplicaClient {
     return summary
   }
 
-  /** The valve's fallback: converge through a complete full walk (the
-   *  cold-start path) and return its summary in the delta contract's 'full'
-   *  shape — `nextSeq` empty; the caller stamps from its probe. */
+  /** The valve's fallback: harvest the seq cursors FIRST (they must predate
+   *  the fallback walk's first page — see {@link seqCursors}), then converge
+   *  through a complete full walk (the cold-start path). Returned in the
+   *  delta contract's 'full' shape with `nextSeq` = the harvest for the
+   *  caller's stamp; a failed harvest leaves it empty (the caller stamps
+   *  nothing and the next tick full-walks again — conservative). */
   private async runFullWalkFallback(
     onChunk: ((chunk: ReplicaChunk) => Promise<void> | void) | undefined,
   ): Promise<ReplicaDeltaSummary> {
+    let seq: ReplicaDeltaCursors = {}
+    try {
+      seq = await this.seqCursors()
+    } catch {
+      /* the harvest must not block the convergence walk */
+    }
     const full = await this._refresh(onChunk)
-    return this.deltaSummaryOfFullWalk(full)
+    return this.deltaSummaryOfFullWalk(full, seq)
   }
 
   /**
@@ -439,10 +476,12 @@ export class CoreReplicaClient {
       deletedEntities: [],
       deletedFacts: [],
       chunkApplyErrors: 0,
+      totals: { entities: {} },
     }
 
     for (const type of this.entityTypes) {
-      const rows = await this.queryPages(base, { op: 'query', type }, summary)
+      const { rows, lastTotal } = await this.queryPages(base, { op: 'query', type }, summary)
+      summary.totals!.entities[type] = lastTotal
       const records: ReplicaRecord[] = []
       for (const row of rows) {
         const record = this.rowToRecord(row, 'entity', summary)
@@ -480,7 +519,7 @@ export class CoreReplicaClient {
         buffer.length = 0
         await this.emitChunk(onChunk, { kind: 'fact', records: chunkRecords }, summary)
       }
-      await this.queryPages(
+      const factWalk = await this.queryPages(
         base,
         { op: 'query', target_type: 'fact', filters: this.factFilters },
         summary,
@@ -499,6 +538,7 @@ export class CoreReplicaClient {
           },
         },
       )
+      summary.totals!.facts = factWalk.lastTotal
       await flushBuffer()
       await this.deleteAbsentReplicaRows('fact', null, walkedFactUuids, summary)
     }
@@ -558,15 +598,16 @@ export class CoreReplicaClient {
   }
 
   /**
-   * Cheap freshness probe (P3, the readly pattern), probe-v2 (P4): one
-   * one-row query per walked query — `{total, newestUuid}` catches additions
-   * and supersede-and-replace (total unchanged, uuid new) — plus ONE extra
-   * one-row delta query per plane ({@link probePlaneSeq}) harvesting the
-   * plane's change_log MAX(seq) into `maxSeq`. With the seq in the stamp,
-   * EVERY write (in-place entity amends included) moves the stamp and opens
-   * a delta pull within one tick — the P4 answer to the invisible-amend
-   * gap. Throws on failure; the caller keeps its previous state
-   * (conservative) and retries next tick.
+   * Cheap freshness probe (P3, the readly pattern): ONE one-row query per
+   * walked query — `{total, newestUuid}` catches additions and supersede-
+   * and-replace (total unchanged, uuid new). Throws on failure; the caller
+   * keeps its previous state (conservative) and retries next tick.
+   *
+   * P4 note: this is the LEGACY-API FALLBACK liveness gate only. A delta-
+   * capable api is probed by {@link probeDelta} instead — the delta itself
+   * is the probe (a legacy answer never echoes `next_seq`, so it can never
+   * read as quiet; without this gate a rolled-back api would full-walk on
+   * every tick).
    */
   async probe(): Promise<ReplicaProbe> {
     const base = await resolveBaseUrl(this.baseUrl)
@@ -574,22 +615,9 @@ export class CoreReplicaClient {
     for (const type of this.entityTypes) {
       entities[type] = await this.probeQuery(base, { op: 'query', type })
     }
-    // One sentinel delta query per plane (probe-v2): the entity plane once
-    // (its types share core.change_log), the fact plane when walked. A
-    // legacy api ignores the unknown `since_seq` field and echoes no
-    // `next_seq` → null → this client stays on the full walk.
-    const maxSeq: ReplicaPlaneSeq = {
-      entity: await this.probePlaneSeq(base, { op: 'query', type: this.entityTypes[0] }),
-      fact: null,
-    }
-    const probe: ReplicaProbe = { entities, maxSeq }
+    const probe: ReplicaProbe = { entities }
     if (this.includeFacts) {
       probe.facts = await this.probeQuery(base, {
-        op: 'query',
-        target_type: 'fact',
-        filters: this.factFilters,
-      })
-      maxSeq.fact = await this.probePlaneSeq(base, {
         op: 'query',
         target_type: 'fact',
         filters: this.factFilters,
@@ -598,11 +626,82 @@ export class CoreReplicaClient {
     return probe
   }
 
-  /** One one-row delta query per plane (probe-v2): `since_seq` parked
-   *  beyond every possible row ({@link DELTA_PROBE_SENTINEL}) rides the api's
-   *  empty-range fast path — the answer carries the plane's change_log
-   *  MAX(seq) as `next_seq` without touching entity/item. Same no-retry
-   *  posture as the rest of the probe. */
+  /**
+   * Delta-as-probe (P4): ONE one-row delta query per walked plane —
+   * `{…planeBody, since_seq: <the caller's lastSeq>, count: 1}` — the api's
+   * §6(a) empty-range fast path answers a quiet plane with
+   * `{results: [], vanished: [], next_seq: MAX}` (one MAX lookup, no
+   * entity/item touch), and a changed plane's answer IS the delta pull's
+   * first page (feed it back through `refreshDelta`'s `firstPages` — the
+   * pull continues from it, count reverting to the page size). Every write
+   * (in-place entity amends included) moves the plane's change_log, so the
+   * probe catches everything the P3 totals/newestUuid pair caught plus the
+   * amends, at two queries per tick instead of five.
+   *
+   * Same no-retry posture as {@link probe}: a transient failure throws and
+   * the caller's next tick re-probes (conservative keep-previous-state).
+   * An answer with `nextSeq: null` (no echo) means the api did NOT honor
+   * the delta contract (legacy shape) — the caller falls back to
+   * {@link probe} + its stamp.
+   */
+  async probeDelta(cursors: ReplicaDeltaCursors): Promise<ReplicaDeltaProbe> {
+    const base = await resolveBaseUrl(this.baseUrl)
+    const probe: ReplicaDeltaProbe = {
+      entity: await this.probeDeltaPlane(base, { op: 'query', type: this.entityTypes[0] }, cursors.entity),
+    }
+    if (this.includeFacts) {
+      probe.fact = await this.probeDeltaPlane(
+        base,
+        { op: 'query', target_type: 'fact', filters: this.factFilters },
+        cursors.fact,
+      )
+    }
+    return probe
+  }
+
+  /** One plane's delta-as-probe query. No cursor for the plane → a
+   *  legacy-shaped null answer (the caller cannot delta it). */
+  private async probeDeltaPlane(
+    base: string,
+    planeBody: MgQueryBody,
+    sinceSeq: number | undefined,
+  ): Promise<ReplicaDeltaProbeAnswer> {
+    if (sinceSeq === undefined) {
+      return { results: [], rows: [], vanished: [], total: 0, nextSeq: null, quiet: false }
+    }
+    const page = await this.postQueryPage(base, { ...planeBody, since_seq: sinceSeq }, 1, 0, { retries: 0 })
+    return deltaProbeAnswerOf(page)
+  }
+
+  /**
+   * Per-plane change_log cursors harvested through the SENTINEL delta query
+   * ({@link DELTA_PROBE_SENTINEL} — its range is empty by construction, so
+   * the fast path answers `next_seq: MAX(seq)` from one MAX lookup). This is
+   * the full walk's stamp source, and it MUST run BEFORE the walk: a cursor
+   * measured before the walk's first page re-delivers every mid-walk write
+   * through the next delta (a post-walk MAX would stamp them away — the
+   * pagination race could skip a row that changed mid-walk, and a
+   * post-walk cursor excludes its seq). A plane whose answer echoes no
+   * `next_seq` (legacy api) is absent.
+   */
+  async seqCursors(): Promise<ReplicaDeltaCursors> {
+    const base = await resolveBaseUrl(this.baseUrl)
+    const cursors: ReplicaDeltaCursors = {}
+    const entity = await this.probePlaneSeq(base, { op: 'query', type: this.entityTypes[0] })
+    if (entity !== null) cursors.entity = entity
+    if (this.includeFacts) {
+      const fact = await this.probePlaneSeq(base, {
+        op: 'query',
+        target_type: 'fact',
+        filters: this.factFilters,
+      })
+      if (fact !== null) cursors.fact = fact
+    }
+    return cursors
+  }
+
+  /** One sentinel delta query ({@link seqCursors}). Same no-retry posture
+   *  as the rest of the probe family. */
   private async probePlaneSeq(base: string, baseBody: MgQueryBody): Promise<number | null> {
     const page = await this.postQueryPage(base, { ...baseBody, since_seq: DELTA_PROBE_SENTINEL }, 1, 0, {
       retries: 0,
@@ -636,7 +735,9 @@ export class CoreReplicaClient {
   /** Paginate one query until `total` is consumed — never above the page cap.
    *  `onPage` (optional) receives each page's rows as they land: the fact walk
    *  uses it for chunk-level persistence (durable progress under a killed
-   *  walk). Per-page transport: `AbortSignal.timeout` + bounded transient
+   *  walk). Returns the collected rows plus the LAST page's `total` — the
+   *  freshest live-row count the walk saw (the P4 valve's stamped baseline).
+   *  Per-page transport: `AbortSignal.timeout` + bounded transient
    *  retries (a 33 s heartbeat-contention 500 or one hung connection must
    *  never discard a 4-minute walk again). */
   private async queryPages(
@@ -644,8 +745,9 @@ export class CoreReplicaClient {
     baseBody: MgQueryBody,
     summary: ReplicaRefreshSummary,
     opts: { onPage?: (rows: Record<string, unknown>[]) => Promise<void> | void } = {},
-  ): Promise<Record<string, unknown>[]> {
+  ): Promise<DeltaQueryWalk> {
     const rows: Record<string, unknown>[] = []
+    let lastTotal = 0
     let startIndex = 0
     for (;;) {
       const page = await this.postQueryPage(base, baseBody, this.pageSize, startIndex)
@@ -657,12 +759,12 @@ export class CoreReplicaClient {
       }
       rows.push(...collected)
       summary.pages++
+      lastTotal = typeof page['total'] === 'number' ? page['total'] : rows.length
       if (opts.onPage) await opts.onPage(collected)
-      const total = typeof page['total'] === 'number' ? page['total'] : rows.length
       startIndex += pageRows.length
-      if (pageRows.length === 0 || startIndex >= total) break
+      if (pageRows.length === 0 || startIndex >= lastTotal) break
     }
-    return rows
+    return { rows, lastTotal }
   }
 
   /** The delta twin of {@link queryPages}: the same paging loop (page cap,
@@ -674,8 +776,11 @@ export class CoreReplicaClient {
    *  moves the plane's MAX between pages; the minimum re-examines the whole
    *  walked tail next round and can never skip).
    *
-   *  `onFirstPage` receives the first page before any further paging so the
-   *  caller can trip the safety valve before the query applies anything. */
+   *  `opts.firstPage` (delta-as-probe fusion) is consumed as page 0 instead
+   *  of re-fetching it — the count-1 answer {@link probeDelta} already
+   *  brought back; continuation pages revert to the page size.
+   *  `onFirstPage` runs before any further paging so the safety valve can
+   *  trip before the query applies anything. */
   private async queryDeltaPages(
     base: string,
     baseBody: MgQueryBody,
@@ -683,7 +788,8 @@ export class CoreReplicaClient {
     plane: 'entity' | 'fact',
     summary: ReplicaDeltaSummary,
     opts: {
-      onFirstPage?: (page: Record<string, unknown>) => void
+      firstPage?: DeltaFirstPage
+      onFirstPage?: (page: DeltaFirstPage) => void
       onPage?: (rows: Record<string, unknown>[]) => Promise<void> | void
     } = {},
   ): Promise<DeltaPageWalk> {
@@ -692,12 +798,18 @@ export class CoreReplicaClient {
     let startIndex = 0
     let first = true
     for (;;) {
-      const page = await this.postQueryPage(base, { ...baseBody, since_seq: sinceSeq }, this.pageSize, startIndex)
+      let page: DeltaFirstPage
+      if (first && opts.firstPage) {
+        page = opts.firstPage
+      } else {
+        const raw = await this.postQueryPage(base, { ...baseBody, since_seq: sinceSeq }, this.pageSize, startIndex)
+        page = deltaFirstPageOf(raw, rows.length)
+      }
       if (first) {
         first = false
         opts.onFirstPage?.(page)
       }
-      const pageRows = Array.isArray(page['results']) ? (page['results'] as unknown[]) : []
+      const pageRows = page.results
       const collected: Record<string, unknown>[] = []
       for (const row of pageRows) {
         if (row !== null && typeof row === 'object') collected.push(row as Record<string, unknown>)
@@ -705,16 +817,15 @@ export class CoreReplicaClient {
       }
       rows.push(...collected)
       summary.pages++
-      for (const entry of Array.isArray(page['vanished']) ? page['vanished'] : []) {
+      for (const entry of page.vanished) {
         if (typeof entry === 'string' && entry.length > 0) vanished.add(entry)
       }
-      const nextSeq = page['next_seq']
-      if (typeof nextSeq === 'number' && Number.isFinite(nextSeq)) {
+      if (page.nextSeq !== null) {
         const current = summary.nextSeq[plane]
-        if (current === undefined || nextSeq < current) summary.nextSeq[plane] = nextSeq
+        if (current === undefined || page.nextSeq < current) summary.nextSeq[plane] = page.nextSeq
       }
       if (opts.onPage) await opts.onPage(collected)
-      const total = typeof page['total'] === 'number' ? page['total'] : rows.length
+      const total = page.total
       startIndex += pageRows.length
       if (pageRows.length === 0 || startIndex >= total) break
     }
@@ -725,22 +836,31 @@ export class CoreReplicaClient {
    * The P4 safety valve, evaluated on the delta's FIRST page: its `total`
    * is the whole query's changed-row count and `vanished` rides the page
    * whole, so one page decides. When the answer covers more than HALF the
-   * query's probe total, the cursor era is presumed lost (a foreign-app
-   * import, a rolled-back instance): delta-applying it would be a slow full
-   * walk WITHOUT the convergence guarantees (no absence reconciliation), so
-   * the walk is routed into a real full walk instead. Unknown probe total →
-   * no valve.
+   * query's live-row total (the last full walk's stamp — the delta-as-probe
+   * world has no per-tick probe totals), the cursor era is presumed lost (a
+   * foreign-app import, a restored instance): delta-applying it would be a
+   * slow full walk WITHOUT the convergence guarantees (no absence
+   * reconciliation), so the walk is routed into a real full walk instead.
+   * Unknown live total → no valve.
    */
-  private assertValve(page: Record<string, unknown>, probeTotal: number | null): void {
-    if (probeTotal === null) return
-    const total = typeof page['total'] === 'number' ? page['total'] : 0
-    const vanished = Array.isArray(page['vanished']) ? page['vanished'].length : 0
-    if (total + vanished > probeTotal / 2) throw new DeltaValveTripped()
+  private assertValve(page: DeltaFirstPage, liveTotal: number | null): void {
+    if (liveTotal === null) return
+    if (page.total + page.vanished.length > liveTotal / 2) throw new DeltaValveTripped()
   }
 
   /** One resilient /mg query page: timeout signal + bounded retries on
    *  transient failures (transport death status 0, 5xx, 429 — never 4xx
-   *  validation, never an `ok:false` envelope, never a 401 verdict). */
+   *  validation, never an `ok:false` envelope, never a 401 verdict).
+   *
+   *  Every replica read rides `bypass_semantic_api: true` (the field sits on
+   *  SemanticRequest, honored unconditionally by with_audit — verified
+   *  api/schemas/semantic.py:48 + handlers/decorators.py:145): the audit
+   *  wrapper writes an Action + ActionResult AFTER the response's next_seq
+   *  read, so an unaudited=false pull would seed the very change_log rows
+   *  its own cursor then skips past — the stamp would differ every tick,
+   *  the fast path would never fire on the fact plane, and the pulls would
+   *  write ~2k Action facts/hr of pure read noise. The replica is a read
+   *  lane; the viewer's mgQueryAll keeps its own behavior. */
   private async postQueryPage(
     base: string,
     baseBody: MgQueryBody,
@@ -756,7 +876,7 @@ export class CoreReplicaClient {
         const envelope = await postEnvelope(
           this.fetchImpl,
           url,
-          { ...baseBody, count, start_index: startIndex },
+          { ...baseBody, bypass_semantic_api: true, count, start_index: startIndex },
           await sessionHeaders(this.getCsrfToken),
           { signal: AbortSignal.timeout(this.pageTimeoutMs) },
         )
@@ -902,19 +1022,56 @@ interface DeltaPageWalk {
   vanished: string[]
 }
 
+/** One full-walk query's harvest: the collected rows and the LAST page's
+ *  live-row `total` (the P4 valve's stamped baseline). */
+interface DeltaQueryWalk {
+  rows: Record<string, unknown>[]
+  lastTotal: number
+}
+
+/** One delta page's parsed answer — either a raw `/mg` response normalized
+ *  by {@link deltaFirstPageOf} or the fused count-1 page {@link probeDelta}
+ *  already fetched (delta-as-probe). */
+type DeltaFirstPage = ReplicaDeltaFirstPage
+
+function deltaFirstPageOf(page: Record<string, unknown>, collectedSoFar: number): DeltaFirstPage {
+  const results = Array.isArray(page['results']) ? (page['results'] as unknown[]) : []
+  return {
+    results: results.filter((r): r is Record<string, unknown> => r !== null && typeof r === 'object'),
+    vanished: Array.isArray(page['vanished']) ? page['vanished'] : [],
+    total: typeof page['total'] === 'number' ? page['total'] : collectedSoFar,
+    nextSeq:
+      typeof page['next_seq'] === 'number' && Number.isFinite(page['next_seq'])
+        ? (page['next_seq'] as number)
+        : null,
+  }
+}
+
+function deltaProbeAnswerOf(page: Record<string, unknown>): ReplicaDeltaProbeAnswer {
+  const answer = deltaFirstPageOf(page, 0)
+  return {
+    ...answer,
+    rows: answer.results,
+    // Verified-empty fast-path answer: no rows, no drops, AND a cursor echo
+    // (a legacy api answers a plain one-row query with no delta fields —
+    // never readable as quiet).
+    quiet: answer.results.length === 0 && answer.vanished.length === 0 && answer.nextSeq !== null,
+  }
+}
+
 /** Internal control-flow signal: the safety valve tripped mid-delta and the
  *  walk falls back to a full one. Never escapes {@link refreshDelta}. */
 class DeltaValveTripped extends Error {
   constructor() {
-    super('delta answer exceeded half the probe total — falling back to a full walk')
+    super('delta answer exceeded half the stamped live total — falling back to a full walk')
     this.name = 'DeltaValveTripped'
   }
 }
 
-/** The probe total the valve compares a walked query's answer against — the
- *  same query's `{total, newestUuid}` line from the caller's probe. */
-function probeTotalOfEntity(probe: ReplicaProbe | undefined, type: string): number | null {
-  const total = probe?.entities[type]?.total
+/** The live total the valve compares a walked query's answer against — the
+ *  same query's total as stamped by the last full walk. */
+function probeTotalOfEntity(totals: ReplicaWalkTotals | undefined, type: string): number | null {
+  const total = totals?.entities[type]
   return typeof total === 'number' ? total : null
 }
 

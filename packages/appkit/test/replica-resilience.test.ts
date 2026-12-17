@@ -16,8 +16,8 @@
  * - a completed walk deletes absent rows from the replica (entities per
  *   walked type, facts journal-wide) and carries them in the summary;
  *   optimistic pending rows are never deletion candidates.
- * - probe(): one one-row query per walked query (`{total, newestUuid}`) plus
- *   one per-plane seq-harvest delta query (probe-v2, P4).
+ * - probe(): one one-row query per walked query, `{total, newestUuid}` (the
+ *   LEGACY-api fallback gate; delta-capable apis are probed by probeDelta).
  */
 
 import assert from 'node:assert/strict'
@@ -264,7 +264,7 @@ test('every /mg fetch carries an AbortSignal (the per-page timeout lane)', async
   }
 })
 
-test('probe(): one one-row query per walked query + one per-plane seq harvest (probe-v2); probe failures never retry', async () => {
+test('probe(): one one-row query per walked query (the LEGACY-api fallback gate), {total, newestUuid} shape; probe failures never retry', async () => {
   const server = mgServer({
     tasks: [taskEntity('core_t1'), taskEntity('core_t2')],
     recurrences: [taskEntity('core_r1', 'r-uid')],
@@ -272,7 +272,7 @@ test('probe(): one one-row query per walked query + one per-plane seq harvest (p
   })
   const replica = makeReplica(server, new InMemorySessionStorage())
   const probe = await replica.probe()
-  assert.equal(server.calls.length, 5) // Task + Recurrence + facts probes + 2 per-plane seq harvests
+  assert.equal(server.calls.length, 3) // Task + Recurrence + facts — nothing else
   for (const call of server.calls) {
     assert.equal(call.body['count'], 1)
     assert.equal(call.body['start_index'], 0)
@@ -280,17 +280,6 @@ test('probe(): one one-row query per walked query + one per-plane seq harvest (p
   assert.deepEqual(probe.entities['Task'], { total: 2, newestUuid: 'core_t1' })
   assert.deepEqual(probe.entities['Recurrence'], { total: 1, newestUuid: 'core_r1' })
   assert.deepEqual(probe.facts, { total: 3, newestUuid: 'soil_f1' })
-  // The two seq-harvest queries are DELTA queries with since_seq parked
-  // beyond every possible row (the api's empty-range fast path answers with
-  // the plane's MAX as next_seq) — one per plane, both still one-row.
-  const seqHarvests = server.calls.filter((c) => typeof c.body['since_seq'] === 'number')
-  assert.equal(seqHarvests.length, 2)
-  for (const harvest of seqHarvests) {
-    assert.equal(harvest.body['since_seq'], Number.MAX_SAFE_INTEGER)
-  }
-  // This mock echoes no next_seq (legacy api shape) → the stamp's seq is
-  // null on both planes and the client stays on the full walk.
-  assert.deepEqual(probe.maxSeq, { entity: null, fact: null })
 
   // A dead server: the probe throws on the FIRST failure with NO retry —
   // the caller keeps its previous state and the next tick re-probes.

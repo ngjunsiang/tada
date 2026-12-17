@@ -152,7 +152,8 @@ class MockCoreState {
   }
 }
 
-function deltaServer(state: MockCoreState): { fetch: FetchLike } {
+function deltaServer(state: MockCoreState): { fetch: FetchLike; calls: Array<Record<string, unknown>> } {
+  const calls: Array<Record<string, unknown>> = []
   const fetch: FetchLike = async (_url, init) => {
     const body = (init?.body ? JSON.parse(String(init.body)) : {}) as {
       type?: string
@@ -161,6 +162,7 @@ function deltaServer(state: MockCoreState): { fetch: FetchLike } {
       start_index?: number
       since_seq?: number
     }
+    calls.push(body)
     const live = state.rowsFor(body)
     const start = typeof body.start_index === 'number' ? body.start_index : 0
     const count = typeof body.count === 'number' ? body.count : 100
@@ -199,7 +201,7 @@ function deltaServer(state: MockCoreState): { fetch: FetchLike } {
       result: { results: page, total, start_index: start, count: page.length, ...extra },
     })
   }
-  return { fetch }
+  return { fetch, calls }
 }
 
 function makeReplica(
@@ -243,8 +245,8 @@ test('a delta from the probe cursors converges exactly like a fresh full walk �
   const storage = new InMemorySessionStorage()
   const replica = makeReplica(deltaServer(state), storage)
   await replica.refresh() // cold start: the full walk
-  const probe = await replica.probe()
-  assert.deepEqual(probe.maxSeq, { entity: 11, fact: 4 }) // 10 task + 1 recurrence inserts; 4 fact inserts
+  const cursors = await replica.seqCursors()
+  assert.deepEqual(cursors, { entity: 11, fact: 4 }) // 10 task + 1 recurrence inserts; 4 fact inserts
 
   // Core moves: an in-place entity amend (uuid stable — the UPDATE trigger
   // fires on data change), an addition, and a fact supersede (insert the
@@ -258,10 +260,9 @@ test('a delta from the probe cursors converges exactly like a fresh full walk �
   state.logInsert('soil', 'soil_f5')
   state.logInsert('soil', 'soil_f2')
 
-  const delta = await replica.refreshDelta(
-    { entity: probe.maxSeq.entity!, fact: probe.maxSeq.fact! },
-    { probe },
-  )
+  const delta = await replica.refreshDelta(cursors, {
+    totals: { entities: { Task: 10, Recurrence: 1 }, facts: 4 }, // the last full walk's stamp
+  })
   assert.equal(delta.mode, 'delta')
   assert.equal(delta.entities, 2) // t2 amended + t11 added
   assert.equal(delta.facts, 1) // f5
@@ -382,7 +383,7 @@ test('an empty delta applies nothing, reconciles nothing, and still carries the 
 // The safety valve — a lost cursor era falls back to the full walk
 // ============================================================================
 
-test('a delta answer beyond half the probe total trips the valve into a full walk (mode full, empty nextSeq, converged)', async () => {
+test('a delta answer beyond half the stamped live total trips the valve into a full walk (mode full, pre-walk harvest in nextSeq, converged)', async () => {
   const state = new MockCoreState()
   state.tasks = [taskEntity('core_t1')]
   state.facts = [
@@ -397,12 +398,12 @@ test('a delta answer beyond half the probe total trips the valve into a full wal
   const storage = new InMemorySessionStorage()
   const replica = makeReplica(deltaServer(state), storage)
   await replica.refresh()
-  const probe = await replica.probe()
-  assert.equal(probe.facts?.total, 4)
+  const cursors = await replica.seqCursors()
+  assert.deepEqual(cursors, { entity: 1, fact: 4 })
 
-  // THE LOST ERA: 3 of 4 facts superseded at once (3 new versions + 3
-  // vanished = 6 > half of 4) — a foreign-app import or rolled-back
-  // instance shape.
+  // THE LOST ERA: 3 of 4 facts superseded at once (4 changed live + 3
+  // vanished = 7 > half of the stamped 4) — a foreign-app import or
+  // rolled-back instance shape.
   state.facts = [
     eventFactRow('soil_f1', 'u1'),
     eventFactRow('soil_f5', 'u5'),
@@ -415,12 +416,15 @@ test('a delta answer beyond half the probe total trips the valve into a full wal
   }
 
   const chunks: ReplicaChunk[] = []
-  const delta = await replica.refreshDelta(
-    { entity: probe.maxSeq.entity!, fact: probe.maxSeq.fact! },
-    { probe, onChunk: (chunk) => chunks.push(chunk) },
-  )
+  const delta = await replica.refreshDelta(cursors, {
+    totals: { entities: { Task: 1, Recurrence: 0 }, facts: 4 },
+    onChunk: (chunk) => chunks.push(chunk),
+  })
   assert.equal(delta.mode, 'full')
-  assert.deepEqual(delta.nextSeq, {}) // the caller stamps from its probe instead
+  // nextSeq carries the PRE-FALLBACK-WALK seq harvest (measured before the
+  // fallback walk's first page — every mid-walk write re-delivers through
+  // the next delta).
+  assert.deepEqual(delta.nextSeq, { entity: 1, fact: 11 })
   // The full walk converged everything (f2/f3/f4 gone — absence
   // reconciliation), and its chunks flowed through onChunk.
   const uuids = (await storage.listReplicaRecords()).map((r) => r.uuid).sort()
@@ -511,10 +515,10 @@ test('a delta joining a delta shares the flight; refresh() joining a delta gets 
 })
 
 // ============================================================================
-// Probe-v2 — maxSeq harvested per plane through the sentinel delta query
+// Delta-as-probe — probeDelta (the fused liveness check) + seqCursors
 // ============================================================================
 
-test('probe-v2: maxSeq harvested per plane through the sentinel delta query (fast-path answered)', async () => {
+test('probeDelta: a quiet plane is a verified-empty fast-path answer; a changed plane answers the delta first page', async () => {
   const state = new MockCoreState()
   state.tasks = [taskEntity('core_t1'), taskEntity('core_t2')]
   state.facts = [eventFactRow('soil_f1', 'u1')]
@@ -522,19 +526,114 @@ test('probe-v2: maxSeq harvested per plane through the sentinel delta query (fas
   state.logInsert('core', 'core_t2')
   state.logInsert('soil', 'soil_f1')
 
-  const replica = makeReplica(deltaServer(state), new InMemorySessionStorage())
-  const probe = await replica.probe()
-  // The sentinel's since_seq sits beyond every row → the empty-range fast
-  // path answers with the plane's MAX(seq) — per plane, not per query.
-  assert.deepEqual(probe.maxSeq, { entity: 2, fact: 1 })
+  const server = deltaServer(state)
+  const replica = makeReplica(server, new InMemorySessionStorage())
+  const cursors = await replica.seqCursors()
+  assert.deepEqual(cursors, { entity: 2, fact: 1 })
 
-  // And the stamp moves when the log moves — a fresh write (an in-place
-  // amend shape) is visible to the probe WITHOUT any totals change.
-  state.logInsert('core', 'core_t1')
-  const probe2 = await replica.probe()
-  assert.deepEqual(probe2.maxSeq, { entity: 3, fact: 1 })
-  assert.deepEqual(probe2.entities['Task'], { total: 2, newestUuid: 'core_t1' }) // totals unchanged
+  // Quiet tick: both ranges empty → the fast path answers from the log
+  // alone (one MAX lookup each, no rows), with the plane's cursor as echo.
+  const quiet = await replica.probeDelta(cursors)
+  assert.equal(quiet.entity.quiet, true)
+  assert.deepEqual(quiet.entity.rows, [])
+  assert.deepEqual(quiet.entity.vanished, [])
+  assert.equal(quiet.entity.nextSeq, 2)
+  assert.equal(quiet.fact?.quiet, true)
+  assert.equal(quiet.fact?.nextSeq, 1)
+
+  // Changed tick: one in-place entity amend (invisible to totals probes)
+  // moves the plane's log — the answer IS the delta's first page.
+  state.tasks[1] = taskEntity('core_t2', 'Task', { data: { title: 'amended in place' } })
+  state.logInsert('core', 'core_t2')
+  const changed = await replica.probeDelta(cursors)
+  assert.equal(changed.entity.quiet, false)
+  assert.equal(changed.entity.total, 1)
+  assert.deepEqual(changed.entity.rows.map((r) => r['uuid']), ['core_t2'])
+  assert.equal(changed.entity.nextSeq, 3) // the plane's cursor at query time
+  assert.equal(changed.fact?.quiet, true) // the other plane stayed quiet
+  // The probe queries were one-row delta queries with the caller's cursors
+  // (the seqCursors sentinel queries ride since_seq = MAX_SAFE_INTEGER and
+  // are filtered out here).
+  const probeCalls = server.calls.filter(
+    (b) => typeof b['since_seq'] === 'number' && b['since_seq'] !== Number.MAX_SAFE_INTEGER,
+  )
+  assert.equal(probeCalls.length, 4) // the quiet probe's 2 + the changed probe's 2
+  for (const call of probeCalls) {
+    assert.equal(call['count'], 1)
+    assert.equal(call['start_index'], 0)
+  }
 })
+
+test('probeDelta: an answer without a next_seq echo is legacy-shaped — never quiet, never deltaable', async () => {
+  const state = new MockCoreState()
+  state.tasks = [taskEntity('core_t1')]
+  state.logInsert('core', 'core_t1')
+  const base = deltaServer(state)
+  const legacy: FetchLike = async (url, init) => {
+    const response = await base.fetch(url, init)
+    const body = (await response.json()) as { result: Record<string, unknown> }
+    delete body.result['next_seq'] // the legacy wire omits the delta fields entirely
+    delete body.result['vanished']
+    return jsonResponse(200, body)
+  }
+  const replica = makeReplica({ fetch: legacy }, new InMemorySessionStorage())
+  const probe = await replica.probeDelta({ entity: 1, fact: 0 })
+  assert.equal(probe.entity.nextSeq, null)
+  assert.equal(probe.entity.quiet, false) // rows came back (a normal one-row answer)
+  assert.equal(probe.fact?.nextSeq, null) // empty range, but no echo → still legacy
+  assert.equal(probe.fact?.quiet, false)
+})
+
+test('refreshDelta consumes the probe answers as its first pages (the fusion) — no repeated first fetch', async () => {
+  const state = new MockCoreState()
+  state.tasks = [taskEntity('core_t1')]
+  state.facts = [eventFactRow('soil_f1', 'u1'), eventFactRow('soil_f2', 'u2')]
+  state.logInsert('core', 'core_t1')
+  for (const row of state.facts) state.logInsert('soil', row.uuid as string)
+
+  const storage = new InMemorySessionStorage()
+  await makeReplica(deltaServer(state), storage).refresh() // cold full walk
+  const cold = deltaServer(state)
+  const cursors = (await makeReplica(cold, storage).seqCursors()) as { entity: number; fact: number }
+
+  // Two change_log rows (one insert + one delete): the changed-live answer
+  // is 1 row — its probe page carries it whole (count 1), and the vanished
+  // list rides alongside; the pull must CONTINUE from the probe page, not
+  // re-fetch page 0.
+  state.facts.push(eventFactRow('soil_f3', 'u3'))
+  state.facts = state.facts.filter((f) => f.uuid !== 'soil_f1')
+  state.logInsert('soil', 'soil_f3')
+  state.logInsert('soil', 'soil_f1')
+
+  const server = deltaServer(state)
+  const replica = makeReplica(server, storage, { pageSize: 100 })
+  const deltaProbe = await replica.probeDelta(cursors)
+  assert.equal(deltaProbe.entity.quiet, true)
+  assert.equal(deltaProbe.fact?.quiet, false)
+  assert.equal(deltaProbe.fact?.total, 1)
+  assert.deepEqual(deltaProbe.fact?.rows.map((r) => r['uuid']), ['soil_f3'])
+  assert.deepEqual(deltaProbe.fact?.vanished, ['soil_f1'])
+
+  const callsBefore = server.calls.length
+  const delta = await replica.refreshDelta(cursors, {
+    // an aged totals stamp — the 2-change answer (1 result + 1 vanished) is
+    // well under half of it, no valve
+    totals: { entities: { Task: 1, Recurrence: 0 }, facts: 10 },
+    firstPages: { entity: deltaProbe.entity, fact: deltaProbe.fact },
+  })
+  assert.equal(delta.mode, 'delta')
+  assert.equal(delta.facts, 1)
+  assert.deepEqual(delta.deletedFacts.map((r) => r.uuid), ['soil_f1'])
+  // Exactly ONE further /mg query fired (the Recurrence walk's own page 0 —
+  // no firstPage exists for it): the Task and facts planes consumed their
+  // fused pages without a fetch.
+  assert.equal(server.calls.length - callsBefore, 1)
+  assert.equal(server.calls[callsBefore]['type'], 'Recurrence')
+  // The delta still stamped its cursors from the fused pages' echoes
+  // (each page carries the plane's MAX at its answer time).
+  assert.deepEqual(delta.nextSeq, { entity: 1, fact: 4 })
+})
+
 
 // ============================================================================
 // F fold-in — rowToRecord copies the api's relation edges (item 9)

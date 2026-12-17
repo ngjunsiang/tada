@@ -87,6 +87,13 @@ export interface ReplicaRefreshSummary {
    * emitted, so a UI-apply hiccup must never fail (or discard) the walk.
    */
   chunkApplyErrors: number
+  /**
+   * P4: the walk's live-row totals per walked query (each query's LAST
+   * page's `total` — the freshest count the walk saw). Full walks only;
+   * the caller stamps them and hands them back as the delta safety valve's
+   * baseline.
+   */
+  totals?: ReplicaWalkTotals
 }
 
 /**
@@ -102,12 +109,14 @@ export interface ReplicaRefreshSummary {
 export interface ReplicaDeltaSummary extends ReplicaRefreshSummary {
   /**
    * 'delta' — the cursor range was walked and applied. 'full' — the safety
-   * valve tripped (this delta's rows exceeded half the probe total) or an
-   * in-flight FULL walk was joined: a complete full walk ran instead,
-   * `nextSeq` is empty, and the caller must stamp its cursors from the
-   * probe's `maxSeq` — the full walk's pull-scoped seq snapshot (measured
-   * at the pull's probe; anything landing after it re-delivers through the
-   * next delta and converges by upsert).
+   * valve tripped (this delta's rows exceeded half the stamped live total)
+   * or an in-flight FULL walk was joined: a complete full walk ran instead.
+   * `nextSeq` then carries the PRE-FALLBACK-WALK seq harvest (taken before
+   * the fallback walk's first page — a cursor measured after the walk could
+   * stamp away a mid-walk write that the pagination race skipped); the
+   * caller stamps its cursors from it. An empty `nextSeq` (harvest failed,
+   * or a joined walk the caller did not start) means stamp nothing — the
+   * next tick full-walks again, conservative.
    */
   mode: 'delta' | 'full'
   /** Rows upserted (`entities + facts`). */
@@ -150,17 +159,6 @@ export interface ReplicaProbeState {
 }
 
 /**
- * Per-plane change_log MAX(seq) (probe-v2): the `entity` plane's
- * core.change_log cursor and the `fact` plane's soil.change_log cursor.
- * Null on a plane the server could not answer with a seq (legacy api — no
- * `next_seq` echo) or the client does not walk (includeFacts false).
- */
-export interface ReplicaPlaneSeq {
-  entity: number | null
-  fact: number | null
-}
-
-/**
  * Per-plane change_log cursors for a delta walk: the caller's last-applied
  * seq per plane. The two planes' change_logs are independent counters, so a
  * delta is always cursor-per-plane. A plane without a cursor is NOT walked
@@ -172,6 +170,62 @@ export interface ReplicaDeltaCursors {
   fact?: number
 }
 
+/**
+ * One delta page's parsed shape — the fused currency between
+ * `probeDelta`'s count-1 answers and `refreshDelta`'s `firstPages`: the
+ * probe's answer IS the pull's page 0, passed back verbatim (continuation
+ * pages revert to the page size).
+ */
+export interface ReplicaDeltaFirstPage {
+  /** The page's rows (empty on the fast path). */
+  results: Record<string, unknown>[]
+  /** The drop list riding the page (whole list, not paginated). */
+  vanished: unknown[]
+  /** The changed-row total (0 on the fast path). */
+  total: number
+  /** The plane's change_log cursor at query time; null when the api echoed no `next_seq`. */
+  nextSeq: number | null
+}
+
+/**
+ * One plane's delta-as-probe answer (`probeDelta`, P4): the api's §6(a)
+ * empty-range fast path answers a QUIET plane with `{results: [],
+ * vanished: [], next_seq: MAX}` from one MAX lookup (no entity/item touch);
+ * a CHANGED plane's answer is the delta pull's first page — feed it back
+ * through `refreshDelta`'s `firstPages` and the pull continues from it.
+ * `quiet` is the VERIFIED-empty fingerprint: no rows, no drops, AND a
+ * cursor echo — a legacy api (no delta fields) can never read as quiet,
+ * which is exactly the caller's signal to fall back to the P3 probe + its
+ * stamp.
+ */
+export interface ReplicaDeltaProbeAnswer extends ReplicaDeltaFirstPage {
+  /** The query's rows (empty on the fast path; page 1 of the delta otherwise). */
+  rows: Record<string, unknown>[]
+  /** quiet = rows empty AND vanished empty AND nextSeq non-null. */
+  quiet: boolean
+}
+
+/** The `probeDelta()` answer: one per-plane delta probe (the entity plane
+ *  once — its types share core.change_log; the fact plane when walked). */
+export interface ReplicaDeltaProbe {
+  entity: ReplicaDeltaProbeAnswer
+  /** Present only when the client was constructed with includeFacts. */
+  fact?: ReplicaDeltaProbeAnswer
+}
+
+/**
+ * The last full walk's live-row totals per walked query — the P4 safety
+ * valve's baseline (a delta answer beyond half the query's live total is a
+ * lost cursor era, not a pull). Harvested by every full walk; deltas do
+ * not learn live totals, so the stamp ages until the next full walk (aging
+ * small trips the valve eagerly — the safe direction).
+ */
+export interface ReplicaWalkTotals {
+  entities: Record<string, number>
+  /** Present when the walk covered the fact journal. */
+  facts?: number
+}
+
 /** The `probe()` answer: one {@link ReplicaProbeState} per entity type plus
  *  the fact query. Key order is deterministic (entityTypes order), so
  *  `JSON.stringify` comparisons are stable. */
@@ -179,18 +233,6 @@ export interface ReplicaProbe {
   entities: Record<string, ReplicaProbeState>
   /** Present only when the client was constructed with includeFacts. */
   facts?: ReplicaProbeState
-  /**
-   * Probe-v2: per-plane change_log MAX(seq), harvested through ONE extra
-   * one-row delta query per plane whose `since_seq` sits beyond every
-   * possible row — the api's empty-range fast path answers it with
-   * `{results: [], vanished: [], next_seq: MAX(seq)}` without touching
-   * entity/item (one MAX lookup). With `maxSeq` in the stamp, EVERY write
-   * (in-place entity amends included — the UPDATE trigger fires on data
-   * change) moves the stamp and opens a delta pull within one tick; and the
-   * stored delta cursor's epoch is checked against it (cursor beyond the
-   * current MAX = the server's log went backwards → cold start).
-   */
-  maxSeq: ReplicaPlaneSeq
 }
 
 /** A subscribe notification. `keys` empty = coarse invalidation (re-read byType); otherwise the touched row keys. */
