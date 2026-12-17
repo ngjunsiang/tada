@@ -466,6 +466,29 @@ describe('P6 entity-change push lane', () => {
     expect(FakeSSE.instances.length).toBe(2)
   })
 
+  it('a COMPLETED pull re-arms a closed stream — the sign-in recovery lane (boot opens pre-auth)', async () => {
+    stubSSE()
+    const { fetchMock } = mgMock()
+    vi.stubGlobal('fetch', fetchMock)
+
+    stopTriggers = wireCompanionTriggers()
+    // The boot-time open on a fresh tab is PRE-auth: the api refuses the
+    // stream and EventSource closes hard.
+    const dead = lastStream()
+    Object.defineProperty(dead, 'readyState', { value: 2, configurable: true })
+    dead.onerror?.()
+
+    // The post-login pull (App's onSignedIn → pullCompanion, reason
+    // 'manual') completes → the stream re-arms with the now-live session.
+    await pullCompanion({ reason: 'manual' })
+    await vi.waitFor(() => expect(FakeSSE.instances.length).toBe(2))
+    expect(lastStream().url).toBe('/mg/events')
+    // One attempt per completed pull — not a loop.
+    const count = FakeSSE.instances.length
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(FakeSSE.instances.length).toBe(count)
+  })
+
   it('a runtime without EventSource wires interval-only liveness (absence is honest)', () => {
     const { fetchMock } = mgMock()
     vi.stubGlobal('fetch', fetchMock)

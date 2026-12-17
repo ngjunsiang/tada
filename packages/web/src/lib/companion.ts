@@ -27,6 +27,19 @@ import { flushSessionLane, webappPull } from './session-lane.js'
 
 let pullInFlight: Promise<void> | null = null
 
+// The P6 push stream (one per tab; wireCompanionTriggers owns its
+// lifecycle — construction, close on teardown). Module-level so a
+// COMPLETED pull can re-arm it: the stream is opened at boot, which on
+// a fresh tab is PRE-auth (401 → EventSource closes hard), and the
+// auth-recovery moments (sign-in, re-focus after re-auth, api redeploy)
+// are exactly the pulls — one revive attempt per completed pull, never a
+// busy loop. `revive()` is a no-op while the stream is live.
+let pushStream: SessionEventStream | null = null
+
+function revivePushStreamAfterPull(): void {
+  pushStream?.revive()
+}
+
 /** How many Core rows were dropped by the adapter's identity gate (skipped,
  *  never invented) — surfaced in tests and diagnostics. */
 export interface CompanionLoad {
@@ -159,12 +172,16 @@ export async function pullCompanion(opts: { reason?: PullReason } = {}): Promise
       // and skipped the viewer pull entirely — a fresh-profile companion
       // never fetched, never saw the 401, and never raised the login
       // banner. Caught by E2E S16, pinned by the write-lane routing test.)
-      if ((await webappPull()) === 'lane') return
+      if ((await webappPull()) === 'lane') {
+        revivePushStreamAfterPull()
+        return
+      }
       localStore.setSyncStatus('syncing')
       await loadOnce()
       localStore.setSyncError(null)
       localStore.setSyncStatus('idle')
       invalidateReadQueries()
+      revivePushStreamAfterPull()
     } catch (err) {
       if (err instanceof MgAuthError) {
         // mgQueryAll already raised the LoginPanel banner via the 401 lane
@@ -262,13 +279,13 @@ async function registerBackgroundSync(): Promise<void> {
  *  through the app's OWN scoped delta pull — scope visibility is never
  *  bypassed. The 60 s interval stays the liveness fallback (missed
  *  events, suspended tabs, gated conditions); EventSource's native retry
- *  covers transport blips, and a stream the api CLOSED (refused auth,
- *  redeploy) revives on the next comeback pull — one revive attempt per
- *  focus, never a busy loop. A runtime without EventSource (and a failed
- *  construction) is a silent skip — absence is honest, the interval owns
- *  liveness as before. */
+ *  covers transport blips, and a stream the api CLOSED (refused auth —
+ *  notably the boot-time open on a fresh tab is PRE-auth — or a
+ *  redeploy) revives on the next comeback focus AND on the next
+ *  COMPLETED pull (one revive attempt each, never a busy loop). A
+ *  runtime without EventSource (and a failed construction) is a silent
+ *  skip — absence is honest, the interval owns liveness as before. */
 export function wireCompanionTriggers(): () => void {
-  let pushStream: SessionEventStream | null = null
   try {
     pushStream = new SessionEventStream({
       path: '/mg/events',
