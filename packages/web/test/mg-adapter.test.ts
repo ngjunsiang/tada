@@ -17,6 +17,7 @@ import { cachedCsrfToken, raiseSessionDead, resetSessionWatch, setSessionExpired
 
 const UID = 'abcd1234-4d5a-4e6f-8000-000000000001'
 const OTHER_UID = 'abcd1234-4d5a-4e6f-8000-000000000002'
+const BILLY_UID = 'bd3dc2b3-7843-4dd4-ac0c-3150ef95f2ed' // the live MOM levy series
 
 /** Electron drain lane: full Core-schema projection + the drain overlay. */
 function appkitTaskEntity(over: Partial<MgEntity> = {}): MgEntity {
@@ -92,6 +93,49 @@ function recurrenceEntity(over: Partial<MgEntity> = {}): MgEntity {
       tags: [],
     },
     metadata: { source: 'tada', etag: '2026-12-07T08:00' },
+    ...over,
+  }
+}
+
+/** Billy's lane: a finance Recurrence as the live core.db row mints it
+ *  (2026-12-17 dump — the MOM maid levy: kind:"transaction" plus the finance
+ *  payload amount/currency/account/category and the billy_* carry; billy's
+ *  internal uuid-carry fields trimmed — no bearing on tada's mapping). A
+ *  foreign kind: tada must skip the row as a template (entityToTemplate →
+ *  null, operator-ruled 2026-12-17) while entityToItem stays unmolested. */
+function billyRecurrenceEntity(over: Partial<MgEntity> = {}): MgEntity {
+  return {
+    uuid: 'core_billy_levy',
+    type: 'Recurrence',
+    data: {
+      source_id: BILLY_UID,
+      title: 'MOM maid levy',
+      kind: 'transaction',
+      rrule: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=19',
+      start_at: '2026-01-18T16:00:00+00:00',
+      duration: null,
+      time_zone: 'Asia/Singapore',
+      notify: null,
+      tags: [],
+      amount: -60,
+      currency: 'SGD',
+      account: 'Household',
+      category: 'Family',
+      notes: null,
+      billy_frequency: 'monthly',
+      billy_weekday_mask: null,
+      billy_month_anchor: 19,
+      billy_end_of_month: false,
+      billy_end_date: null,
+      billy_source: 'monefy_bin',
+      refs: { billy: BILLY_UID },
+      scopes: [],
+      source: 'billy',
+      etag: '2026-12-02T23:14:54.787Z',
+    },
+    metadata: { source: 'billy' },
+    created_at: '2026-02-18T13:23:42Z',
+    updated_at: '2026-12-02T15:14:54Z',
     ...over,
   }
 }
@@ -233,6 +277,39 @@ describe('entityToTemplate — Recurrence entities', () => {
     const template = entityToTemplate(recurrenceEntity({ data: { ...recurrenceEntity().data, rrule: null } }))
     expect(template).not.toBeNull()
     expect(template!.recurrenceRule).toBeUndefined()
+  })
+
+  // --- the kind gate (operator-ruled 2026-12-17): tada renders only its own ---
+
+  it('skips a foreign-kind series — the billy MOM levy shape renders nothing', () => {
+    // The whole billy payload rides along (amount/currency/account/category,
+    // billy_* carry) and the identity is fully usable — the kind alone gates.
+    expect(entityToItem(billyRecurrenceEntity())).not.toBeNull() // the Task lane is untouched
+    expect(entityToTemplate(billyRecurrenceEntity())).toBeNull()
+  })
+
+  it('the gate is set membership on kind, not a billy blocklist', () => {
+    expect(entityToTemplate(recurrenceEntity({ data: { ...recurrenceEntity().data, kind: 'banana' } }))).toBeNull()
+    expect(entityToTemplate(recurrenceEntity({ data: { ...recurrenceEntity().data, kind: 5 } }))).toBeNull()
+  })
+
+  it('renders a kind:"event" template (the gcal future-conformer case)', () => {
+    const template = entityToTemplate(recurrenceEntity({ data: { ...recurrenceEntity().data, kind: 'event' } }))
+    expect(template).not.toBeNull()
+    expect(template!.kind).toBe('event')
+    expect(template!.recurrenceRule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+  })
+
+  it('renders a kind-less template (tada-legacy tolerance — the census found zero live)', () => {
+    const legacy = recurrenceEntity()
+    delete (legacy.data as Record<string, unknown>)['kind']
+    const template = entityToTemplate(legacy)
+    expect(template).not.toBeNull()
+    expect(template!.kind).toBe('task') // entityToItem's kind collapse still defaults
+  })
+
+  it('a null kind rides the legacy tolerance (null is absence, not a foreign claim)', () => {
+    expect(entityToTemplate(recurrenceEntity({ data: { ...recurrenceEntity().data, kind: null } }))).not.toBeNull()
   })
 })
 

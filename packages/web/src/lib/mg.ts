@@ -8,7 +8,11 @@
  *  facts (the R1 fact lane), which the viewer does not render yet — a
  *  documented follow-up. Degrade-not-fabricate governs the adapter: fields
  *  Core doesn't carry (notes, completedAt, recoveries, reschedules) are
- *  simply absent — the UI degrades; nothing is invented.
+ *  simply absent — the UI degrades; nothing is invented. Series templates
+ *  are additionally kind-gated (entityToTemplate): tada renders only its own
+ *  kinds — foreign-kind Recurrences (billy's kind:"transaction" series) are
+ *  skipped, never rendered as phantom tada templates (operator-ruled
+ *  2026-12-17).
  *
  *  Entity shapes of record (verified 2026-12-14):
  *  - electron drain lane: packages/electron/src/mapping.ts itemToTaskPayload
@@ -267,10 +271,28 @@ export function entityToItem(entity: MgEntity): Item | null {
 
 /** One Core `Recurrence` entity → a tada series template. The rrule is the
  *  template's recurrenceRule verbatim; an entity without one degrades to a
- *  template with no virtual occurrences (never a fabricated rule). */
+ *  template with no virtual occurrences (never a fabricated rule).
+ *
+ *  Kind gate (operator-ruled 2026-12-17): tada renders only its OWN kinds —
+ *  'task' | 'event'. A Recurrence whose kind is present and foreign (billy's
+ *  kind:"transaction" series) returns null, and every consumer (companion
+ *  loadOnce, session-lane chunk apply + end apply) already skips nulls — the
+ *  foreign series never becomes a phantom tada template, and the P1
+ *  deletion propagation is kind-blind, so dropping it here is a harmless
+ *  no-op for deletions. The gate is on kind, NOT source: the shared
+ *  Recurrence schema (schemas/recurrence.yaml) makes kind an open
+ *  source-convention vocab — a future gcal kind:"event" series is legitimate
+ *  tada content a source filter would wrongly hide. Missing or null kind →
+ *  allow (tada-legacy tolerance; the 2026-12-17 live census found zero
+ *  kind-less rows — 22 billy/"transaction" vs tada/"task" — so that branch
+ *  guards pre-kind tada history, not a live shape). Task pulls are
+ *  unaffected: the gate lives here only; entityToItem still maps every
+ *  identity-usable row. */
 export function entityToTemplate(entity: MgEntity): Item | null {
   const item = entityToItem(entity)
   if (!item) return null
+  const kind = entity.data['kind']
+  if (kind !== undefined && kind !== null && kind !== 'task' && kind !== 'event') return null
   const rrule = entity.data['rrule']
   return { ...item, recurrenceRule: typeof rrule === 'string' && rrule.length > 0 ? rrule : undefined }
 }
