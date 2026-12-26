@@ -220,7 +220,53 @@ class LocalStoreSingleton {
     return () => this.listeners.delete(fn)
   }
 
-  private emit(): void {
+  // ============================================================================
+  // F1 (tada#3): walk-scoped emit coalescing. The walk pipeline used to emit
+  // per chunk (applySyncPull + setWalkProgress → two full-Shell re-renders
+  // per chunk via useLocalStoreVersion) — the measured 160-260ms/chunk
+  // contend with every keystroke. sessionPull now wraps a walk in
+  // begin/endCoalescedEmits: suppressed emits still rebuild the external
+  // snapshot (anyone READING between frames stays current) but defer the
+  // listener notification to the walk's coalescer (session-lane.ts), which
+  // delivers at ≤4 Hz with a guaranteed final flush at walk end. Callers
+  // OUTSIDE a walk keep the immediate notify (non-walk behavior unchanged).
+  // ============================================================================
+  private coalesceDepth = 0
+  private coalescePending = false
+  private coalesceNotify: (() => void) | null = null
+
+  /** Begin coalescing emits (walk scope, session-lane.ts only). Every emit
+   *  suppressed while the scope is open pings `onSuppressedEmit` — the walk
+   *  coalescer's schedule (it owns the cadence). Pairs nest defensively. */
+  beginCoalescedEmits(onSuppressedEmit: () => void): void {
+    this.coalesceDepth += 1
+    this.coalesceNotify = onSuppressedEmit
+  }
+
+  /** Close the walk scope: a still-pending notification flushes NOW (the
+   *  walk's guaranteed final flush backstop — the coalescer's own flushNow
+   *  runs first, this only catches emits that landed in between). */
+  endCoalescedEmits(): void {
+    this.coalesceDepth = Math.max(0, this.coalesceDepth - 1)
+    this.coalesceNotify = null
+    if (this.coalesceDepth === 0 && this.coalescePending) {
+      this.coalescePending = false
+      this.emit(true)
+    }
+  }
+
+  /** The walk coalescer's flush step: deliver every emit suppressed since
+   *  the previous flush as ONE listener notification (useSyncExternalStore
+   *  subscribers re-read the fresh snapshot cache). No-op when nothing was
+   *  suppressed. */
+  flushCoalescedEmits(): void {
+    if (this.coalescePending) {
+      this.coalescePending = false
+      this.emit(true)
+    }
+  }
+
+  private emit(force = false): void {
     this.snapshotCache = {
       ready: this.ready,
       syncStatus: this.syncStatus,
@@ -229,12 +275,20 @@ class LocalStoreSingleton {
       syncErrorKind: this.syncErrorKind,
       walkProgress: this.walkProgress,
     }
+    if (!force && this.coalesceDepth > 0) {
+      this.coalescePending = true
+      this.coalesceNotify?.()
+      return
+    }
     for (const fn of this.listeners) fn()
   }
 
   /** UX-P8: publish walk progress (or clear it with null). Each update passes
    *  a FRESH object — emit() rebuilds the snapshot cache, so the chip's
-   *  useSyncExternalStore sees a new identity per chunk and re-renders. */
+   *  useSyncExternalStore sees a new identity per chunk and re-renders. Under
+   *  F1's walk scope the FIELD still updates per chunk (cheap), but the
+   *  notification rides the walk coalescer (≤4 Hz) — the chip renders as the
+   *  walk progresses without a full-Shell render per chunk. */
   setWalkProgress(progress: WalkProgress | null): void {
     this.walkProgress = progress
     this.emit()
@@ -383,6 +437,11 @@ class LocalStoreSingleton {
     this.syncErrorKind = 'retryable'
     this.syncStatus = 'idle'
     this.walkProgress = null
+    // F1: a walk killed mid-flight in a PREVIOUS test (fake timers discarded
+    // under it) must not leak its suppression scope into this one.
+    this.coalesceDepth = 0
+    this.coalescePending = false
+    this.coalesceNotify = null
     this.seedLock = new Promise<void>((resolve) => {
       this.releaseSeedLock = resolve
     })
@@ -590,6 +649,10 @@ class LocalStoreSingleton {
     this.syncErrorKind = 'retryable'
     this.syncStatus = 'idle'
     this.walkProgress = null
+    // F1: same leak-guard as beginResetForTests (see there).
+    this.coalesceDepth = 0
+    this.coalescePending = false
+    this.coalesceNotify = null
     this.emit()
   }
 
