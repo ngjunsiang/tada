@@ -26,7 +26,12 @@
  * - single-flight joins: delta joins delta (same summary); refresh()
  *   joining a delta gets the delta summary (structurally a refresh
  *   summary).
- * - probe-v2: maxSeq harvested per plane through the sentinel delta query.
+ * - probe-v2: maxSeq harvested per plane through the sentinel delta query —
+ *   one sentinel per entity type, MIN per plane (tada#2).
+ * - per-TYPE delta probes (tada#2): ONE count-1 probe per entity type — a
+ *   non-first-type-only amend can never read quiet (the resurrection case:
+ *   probe reports changed → delta converges → no full walk), with the
+ *   first-type regression and the multi-type amend pinned alongside.
  * - F fold-in: rowToRecord copies the api's relation edges onto the record
  *   (well-formed entries only; absent when the answer omits the field).
  */
@@ -518,7 +523,7 @@ test('a delta joining a delta shares the flight; refresh() joining a delta gets 
 // Delta-as-probe — probeDelta (the fused liveness check) + seqCursors
 // ============================================================================
 
-test('probeDelta: a quiet plane is a verified-empty fast-path answer; a changed plane answers the delta first page', async () => {
+test('probeDelta: one count-1 probe per entity type — a quiet type is a verified-empty fast-path answer; a changed type answers the delta first page', async () => {
   const state = new MockCoreState()
   state.tasks = [taskEntity('core_t1'), taskEntity('core_t2')]
   state.facts = [eventFactRow('soil_f1', 'u1')]
@@ -531,37 +536,44 @@ test('probeDelta: a quiet plane is a verified-empty fast-path answer; a changed 
   const cursors = await replica.seqCursors()
   assert.deepEqual(cursors, { entity: 2, fact: 1 })
 
-  // Quiet tick: both ranges empty → the fast path answers from the log
+  // Quiet tick: every range empty → the fast path answers from the log
   // alone (one MAX lookup each, no rows), with the plane's cursor as echo.
   const quiet = await replica.probeDelta(cursors)
-  assert.equal(quiet.entity.quiet, true)
-  assert.deepEqual(quiet.entity.rows, [])
-  assert.deepEqual(quiet.entity.vanished, [])
-  assert.equal(quiet.entity.nextSeq, 2)
+  for (const type of ['Task', 'Recurrence']) {
+    assert.equal(quiet.entities[type].quiet, true, type)
+    assert.deepEqual(quiet.entities[type].rows, [])
+    assert.deepEqual(quiet.entities[type].vanished, [])
+    assert.equal(quiet.entities[type].nextSeq, 2)
+  }
   assert.equal(quiet.fact?.quiet, true)
   assert.equal(quiet.fact?.nextSeq, 1)
 
   // Changed tick: one in-place entity amend (invisible to totals probes)
-  // moves the plane's log — the answer IS the delta's first page.
+  // moves the plane's log — the FIRST type's answer IS the delta's first
+  // page (the first-type regression: existing behavior unchanged).
   state.tasks[1] = taskEntity('core_t2', 'Task', { data: { title: 'amended in place' } })
   state.logInsert('core', 'core_t2')
   const changed = await replica.probeDelta(cursors)
-  assert.equal(changed.entity.quiet, false)
-  assert.equal(changed.entity.total, 1)
-  assert.deepEqual(changed.entity.rows.map((r) => r['uuid']), ['core_t2'])
-  assert.equal(changed.entity.nextSeq, 3) // the plane's cursor at query time
+  assert.equal(changed.entities['Task'].quiet, false)
+  assert.equal(changed.entities['Task'].total, 1)
+  assert.deepEqual(changed.entities['Task'].rows.map((r) => r['uuid']), ['core_t2'])
+  assert.equal(changed.entities['Task'].nextSeq, 3) // the plane's cursor at query time
+  assert.equal(changed.entities['Recurrence'].quiet, true) // the untouched type stays quiet
   assert.equal(changed.fact?.quiet, true) // the other plane stayed quiet
-  // The probe queries were one-row delta queries with the caller's cursors
-  // (the seqCursors sentinel queries ride since_seq = MAX_SAFE_INTEGER and
-  // are filtered out here).
+
+  // The probes were one-row delta queries — one per entity type per tick
+  // plus the fact plane, each with the caller's plane cursor (the
+  // seqCursors sentinel queries ride since_seq = MAX_SAFE_INTEGER and are
+  // filtered out here).
   const probeCalls = server.calls.filter(
     (b) => typeof b['since_seq'] === 'number' && b['since_seq'] !== Number.MAX_SAFE_INTEGER,
   )
-  assert.equal(probeCalls.length, 4) // the quiet probe's 2 + the changed probe's 2
+  assert.equal(probeCalls.length, 6) // the quiet probe's 3 (Task, Recurrence, facts) + the changed probe's 3
   for (const call of probeCalls) {
     assert.equal(call['count'], 1)
     assert.equal(call['start_index'], 0)
   }
+  assert.deepEqual(probeCalls.slice(0, 3).map((c) => c['type']), ['Task', 'Recurrence', undefined])
 })
 
 test('probeDelta: an answer without a next_seq echo is legacy-shaped — never quiet, never deltaable', async () => {
@@ -578,9 +590,11 @@ test('probeDelta: an answer without a next_seq echo is legacy-shaped — never q
   }
   const replica = makeReplica({ fetch: legacy }, new InMemorySessionStorage())
   const probe = await replica.probeDelta({ entity: 1, fact: 0 })
-  assert.equal(probe.entity.nextSeq, null)
-  assert.equal(probe.entity.quiet, false) // rows came back (a normal one-row answer)
-  assert.equal(probe.fact?.nextSeq, null) // empty range, but no echo → still legacy
+  assert.equal(probe.entities['Task'].nextSeq, null)
+  assert.equal(probe.entities['Task'].quiet, false) // rows came back (a normal one-row answer)
+  assert.equal(probe.entities['Recurrence'].nextSeq, null) // empty range, but no echo → still legacy
+  assert.equal(probe.entities['Recurrence'].quiet, false)
+  assert.equal(probe.fact?.nextSeq, null)
   assert.equal(probe.fact?.quiet, false)
 })
 
@@ -608,7 +622,8 @@ test('refreshDelta consumes the probe answers as its first pages (the fusion) �
   const server = deltaServer(state)
   const replica = makeReplica(server, storage, { pageSize: 100 })
   const deltaProbe = await replica.probeDelta(cursors)
-  assert.equal(deltaProbe.entity.quiet, true)
+  assert.equal(deltaProbe.entities['Task'].quiet, true)
+  assert.equal(deltaProbe.entities['Recurrence'].quiet, true)
   assert.equal(deltaProbe.fact?.quiet, false)
   assert.equal(deltaProbe.fact?.total, 1)
   assert.deepEqual(deltaProbe.fact?.rows.map((r) => r['uuid']), ['soil_f3'])
@@ -619,19 +634,132 @@ test('refreshDelta consumes the probe answers as its first pages (the fusion) �
     // an aged totals stamp — the 2-change answer (1 result + 1 vanished) is
     // well under half of it, no valve
     totals: { entities: { Task: 1, Recurrence: 0 }, facts: 10 },
-    firstPages: { entity: deltaProbe.entity, fact: deltaProbe.fact },
+    firstPages: { entities: deltaProbe.entities, fact: deltaProbe.fact },
   })
   assert.equal(delta.mode, 'delta')
   assert.equal(delta.facts, 1)
   assert.deepEqual(delta.deletedFacts.map((r) => r.uuid), ['soil_f1'])
-  // Exactly ONE further /mg query fired (the Recurrence walk's own page 0 —
-  // no firstPage exists for it): the Task and facts planes consumed their
-  // fused pages without a fetch.
-  assert.equal(server.calls.length - callsBefore, 1)
-  assert.equal(server.calls[callsBefore]['type'], 'Recurrence')
+  // ZERO further /mg queries fired: EVERY walked query consumed its fused
+  // first page — the quiet Task and Recurrence pages as their own walks'
+  // page 0, the facts plane continuing from its changed page.
+  assert.equal(server.calls.length - callsBefore, 0)
   // The delta still stamped its cursors from the fused pages' echoes
   // (each page carries the plane's MAX at its answer time).
   assert.deepEqual(delta.nextSeq, { entity: 1, fact: 4 })
+})
+
+// ============================================================================
+// Per-TYPE probes (tada#2) — the resurrection case + its regression pair
+// ============================================================================
+
+test('RESURRECTION (tada#2): a Recurrence-only in-place amend is caught — the non-first type\'s probe reports changed, the delta converges it, no full walk', async () => {
+  const state = new MockCoreState()
+  state.tasks = Array.from({ length: 4 }, (_, i) => taskEntity(`core_t${i + 1}`))
+  state.recurrences = Array.from({ length: 4 }, (_, i) => taskEntity(`core_r${i + 1}`, 'Recurrence'))
+  state.facts = []
+  for (const row of [...state.tasks, ...state.recurrences]) state.logInsert('core', row.uuid as string)
+
+  const storage = new InMemorySessionStorage()
+  const replica = makeReplica(deltaServer(state), storage)
+  await replica.refresh() // cold start: the full walk
+  const cursors = await replica.seqCursors()
+  assert.deepEqual(cursors, { entity: 8, fact: 0 })
+
+  // THE BLIND SPOT (the old defect's exact shape): an in-place amend to
+  // ONLY the non-first type — the series-end stamp (rrule UNTIL), uuid
+  // stable, invisible to the totals probes. The old first-type probe read
+  // this tick quiet and stamped the plane cursor past the amend.
+  state.recurrences[0] = taskEntity('core_r1', 'Recurrence', { data: { rrule: 'FREQ=DAILY;UNTIL=20261231' } })
+  state.logInsert('core', 'core_r1')
+
+  // The probe: the FIRST type reads quiet, the NON-FIRST type does not.
+  const server = deltaServer(state)
+  const prober = makeReplica(server, storage)
+  const probe = await prober.probeDelta(cursors)
+  assert.equal(probe.entities['Task'].quiet, true) // where the old defect stamped past
+  assert.equal(probe.entities['Recurrence'].quiet, false)
+  assert.deepEqual(probe.entities['Recurrence'].rows.map((r) => r['uuid']), ['core_r1'])
+
+  // The fused delta converges the amend — mode 'delta', NO full walk.
+  const delta = await prober.refreshDelta(cursors, {
+    totals: { entities: { Task: 4, Recurrence: 4 } },
+    firstPages: { entities: probe.entities },
+  })
+  assert.equal(delta.mode, 'delta')
+  assert.equal(delta.entities, 1)
+  assert.equal(delta.applied, 1)
+
+  // THE KEYSTONE: the delta-converged replica equals a fresh FULL walk.
+  const fresh = new InMemorySessionStorage()
+  await makeReplica(deltaServer(state), fresh).refresh()
+  assert.deepEqual(await fingerprint(storage), await fingerprint(fresh))
+})
+
+test('first-type regression: a Task-only amend still fires the delta through the FIRST type\'s own probe (existing behavior unchanged)', async () => {
+  const state = new MockCoreState()
+  state.tasks = Array.from({ length: 4 }, (_, i) => taskEntity(`core_t${i + 1}`))
+  state.recurrences = Array.from({ length: 4 }, (_, i) => taskEntity(`core_r${i + 1}`, 'Recurrence'))
+  state.facts = []
+  for (const row of [...state.tasks, ...state.recurrences]) state.logInsert('core', row.uuid as string)
+
+  const storage = new InMemorySessionStorage()
+  const replica = makeReplica(deltaServer(state), storage)
+  await replica.refresh()
+  const cursors = await replica.seqCursors()
+
+  // The amend rides the FIRST type only.
+  state.tasks[1] = taskEntity('core_t2', 'Task', { data: { title: 'amended in place' } })
+  state.logInsert('core', 'core_t2')
+
+  const probe = await replica.probeDelta(cursors)
+  assert.equal(probe.entities['Task'].quiet, false) // the first type's own probe sees it
+  assert.deepEqual(probe.entities['Task'].rows.map((r) => r['uuid']), ['core_t2'])
+  assert.equal(probe.entities['Recurrence'].quiet, true)
+
+  const delta = await replica.refreshDelta(cursors, {
+    totals: { entities: { Task: 4, Recurrence: 4 } },
+    firstPages: { entities: probe.entities },
+  })
+  assert.equal(delta.mode, 'delta')
+  assert.equal(delta.entities, 1)
+  const fresh = new InMemorySessionStorage()
+  await makeReplica(deltaServer(state), fresh).refresh()
+  assert.deepEqual(await fingerprint(storage), await fingerprint(fresh))
+})
+
+test('a multi-type amend fires BOTH types\' probes — one fused delta converges both', async () => {
+  const state = new MockCoreState()
+  state.tasks = Array.from({ length: 4 }, (_, i) => taskEntity(`core_t${i + 1}`))
+  state.recurrences = Array.from({ length: 4 }, (_, i) => taskEntity(`core_r${i + 1}`, 'Recurrence'))
+  state.facts = []
+  for (const row of [...state.tasks, ...state.recurrences]) state.logInsert('core', row.uuid as string)
+
+  const storage = new InMemorySessionStorage()
+  const replica = makeReplica(deltaServer(state), storage)
+  await replica.refresh()
+  const cursors = await replica.seqCursors()
+
+  // Both types amended in place (one row each — under the valve's half).
+  state.tasks[1] = taskEntity('core_t2', 'Task', { data: { title: 'task amended' } })
+  state.recurrences[0] = taskEntity('core_r1', 'Recurrence', { data: { rrule: 'FREQ=WEEKLY' } })
+  state.logInsert('core', 'core_t2')
+  state.logInsert('core', 'core_r1')
+
+  const probe = await replica.probeDelta(cursors)
+  assert.equal(probe.entities['Task'].quiet, false)
+  assert.deepEqual(probe.entities['Task'].rows.map((r) => r['uuid']), ['core_t2'])
+  assert.equal(probe.entities['Recurrence'].quiet, false)
+  assert.deepEqual(probe.entities['Recurrence'].rows.map((r) => r['uuid']), ['core_r1'])
+
+  const delta = await replica.refreshDelta(cursors, {
+    totals: { entities: { Task: 4, Recurrence: 4 } },
+    firstPages: { entities: probe.entities },
+  })
+  assert.equal(delta.mode, 'delta')
+  assert.equal(delta.entities, 2) // both amends in one delta
+  const fresh = new InMemorySessionStorage()
+  await makeReplica(deltaServer(state), fresh).refresh()
+  assert.deepEqual(await fingerprint(storage), await fingerprint(fresh))
 })
 
 

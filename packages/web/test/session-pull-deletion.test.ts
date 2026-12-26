@@ -310,10 +310,10 @@ describe('sessionPull probe-before-walk', () => {
       }),
     )
     await expect(sessionPull()).rejects.toThrow()
-    // P2 rode out the death with the full retry budget: 5 probes (three
-    // P3 freshness + two sentinel seq harvests) + the walk's Task page
-    // attempted 4 times (initial + 3 retries)
-    expect(mgCalls).toBe(9)
+    // P2 rode out the death with the full retry budget: 6 probes (three
+    // P3 freshness + three per-type sentinel seq harvests — tada#2) + the
+    // walk's Task page attempted 4 times (initial + 3 retries)
+    expect(mgCalls).toBe(10)
     const { storage } = sessionLane()
     // no stamp: a killed walk is NOT a truth snapshot
     expect(await storage.getMeta('last-walk-probe')).toBeUndefined()
@@ -350,8 +350,9 @@ describe('wireCompanionTriggers interval', () => {
       // Tick 1 (t=60s): the pull walks (no stamp yet) — probes + full walk.
       await vi.advanceTimersByTimeAsync(60_000)
       await vi.waitFor(() => {
-        // the pull ran (3 P3 probes + 2 sentinel seq harvests — all one-row)
-        expect(calls.filter((b) => b['count'] === 1).length).toBe(5)
+        // the pull ran (3 P3 probes + 3 per-type sentinel seq harvests —
+        // all one-row)
+        expect(calls.filter((b) => b['count'] === 1).length).toBe(6)
         expect(calls.some((b) => b['target_type'] === 'fact' && b['count'] === 100)).toBe(true) // and walked
       })
       // Ticks 2-3 (t=120s, 180s): unchanged Core → probe-only pulls.

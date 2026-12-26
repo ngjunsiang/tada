@@ -503,12 +503,13 @@ describe('sessionPull build-stamp invalidation — client-semantics deploys re-c
     const cold = await sessionPull()
     expect(cold.mode).toBe('full')
 
-    // Same build, quiet Core: two count-1 delta probes, probeSkipped — the
-    // build gate did not force a walk, and the delta fast path stays cheap.
+    // Same build, quiet Core: one count-1 delta probe per entity type plus
+    // the fact plane (three), probeSkipped — the build gate did not force a
+    // walk, and the delta fast path stays cheap.
     calls.length = 0
     const quiet = await sessionPull()
     expect(quiet.probeSkipped).toBe(true)
-    expect(calls.length).toBe(2)
+    expect(calls.length).toBe(3)
     for (const body of calls) {
       expect(body['count']).toBe(1)
       expect(typeof body['since_seq']).toBe('number')
@@ -563,7 +564,7 @@ describe('sessionPull build-stamp invalidation — client-semantics deploys re-c
     calls.length = 0
     const second = await sessionPull()
     expect(second.probeSkipped).toBe(true)
-    expect(calls.length).toBe(2)
+    expect(calls.length).toBe(3) // the per-type delta probes (Task, Recurrence, facts)
     expect(await storage.getMeta('last-walk-build')).toBe(runningFp)
   })
 
