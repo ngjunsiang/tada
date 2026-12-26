@@ -12,6 +12,19 @@
  * The probe is best-effort and non-blocking: a network failure keeps the
  * previous value (default false), never demands a login (the advertisement
  * is public plumbing, §8.2).
+ *
+ * OF-29 (lane-seen-active marker): the false default has a nasty edge on a
+ * USED device — an offline cold boot's probe dies before settling, the
+ * verdict stays false, and the first write lands in ReadOnlyViewerError
+ * even though this device has seen the lane live for weeks. So once a
+ * probe CONFIRMS the advertisement, the verdict is also persisted as a
+ * localStorage marker ("this device has seen the lane active"), and
+ * writeLaneActive() reads live-probe OR marker. localStorage (never
+ * IndexedDB): it must be readable synchronously at boot, before any probe
+ * settles, and survive an IDB teardown/rebuild. The marker is never
+ * cleared by app code — the flip is one-way in practice (operator-set in
+ * the platform config, no client path un-sets it), and a stale marker can
+ * only make the lane queue writes for a later drain, never lose one.
  */
 
 import { isWebappMode } from './base.js'
@@ -23,6 +36,19 @@ interface HealthAdvertisement {
 
 export const HEALTH_PATH = '/-/health'
 const APP_SLUG = 'tada'
+
+/** The persisted "lane seen active" marker (OF-29). Dotted `tada.` namespace
+ *  (tada.tl.pos) with kebab segments (tada-add-draft, tada-theme), value '1'. */
+export const LANE_SEEN_ACTIVE_KEY = 'tada.lane-seen-active'
+
+/** True when this device has ever seen a probe confirm the advertisement. */
+export function hasLaneSeenActiveMarker(): boolean {
+  return localStorage.getItem(LANE_SEEN_ACTIVE_KEY) === '1'
+}
+
+function persistLaneSeenActive(): void {
+  localStorage.setItem(LANE_SEEN_ACTIVE_KEY, '1')
+}
 
 interface WriteLaneState {
   /** The advertised flag (default false = viewer). */
@@ -55,10 +81,12 @@ function set(next: Partial<WriteLaneState>): void {
   }
 }
 
-/** For tests only — pin the flag (null = back to the live probe). Never call from app code. */
+/** For tests only — pin the flag (null = a full cold-boot reset: no live
+ *  verdict AND no OF-29 marker, i.e. a fresh profile). Never call from app code. */
 export function setWriteLaneForTests(v: boolean | null): void {
   if (v === null) {
     state = { active: false, ready: false }
+    localStorage.removeItem(LANE_SEEN_ACTIVE_KEY)
   } else {
     state = { active: v, ready: true }
   }
@@ -70,9 +98,12 @@ export function getWriteLaneState(): WriteLaneState {
   return state
 }
 
-/** True when platform mode AND the instance advertises the flipped write lane. */
+/** True when platform mode AND the lane is live: this boot's probe advertises
+ *  the flip, OR this device has seen it active before (the OF-29 marker — an
+ *  offline cold boot on a used device keeps the lane open so writes queue for
+ *  the reconnect drain instead of write-refusing). */
 export function writeLaneActive(): boolean {
-  return isWebappMode() && state.active
+  return isWebappMode() && (state.active || hasLaneSeenActiveMarker())
 }
 
 export function subscribeWriteLane(fn: () => void): () => void {
@@ -99,7 +130,9 @@ export async function refreshWriteLaneFlag(): Promise<boolean> {
   try {
     const res = await fetch(HEALTH_PATH, { credentials: 'same-origin', cache: 'no-store' })
     const body = res.ok ? ((await res.json().catch(() => null)) as unknown) : null
-    set({ active: writeLaneFromHealth(body), ready: true })
+    const active = writeLaneFromHealth(body)
+    if (active) persistLaneSeenActive() // OF-29: the verdict survives the next cold boot
+    set({ active, ready: true })
   } catch {
     set({ ready: true }) // unreachable platform — keep the previous verdict
   }

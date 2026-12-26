@@ -47,7 +47,7 @@ import { reportError } from './toast.js'
 import { pullCompanion, wireCompanionTriggers } from './companion.js'
 import { enqueueEffects, flushSessionLane, translateMutation } from './session-lane.js'
 import { enqueueTriggerEffects, translateTriggerEffects } from './session-triggers.js'
-import { writeLaneActive } from './write-lane.js'
+import { hasLaneSeenActiveMarker, writeLaneActive } from './write-lane.js'
 
 /** The read-only viewer's mutation guard (slice 5.1b decision 17): the
  *  companion webapp has NO write lane (§5.3 — no drain, no /cmd). The
@@ -157,8 +157,16 @@ async function runQueuedMutation(op: string, args: Record<string, unknown>): Pro
   // write lane — only when the instance advertises it — takes the branch
   // below instead. The UI hooks keep the viewer case from ever firing; this
   // is the backstop.
+  // OF-29: the lane-seen-active marker degrades the cold-boot edge instead
+  // of throwing — writeLaneActive() already ORs the marker in, so the
+  // explicit re-check here is belt-and-braces: even if the flag lane's
+  // verdict and the marker ever diverge, a device that has SEEN the lane
+  // routes into it (the op queues offline; the flush's own
+  // 'offline'/'pending' chip is the sync-pending banner) and drains on the
+  // reconnect trigger. Only a device that has never seen the lane (fresh
+  // profile / pre-C4 instance) keeps the viewer throw.
   if (isWebappMode()) {
-    if (!writeLaneActive()) throw new ReadOnlyViewerError()
+    if (!writeLaneActive() && !hasLaneSeenActiveMarker()) throw new ReadOnlyViewerError()
     return runWebappLaneMutation(op, args)
   }
   // Electron runtime: the op executes in the MAIN process against the appkit

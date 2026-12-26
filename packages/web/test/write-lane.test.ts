@@ -9,9 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setWebappModeForTests } from '../src/lib/base.js'
 import {
   getWriteLaneState,
+  LANE_SEEN_ACTIVE_KEY,
   refreshWriteLaneFlag,
   setWriteLaneForTests,
   subscribeWriteLane,
+  writeLaneActive,
   writeLaneFromHealth,
 } from '../src/lib/write-lane.js'
 import {
@@ -199,6 +201,76 @@ describe('refreshWriteLaneFlag — boot + comeback probe', () => {
     expect(await refreshWriteLaneFlag()).toBe(false)
     expect(fetchMock).not.toHaveBeenCalled()
     expect(getWriteLaneState().ready).toBe(false)
+  })
+})
+
+// ============================================================================
+// OF-29 — the lane-seen-active marker: a probe confirming the lane persists
+// `tada.lane-seen-active=1` (localStorage, NOT IndexedDB), and a used device
+// cold-booting OFFLINE keeps the lane open on that marker alone — the write
+// queues for the reconnect drain instead of dying in ReadOnlyViewerError.
+// ============================================================================
+
+describe('OF-29 — the lane-seen-active marker', () => {
+  it('a probe confirming the lane persists the marker', async () => {
+    const { fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', fetchMock)
+    expect(localStorage.getItem(LANE_SEEN_ACTIVE_KEY)).toBeNull()
+    await refreshWriteLaneFlag()
+    expect(localStorage.getItem(LANE_SEEN_ACTIVE_KEY)).toBe('1')
+  })
+
+  it('an unadvertised probe never persists the marker', async () => {
+    const { fetchMock } = makePlatformWire({ health: { status: 'ok' } })
+    vi.stubGlobal('fetch', fetchMock)
+    await refreshWriteLaneFlag()
+    expect(localStorage.getItem(LANE_SEEN_ACTIVE_KEY)).toBeNull()
+    expect(writeLaneActive()).toBe(false)
+  })
+
+  it('the marker alone keeps writeLaneActive() true on a cold boot (no live verdict yet)', () => {
+    expect(writeLaneActive()).toBe(false) // fresh profile: no probe, no marker
+    localStorage.setItem(LANE_SEEN_ACTIVE_KEY, '1')
+    expect(writeLaneActive()).toBe(true)
+    expect(getWriteLaneState()).toEqual({ active: false, ready: false }) // live verdict untouched
+  })
+
+  it('marker set → offline cold boot does NOT throw: the write queues, the chip shows offline', async () => {
+    // the cold boot's probe dies on the dead network…
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('down')
+      }),
+    )
+    // …but this is a USED device: the marker from its last live session stands
+    localStorage.setItem(LANE_SEEN_ACTIVE_KEY, '1')
+    await refreshWriteLaneFlag() // fails → verdict stays false, ready settles, marker kept
+    expect(getWriteLaneState()).toEqual({ active: false, ready: true })
+    expect(writeLaneActive()).toBe(true) // marker ORs the lane open
+    pinClock('2026-12-26T10:00')
+    setOnLine(false)
+    const { result } = await queueMutation({ op: 'add', args: { title: 'offline capture' } })
+    expect((result as { item: { uid: string } }).item.uid).toBeTruthy()
+    expect((await sessionLane().outbox.pending()).length).toBe(1) // queued, not refused
+    await triggerFlush()
+    expect(localStore.snapshotState().syncStatus).toBe('offline') // the sync-pending posture
+  })
+
+  it('no marker → current behavior preserved: the offline cold boot still throws ReadOnlyViewerError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('down')
+      }),
+    )
+    await refreshWriteLaneFlag()
+    expect(writeLaneActive()).toBe(false)
+    await freshReplica({ items: [makeItem()] })
+    await expect(queueMutation({ op: 'focus', args: { ref: makeItem().uid, on: true } })).rejects.toBeInstanceOf(
+      ReadOnlyViewerError,
+    )
+    expect((await sessionLane().outbox.pending()).length).toBe(0) // nothing enqueued behind the throw
   })
 })
 
