@@ -1298,9 +1298,27 @@ async function rejectedLetters(): Promise<Array<{ effect_id: string; reason: str
  * the meantime (a flush raced the timer), the discard STILL ran (retire the
  * change) but that error keeps its lane and the status is left alone.
  * Idempotent.
+ *
+ * ENTITY-CREATE TEARDOWN (memogarden#35 defer-reject): the draft rows a
+ * rejected create minted in the TADA replica (the UI's own optimistic
+ * view — the AFLOAT list enumerates it) are deleted with the journal
+ * retire, before the pending re-evaluation. Neither the pull walks (they
+ * never delete client-minted rows) nor the flush feedback (mapped/
+ * duplicate only) touches them, so without this a discarded create kept
+ * its ghost AFLOAT row forever. The session storage's optimistic twin is
+ * torn down by the outbox's own discardRejected; this is the UI store's
+ * half. Invalidates the read caches on change (the pull paths' posture).
  */
 export async function discardDeadLetters(): Promise<void> {
+  const draftUids: string[] = []
+  for (const entry of await sessionLane().outbox.entries()) {
+    if (entry.state !== 'rejected' || entry.kind !== 'entity-create') continue
+    for (const record of entry.records) draftUids.push(record.internal_uuid)
+  }
   await sessionLane().outbox.discardRejected()
+  if (draftUids.length > 0 && (await localStore.discardDraftItems(draftUids))) {
+    invalidateReadQueries()
+  }
   if (localStore.snapshotState().syncErrorKind !== 'dead-letter') return
   localStore.setSyncError(null)
   localStore.setSyncStatus((await pendingCount()) > 0 ? 'pending' : 'idle')

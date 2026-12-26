@@ -831,16 +831,48 @@ export class OutboxClient {
    * entries are never replayed (rejected already weren't), drop out of
    * rejected enumeration, and stay in storage (observability, tiny).
    *
+   * ENTITY-CREATE TEARDOWN (memogarden#35 defer-reject): discarding a
+   * create effect also deletes its optimistic draft row from the SESSION
+   * storage — the row the optimistic apply minted under the client-minted
+   * internal uuid. Nothing else ever removes it: the flush's key-space
+   * feedback only runs for mapped/duplicate results, and pull walks never
+   * delete optimistic rows (client-minted uuids are not deletion
+   * candidates). The HOST's own optimistic view (tada's UI store — the
+   * AFLOAT list enumerates it) keeps a twin of that draft; its teardown
+   * rides the same journal transition in the host's discard entry point
+   * (tada web's discardDeadLetters → discardDraftItems). The row's fate
+   * rides the journal's terminal transition, so the dead-letter chip's
+   * inform-once window is preserved (the ghost lingers at most until the
+   * retire, 15 s on the auto path). Guarded by `client_ref ===
+   * internal_uuid` — the optimistic row's exact shape — so a
+   * re-keyed/global row is never deleted. Fact-pair letters keep their
+   * optimistic rows (their projection is the done-rails wireframe, not
+   * the AFLOAT frame; teardown there is parked in #35). Edit letters need
+   * none: their optimistic merge landed on a REAL global row the next
+   * full walk re-converges.
+   *
    * Idempotent: `discarded` entries are not re-counted. Returns the number
    * of entries transitioned by THIS call.
    */
   async discardRejected(): Promise<number> {
     let discarded = 0
+    const touchedKeys = new Set<string>()
     for (const entry of await this.storage.listOutboxEntries()) {
       if (entry.state !== 'rejected') continue
+      if (entry.kind === 'entity-create') {
+        for (const record of entry.records) {
+          const key = record.internal_uuid
+          const row = await this.storage.getReplicaRecord(key)
+          if (row && row.client_ref === key) {
+            await this.storage.deleteReplicaRecord(key)
+            touchedKeys.add(key)
+          }
+        }
+      }
       await this.storage.putOutboxEntry({ ...entry, state: 'discarded' })
       discarded++
     }
+    if (touchedKeys.size > 0) this.onReplicaChange?.([...touchedKeys], 'feedback')
     return discarded
   }
 

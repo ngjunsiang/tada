@@ -15,6 +15,7 @@ import {
   writeLaneFromHealth,
 } from '../src/lib/write-lane.js'
 import {
+  discardDeadLetters,
   flushSessionLane,
   naiveToUtcIso,
   resetSessionLane,
@@ -23,7 +24,7 @@ import {
   snapshotsFromFacts,
   translateMutation,
 } from '../src/lib/session-lane.js'
-import { queueMutation, ReadOnlyViewerError, resetSyncEngine, triggerFlush } from '../src/lib/sync-engine.js'
+import { queryLocal, queueMutation, ReadOnlyViewerError, resetSyncEngine, triggerFlush } from '../src/lib/sync-engine.js'
 import { pullCompanion } from '../src/lib/companion.js'
 import { localStore } from '../src/lib/sync-store.js'
 import { freshReplica, makeItem, pinClock } from './replica.js'
@@ -585,6 +586,63 @@ describe('flushSessionLane — replay, offline, auth pause', () => {
     expect(second.wire.drainBodies.length).toBe(0)
     expect(localStore.snapshotState().syncErrorKind).toBe('dead-letter')
     expect(localStore.snapshotState().syncError).toContain('dropped')
+  })
+
+  it('a discarded rejected CREATE leaves no ghost draft in the AFLOAT projection (memogarden#35 defer-reject)', async () => {
+    // The server-side defer accounting (api f504f6b) converts a record
+    // that flushed N times without its relation target draining into a
+    // TERMINAL rejected with this reason — the dead-letter machinery
+    // then informs once (generic copy: the wording deliberately carries
+    // none of the family needles) and auto-discards at 15 s. THE PIN:
+    // after the discard, the create's optimistic draft row must be gone
+    // too — the AFLOAT list enumerates replica rows, and neither the
+    // reject nor the discard touched the row's key (client-minted uuids
+    // are never deletion candidates in a pull walk), so without a
+    // teardown the ghost row renders afloat forever while Core holds
+    // nothing.
+    const wire = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', wire.fetchMock)
+    setWriteLaneForTests(true)
+    pinClock('2026-12-26T10:00')
+    // a drain that rejects the create with the new terminal reason
+    const baseFetch = wire.fetchMock.getMockImplementation()!
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === '/mg/drain') {
+          const body = JSON.parse(String(init?.body)) as { records: Array<{ internal_uuid: string }> }
+          return jsonResponse(200, {
+            batch_id: 'b',
+            results: body.records.map((r) => ({
+              internal_uuid: r.internal_uuid,
+              status: 'rejected',
+              reason: 'relation target never drained after repeated flushes: some-orphan',
+            })),
+          })
+        }
+        return baseFetch(input, init)
+      }),
+    )
+    const { result } = await queueMutation({ op: 'add', args: { title: 'doomed draft' } })
+    const draftUid = (result as { item: { uid: string } }).item.uid
+    // the optimistic draft IS the AFLOAT row while the effect is unsettled
+    expect(await localStore.memory.getItem(draftUid)).not.toBeNull()
+    const floating = queryLocal('list', { floating: true }) as Promise<{ items: Array<{ uid: string; title?: string }> }>
+    expect((await floating).items.some((i) => i.uid === draftUid)).toBe(true)
+    // the flush rejects → dead-letter chip (generic copy) → the 15 s
+    // auto-retire (= the chip's × dismiss) discards the journal entry
+    await triggerFlush()
+    expect((await sessionLane().outbox.entries())[0]?.state).toBe('rejected')
+    expect(localStore.snapshotState().syncErrorKind).toBe('dead-letter')
+    expect(localStore.snapshotState().syncError).toBe(
+      "a queued change was dropped — the change couldn't be applied to current data",
+    )
+    await discardDeadLetters()
+    expect((await sessionLane().outbox.entries())[0]?.state).toBe('discarded')
+    // THE PIN: the draft no longer projects into the AFLOAT list
+    expect(await localStore.memory.getItem(draftUid)).toBeNull()
+    const after = (await queryLocal('list', { floating: true })) as { items: Array<{ uid: string }> }
+    expect(after.items.some((i) => i.uid === draftUid)).toBe(false)
   })
 
   it('a successful flush converges the replica from Core (projection incl. optimistic rows)', async () => {

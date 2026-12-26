@@ -597,6 +597,29 @@ class LocalStoreSingleton {
   setTestCtx(ctx: Ctx | null): void {
     this.testCtx = ctx
   }
+
+  /** ENTITY-CREATE TEARDOWN (memogarden#35 defer-reject): delete the
+   *  optimistic draft rows of DISCARDED dead-letter creates — the UI's own
+   *  optimistic view, which the AFLOAT list enumerates. Nothing else ever
+   *  removes them: pull walks never delete client-minted rows (they are
+   *  not deletion candidates) and the flush feedback never touches
+   *  rejected effects, so without this the discarded letter's draft kept
+   *  projecting afloat forever while Core held nothing (the
+   *  forever-ghost). Items AND series templates (an add-with-rrule mints
+   *  a Recurrence draft). Returns true when any row was deleted. */
+  async discardDraftItems(uids: string[]): Promise<boolean> {
+    const deletedItems: string[] = []
+    const deletedSeries: string[] = []
+    for (const uid of uids) {
+      if (this.memory.items.delete(uid)) deletedItems.push(uid)
+      if (this.memory.series.delete(uid)) deletedSeries.push(uid)
+    }
+    if (deletedItems.length === 0 && deletedSeries.length === 0) return false
+    if (deletedItems.length > 0) await idbDeleteItems(deletedItems)
+    if (deletedSeries.length > 0) await idbDeleteSeries(deletedSeries)
+    this.emit()
+    return true
+  }
 }
 
 export const localStore = new LocalStoreSingleton()
