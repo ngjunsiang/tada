@@ -28,9 +28,9 @@ import {
   idbAllSeries,
   idbAllSnapshotDates,
   idbAllSnapshots,
-  idbClearSnapshots,
   idbDeleteItems,
   idbDeleteSeries,
+  idbDeleteSnapshots,
   idbGetMeta,
   idbGetSnapshot,
   idbGetTemplate,
@@ -494,41 +494,69 @@ class LocalStoreSingleton {
    *  replaces the replica atomically (stale uids not in the accumulated set
    *  are gone). An incremental payload writes ONLY the delta rows (M3), never
    *  the whole store. Returns whether anything changed: a zero-delta pull
-   *  (S6) must not emit or invalidate downstream queries. */
+   *  (S6) must not emit or invalidate downstream queries.
+   *
+   *  F3 (tada#3): the full replace is an ATOMIC SWAP. The old order cleared
+   *  memory synchronously, then awaited the stale rows' IDB deletes before
+   *  repopulating — an edit resolving inside that window scanned an EMPTY
+   *  map and threw core's `no item matches` (the operator-visible
+   *  "no-id-found"). Now the payload is parsed first (pure) and memory
+   *  swaps in ONE synchronous block (no awaits inside — a resolve lands
+   *  entirely before or after it, never on an empty replica); the IDB
+   *  deletes happen after/behind and cover only stale∖incoming, since the
+   *  incoming rows are rewritten by the put phase anyway. */
   async applySyncPull(payload: SyncPullResult): Promise<boolean> {
     const full = payload.full
-    if (full) {
-      // Replace-on-full: clear memory and delete every IDB row before writing
-      // the fresh snapshot's rows.
-      const staleItemUids = [...this.memory.items.keys()]
-      const staleSeriesUids = [...this.memory.series.keys()]
-      this.memory.items.clear()
-      this.memory.series.clear()
-      this.memory.snapshots.clear()
-      await idbDeleteItems(staleItemUids)
-      await idbDeleteSeries(staleSeriesUids)
-      await idbClearSnapshots()
-    }
-    const parsedItems: Item[] = []
+    // Parse the incoming rows FIRST (pure — no memory, no IDB).
+    const incomingItems = new Map<string, Item>()
     for (const item of payload.items) {
       const parsed = safeParseItem(item)
-      if (!parsed) continue
-      this.memory.items.set(parsed.uid, parsed)
-      parsedItems.push(parsed)
+      if (parsed) incomingItems.set(parsed.uid, parsed)
     }
-    const parsedSeries: Item[] = []
+    const incomingSeries = new Map<string, Item>()
     for (const template of payload.series) {
       const parsed = safeParseItem(template)
-      if (!parsed) continue
-      this.memory.series.set(parsed.uid, parsed)
-      parsedSeries.push(parsed)
+      if (parsed) incomingSeries.set(parsed.uid, parsed)
     }
-    const parsedSnaps: Snapshot[] = []
+    const incomingSnaps = new Map<string, Snapshot>()
     for (const snap of payload.snapshots) {
       const parsed = safeParseSnapshot(snap)
-      if (!parsed) continue
-      this.memory.snapshots.set(parsed.date, parsed)
-      parsedSnaps.push(parsed)
+      if (parsed) incomingSnaps.set(parsed.date, parsed)
+    }
+    let staleItemUids: string[] = []
+    let staleSeriesUids: string[] = []
+    let staleSnapDates: string[] = []
+    if (full) {
+      // Replace-on-full as the atomic swap (see the doc above): delete the
+      // stale∖incoming keys, then set the incoming rows — all in one
+      // synchronous block.
+      staleItemUids = [...this.memory.items.keys()].filter((uid) => !incomingItems.has(uid))
+      staleSeriesUids = [...this.memory.series.keys()].filter((uid) => !incomingSeries.has(uid))
+      staleSnapDates = [...this.memory.snapshots.keys()].filter((date) => !incomingSnaps.has(date))
+      for (const uid of staleItemUids) this.memory.items.delete(uid)
+      for (const item of incomingItems.values()) this.memory.items.set(item.uid, item)
+      for (const uid of staleSeriesUids) this.memory.series.delete(uid)
+      for (const item of incomingSeries.values()) this.memory.series.set(item.uid, item)
+      for (const date of staleSnapDates) this.memory.snapshots.delete(date)
+      for (const snap of incomingSnaps.values()) this.memory.snapshots.set(snap.date, snap)
+    }
+    const parsedItems: Item[] = [...incomingItems.values()]
+    const parsedSeries: Item[] = [...incomingSeries.values()]
+    const parsedSnaps: Snapshot[] = [...incomingSnaps.values()]
+    if (!full) {
+      // Incremental (M3): write ONLY the delta rows into memory — the full
+      // path's swap above already did.
+      for (const item of parsedItems) this.memory.items.set(item.uid, item)
+      for (const item of parsedSeries) this.memory.series.set(item.uid, item)
+      for (const snap of parsedSnaps) this.memory.snapshots.set(snap.date, snap)
+    }
+    // The IDB deletes happen AFTER the swap (behind the awaits), and a full
+    // replace deletes only stale∖incoming (F3) — the incoming rows are
+    // rewritten by the put phase below anyway.
+    if (full) {
+      if (staleItemUids.length > 0) await idbDeleteItems(staleItemUids)
+      if (staleSeriesUids.length > 0) await idbDeleteSeries(staleSeriesUids)
+      if (staleSnapDates.length > 0) await idbDeleteSnapshots(staleSnapDates)
     }
     if (payload.deletedItems.length > 0) {
       for (const uid of payload.deletedItems) this.memory.items.delete(uid)
