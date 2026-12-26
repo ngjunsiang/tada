@@ -222,6 +222,14 @@ const COMPANION_PULL_INTERVAL_MS = 60_000
  *  catch-up pull; the 60 s in-tab interval stays the fine-grained lane. */
 const PERIODIC_SYNC_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000
 
+/** F2 (tada#3): the push lane's trailing-debounce window (see
+ *  {@link wireCompanionTriggers} for the mechanism and the storm math —
+ *  ~100-160 server writes/day with bursts each used to cost a full pull
+ *  cycle). Within ~4× the pull-cycle floor, generous enough that a phone's
+ *  real pull (flush + probes + any walk) stays inside one window's
+ *  amortized cost. */
+const COMPANION_PUSH_PULL_DEBOUNCE_MS = 3_000
+
 /** Best-effort background-sync registration (attempt, never throw — an
  *  absent API, a denied permission, or no active worker are all silent
  *  skips; absence is honest):
@@ -269,29 +277,46 @@ async function registerBackgroundSync(): Promise<void> {
  *  throw into the SW event.
  *
  *  P6 entity-change push: the /mg/events SSE stream is the URGENCY lane —
- *  each entity_changed / fact_changed notification (the api names what
- *  moved: table, uuid, feed seq; never row data) triggers ONE pull with
- *  reason 'push' (ungated — the server said something changed). Coalescing
- *  is pullCompanion's single-flight, exactly the pinned design: N events
- *  in a burst ⇒ one tick, and an event arriving mid-tick joins the
- *  running tick (whose own delta pass covers it — the walk pages past its
- *  probe watermark). The event carries no data, so the tick re-reads
- *  through the app's OWN scoped delta pull — scope visibility is never
- *  bypassed. The 60 s interval stays the liveness fallback (missed
- *  events, suspended tabs, gated conditions); EventSource's native retry
- *  covers transport blips, and a stream the api CLOSED (refused auth —
- *  notably the boot-time open on a fresh tab is PRE-auth — or a
- *  redeploy) revives on the next comeback focus AND on the next
- *  COMPLETED pull (one revive attempt each, never a busy loop). A
- *  runtime without EventSource (and a failed construction) is a silent
- *  skip — absence is honest, the interval owns liveness as before. */
+ *  entity_changed / fact_changed notifications (the api names what moved:
+ *  table, uuid, feed seq; never row data) trigger pulls with reason 'push'
+ *  (ungated — the server said something changed). F2 (tada#3): the pulls
+ *  are DEBOUNCED — the server's fan-out is global (every Core+Soil write
+ *  from every app reaches the phone, the phone's own echoes included), so
+ *  the old per-event pull ran a full health+flush+probes+walk cycle per
+ *  notification with single-flight-only coalescing (an event arriving
+ *  AFTER a pull completed started a new one — a burst longer than one
+ *  pull's duration became back-to-back main-thread cycles). The FIRST
+ *  event arms ONE trailing pull ~3 s out; events arriving during the
+ *  window are absorbed by the armed timer, NOT a reset — a storm can never
+ *  starve convergence (worst-case staleness is the window), and pulls
+ *  start at most ~one window apart. The event carries no data, so the
+ *  pull re-reads through the app's OWN scoped delta pull — scope
+ *  visibility is never bypassed. Manual / focus / background-sync pulls
+ *  and the gated 60 s interval keep their exact immediate behavior. The
+ *  60 s interval stays the liveness fallback (missed events, suspended
+ *  tabs, gated conditions); EventSource's native retry covers transport
+ *  blips, and a stream the api CLOSED (refused auth — notably the
+ *  boot-time open on a fresh tab is PRE-auth — or a redeploy) revives on
+ *  the next comeback focus AND on the next COMPLETED pull (one revive
+ *  attempt each, never a busy loop — the debounced pulls ride
+ *  pullCompanion, so the re-arm keeps working). A runtime without
+ *  EventSource (and a failed construction) is a silent skip — absence is
+ *  honest, the interval owns liveness as before. */
 export function wireCompanionTriggers(): () => void {
+  // F2 (tada#3): the push lane's trailing debounce (see the doc above).
+  let disposed = false
+  let pushPullTimer: ReturnType<typeof setTimeout> | null = null
+  const schedulePushPull = (): void => {
+    if (disposed || pushPullTimer !== null) return // torn down / window's pull already armed
+    pushPullTimer = setTimeout(() => {
+      pushPullTimer = null
+      void pullCompanion({ reason: 'push' }).catch(() => {})
+    }, COMPANION_PUSH_PULL_DEBOUNCE_MS)
+  }
   try {
     pushStream = new SessionEventStream({
       path: '/mg/events',
-      onChange: () => {
-        void pullCompanion({ reason: 'push' }).catch(() => {})
-      },
+      onChange: schedulePushPull,
     })
   } catch {
     pushStream = null // no EventSource here — interval-only liveness
@@ -323,7 +348,12 @@ export function wireCompanionTriggers(): () => void {
   }
   void registerBackgroundSync()
   return () => {
+    disposed = true
     clearInterval(timer)
+    if (pushPullTimer !== null) {
+      clearTimeout(pushPullTimer)
+      pushPullTimer = null
+    }
     pushStream?.close()
     pushStream = null
     window.removeEventListener('online', onComeback)
