@@ -23,9 +23,10 @@
  *
  * P4 delta walks restore "pull cost ∝ change, not history": the delta
  * itself is the probe — {@link CoreReplicaClient.probeDelta} issues ONE
- * count-1 delta query per plane (`since_seq` = the caller's lastSeq; the
- * api's §6(a) empty-range fast path answers a quiet plane from one MAX
- * lookup, a changed plane's answer IS the pull's first page) and
+ * count-1 delta query per WALKED QUERY (one per entity type + the fact
+ * plane; `since_seq` = the caller's per-plane cursor; the api's §6(a)
+ * empty-range fast path answers a quiet query from one MAX lookup, a
+ * changed query's answer IS the pull's first page) and
  * {@link CoreReplicaClient.refreshDelta} walks only the range since the
  * caller's per-plane cursors — results upsert, the `vanished` drop list is
  * deleted, and the FULL walk stays the cold-start path (no stamp,
@@ -254,10 +255,11 @@ export class CoreReplicaClient {
    * requests are `{…baseBody, since_seq, count}` pages.
    *
    * `opts.firstPages` fuses the probe with the pull (delta-as-probe): the
-   * per-plane count-1 answers {@link probeDelta} already fetched are
-   * consumed as each plane's first page (quiet planes consume an empty page
-   * and walk nothing further; changed planes continue from row 1 at the
-   * page size) — no repeated first fetch.
+   * per-type count-1 answers {@link probeDelta} already fetched are
+   * consumed as each walked query's first page (`firstPages.entities[type]`
+   * for each entity type, `firstPages.fact` for the fact plane — quiet
+   * queries consume an empty page and walk nothing further; changed queries
+   * continue from row 1 at the page size) — no repeated first fetch.
    *
    * Safety valve: when a walked query's FIRST page announces an answer
    * (results total + vanished) larger than HALF the query's live-row total
@@ -279,7 +281,7 @@ export class CoreReplicaClient {
     opts: {
       onChunk?: (chunk: ReplicaChunk) => Promise<void> | void
       totals?: ReplicaWalkTotals
-      firstPages?: { entity?: DeltaFirstPage; fact?: DeltaFirstPage }
+      firstPages?: { entities?: Record<string, DeltaFirstPage>; fact?: DeltaFirstPage }
     } = {},
   ): Promise<ReplicaDeltaSummary> {
     if (this.inFlight) {
@@ -309,7 +311,7 @@ export class CoreReplicaClient {
     opts: {
       onChunk?: (chunk: ReplicaChunk) => Promise<void> | void
       totals?: ReplicaWalkTotals
-      firstPages?: { entity?: DeltaFirstPage; fact?: DeltaFirstPage }
+      firstPages?: { entities?: Record<string, DeltaFirstPage>; fact?: DeltaFirstPage }
     },
   ): Promise<ReplicaDeltaSummary> {
     const base = await resolveBaseUrl(this.baseUrl)
@@ -339,7 +341,7 @@ export class CoreReplicaClient {
           'entity',
           summary,
           {
-            firstPage: type === this.entityTypes[0] ? opts.firstPages?.entity : undefined,
+            firstPage: opts.firstPages?.entities?.[type],
             onFirstPage: (page) =>
               this.assertValve(page, probeTotalOfEntity(opts.totals, type)),
           },
@@ -631,16 +633,28 @@ export class CoreReplicaClient {
   }
 
   /**
-   * Delta-as-probe (P4): ONE one-row delta query per walked plane —
-   * `{…planeBody, since_seq: <the caller's lastSeq>, count: 1}` — the api's
-   * §6(a) empty-range fast path answers a quiet plane with
+   * Delta-as-probe (P4): ONE one-row delta query per WALKED QUERY —
+   * `{…queryBody, since_seq: <the caller's plane cursor>, count: 1}` — one
+   * per ENTITY TYPE plus the fact plane. Per-type is load-bearing (billy's
+   * design delta #1, ngjunsiang/tada#2): the api echoes `next_seq` at the
+   * PLANE's MAX(seq) but scopes `results`/`vanished` to the query's type
+   * filter, so a probe answering for the whole entity plane from the first
+   * type's query alone reads a non-first-type in-place amend as quiet and
+   * stamps the plane cursor past it (the resurrection class — the device
+   * stays stale until a forced full walk). The entity plane reads quiet
+   * only when EVERY type's answer is quiet; a quiet tick's plane stamp is
+   * the MINIMUM echo across the types (a write landing mid-scan moves the
+   * plane MAX between probes — the walk's MIN-across-pages rule).
+   *
+   * The api's §6(a) empty-range fast path answers a quiet query with
    * `{results: [], vanished: [], next_seq: MAX}` (one MAX lookup, no
-   * entity/item touch), and a changed plane's answer IS the delta pull's
-   * first page (feed it back through `refreshDelta`'s `firstPages` — the
-   * pull continues from it, count reverting to the page size). Every write
-   * (in-place entity amends included) moves the plane's change_log, so the
-   * probe catches everything the P3 totals/newestUuid pair caught plus the
-   * amends, at two queries per tick instead of five.
+   * entity/item touch), and a changed query's answer IS the delta pull's
+   * first page for that type (feed it back through `refreshDelta`'s
+   * `firstPages.entities[type]` — the pull continues from it, count
+   * reverting to the page size). Every write (in-place entity amends
+   * included) moves the plane's change_log, so the probe catches everything
+   * the P3 totals/newestUuid pair caught plus the amends, at
+   * `entityTypes.length + 1` queries per tick.
    *
    * Same no-retry posture as {@link probe}: a transient failure throws and
    * the caller's next tick re-probes (conservative keep-previous-state).
@@ -650,9 +664,11 @@ export class CoreReplicaClient {
    */
   async probeDelta(cursors: ReplicaDeltaCursors): Promise<ReplicaDeltaProbe> {
     const base = await resolveBaseUrl(this.baseUrl)
-    const probe: ReplicaDeltaProbe = {
-      entity: await this.probeDeltaPlane(base, { op: 'query', type: this.entityTypes[0] }, cursors.entity),
+    const entities: Record<string, ReplicaDeltaProbeAnswer> = {}
+    for (const type of this.entityTypes) {
+      entities[type] = await this.probeDeltaPlane(base, { op: 'query', type }, cursors.entity)
     }
+    const probe: ReplicaDeltaProbe = { entities }
     if (this.includeFacts) {
       probe.fact = await this.probeDeltaPlane(
         base,
@@ -685,14 +701,24 @@ export class CoreReplicaClient {
    * measured before the walk's first page re-delivers every mid-walk write
    * through the next delta (a post-walk MAX would stamp them away — the
    * pagination race could skip a row that changed mid-walk, and a
-   * post-walk cursor excludes its seq). A plane whose answer echoes no
+   * post-walk cursor excludes its seq).
+   *
+   * One sentinel per entity type, MIN per plane (billy's design delta #1,
+   * ngjunsiang/tada#2): today's fast path echoes the plane MAX regardless
+   * of the type filter, but the harvest must not DEPEND on that — the
+   * minimum across the per-type sentinels keeps the stamp conservative even
+   * if a future api ever scopes the echo. A plane whose answers echo no
    * `next_seq` (legacy api) is absent.
    */
   async seqCursors(): Promise<ReplicaDeltaCursors> {
     const base = await resolveBaseUrl(this.baseUrl)
     const cursors: ReplicaDeltaCursors = {}
-    const entity = await this.probePlaneSeq(base, { op: 'query', type: this.entityTypes[0] })
-    if (entity !== null) cursors.entity = entity
+    let entityMin: number | null = null
+    for (const type of this.entityTypes) {
+      const seq = await this.probePlaneSeq(base, { op: 'query', type })
+      if (seq !== null && (entityMin === null || seq < entityMin)) entityMin = seq
+    }
+    if (entityMin !== null) cursors.entity = entityMin
     if (this.includeFacts) {
       const fact = await this.probePlaneSeq(base, {
         op: 'query',

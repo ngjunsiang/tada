@@ -7,8 +7,13 @@
  *
  * Invariants pinned here:
  * - THE QUIET TICK: with a cursor stamp, a quiet Core answers the delta
- *   probe (two count-1 queries) with verified-empty fast-path answers —
- *   probeSkipped, stamp advanced, no chip, no apply.
+ *   probes (one count-1 query per entity type + the fact plane) with
+ *   verified-empty fast-path answers — probeSkipped, stamp advanced to the
+ *   minimum echo, no chip, no apply.
+ * - PER-TYPE PROBES / THE RESURRECTION CASE (tada#2): a Recurrence-only
+ *   in-place amend fires the delta (the old first-type-only probe read it
+ *   quiet and stamped past it — the series went stale until a forced full
+ *   walk).
  * - THE FUSED DELTA: a changed plane's probe answer IS the pull's first
  *   page; changed rows upsert (in-place entity amends included), the
  *   vanished drop list leaves the day view (fact days re-project from the
@@ -91,6 +96,31 @@ function taskRow(coreUuid: string, sourceId: string, over: Record<string, unknow
     created_at: '2026-12-14T02:00:00Z',
     updated_at: '2026-12-14T02:00:00Z',
     ...over,
+  }
+}
+
+/** One tada Recurrence (series template) row — the shape entityToTemplate
+ *  projects into the store's series (rrule → recurrenceRule). */
+function seriesRow(coreUuid: string, sourceId: string, dataOver: Record<string, unknown> = {}): Row {
+  return {
+    uuid: coreUuid,
+    type: 'Recurrence',
+    data: {
+      source_id: sourceId,
+      title: 'a tada series',
+      kind: 'task',
+      rrule: 'FREQ=DAILY',
+      start_at: '2026-12-10T01:00:00+00:00',
+      duration: null,
+      time_zone: 'Asia/Singapore',
+      notify: null,
+      tags: [],
+      refs: { tada: sourceId },
+      ...dataOver,
+    },
+    metadata: null,
+    created_at: '2026-12-14T02:00:00Z',
+    updated_at: '2026-12-14T02:00:00Z',
   }
 }
 
@@ -273,7 +303,7 @@ afterEach(async () => {
 // ============================================================================
 
 describe('sessionPull delta walks (P4)', () => {
-  it('a quiet tick is two delta queries — probeSkipped, stamp advanced, no chip, no apply', async () => {
+  it('a quiet tick is one count-1 delta query per entity type + the fact plane — probeSkipped, stamp advanced, no chip, no apply', async () => {
     const state = makeDeltaState()
     state.tasks = [taskRow('core_t1', uid(1))]
     state.facts = [eventFactRow({ soilUuid: 'soil_f1', sourceId: uid(2) })]
@@ -288,21 +318,23 @@ describe('sessionPull delta walks (P4)', () => {
     const { storage } = sessionLane()
     expect(await storage.getMeta('last-walk-seq')).toEqual({ entity: 1, fact: 1 })
 
-    // Quiet tick: two count-1 delta queries, both fast-path empty.
+    // Quiet tick: three count-1 delta queries (Task, Recurrence, facts),
+    // all fast-path empty.
     calls.length = 0
     const { seen, unsub } = collectWalkProgress()
     const quiet = await sessionPull()
     unsub()
     expect(quiet.probeSkipped).toBe(true)
-    expect(calls.length).toBe(2)
+    expect(calls.length).toBe(3)
     for (const body of calls) {
       expect(body['count']).toBe(1)
       expect(typeof body['since_seq']).toBe('number')
     }
+    expect(calls.map((b) => b['type'])).toEqual(['Task', 'Recurrence', undefined])
     expect(seen.every((p) => p === null)).toBe(true)
     expect(localStore.snapshotState().walkProgress).toBeNull()
-    // The stamp advanced to the fast path's next_seq echoes (same values —
-    // the log did not move).
+    // The stamp advanced to the MINIMUM of the per-type echoes (same values
+    // — the log did not move).
     expect(await storage.getMeta('last-walk-seq')).toEqual({ entity: 1, fact: 1 })
     // Nothing was re-applied: the day still holds exactly its entry.
     expect(localStore.memory.snapshots.get(DAY)?.entries.length).toBe(1)
@@ -407,7 +439,7 @@ describe('sessionPull delta walks (P4)', () => {
     const epoch = await sessionPull()
     expect(epoch.probeSkipped).toBe(true)
     expect(await storage.getMeta('last-walk-seq')).toEqual({})
-    expect(calls.length).toBe(5) // 2 delta probes + 3 P3 probes
+    expect(calls.length).toBe(6) // 3 delta probes (Task, Recurrence, facts) + 3 P3 probes
 
     // The NEXT tick stays on the conservative cold path (no cursor): an
     // unchanged Core skips at the P3 gate (3 queries) until data moves and
@@ -520,6 +552,61 @@ describe('sessionPull delta walks (P4)', () => {
     const callsBefore = legacy.mock.calls.length
     const outcome = await sessionPull()
     expect(outcome.probeSkipped).toBe(true)
-    expect(legacy.mock.calls.length - callsBefore).toBe(5) // 2 legacy probes + 3 P3 probes
+    expect(legacy.mock.calls.length - callsBefore).toBe(6) // 3 legacy probes (Task, Recurrence, facts) + 3 P3 probes
+  })
+
+  it('RESURRECTION (tada#2): a Recurrence-only amend fires the delta — the non-first type probe sees it, the series converges, no full walk', async () => {
+    const state = makeDeltaState()
+    state.tasks = [taskRow('core_t1', uid(1))]
+    state.recurrences = [
+      seriesRow('core_r1', uid(7)),
+      seriesRow('core_r2', uid(8)),
+      seriesRow('core_r3', uid(9)),
+      seriesRow('core_r4', uid(10)),
+    ]
+    state.facts = [eventFactRow({ soilUuid: 'soil_f1', sourceId: uid(2) })]
+    for (const t of state.tasks) logInsert(state, 'core', t['uuid'] as string)
+    for (const r of state.recurrences) logInsert(state, 'core', r['uuid'] as string)
+    logInsert(state, 'soil', 'soil_f1')
+    const { fetchMock, calls } = deltaMock(state)
+    vi.stubGlobal('fetch', fetchMock)
+
+    const cold = await sessionPull()
+    expect(cold.mode).toBe('full')
+    const { storage } = sessionLane()
+    expect(await storage.getMeta('last-walk-seq')).toEqual({ entity: 5, fact: 1 })
+
+    // THE DEFECT SHAPE (tada#2): an in-place amend to ONLY the non-first
+    // type — the series-end stamp (an rrule UNTIL), uuid stable, invisible
+    // to the totals probes. The old first-type-only probe read this tick
+    // quiet, stamped past it, and the series stayed stale until a forced
+    // full walk.
+    state.recurrences[3] = seriesRow('core_r4', uid(10), { rrule: 'FREQ=DAILY;UNTIL=20261220' })
+    logInsert(state, 'core', 'core_r4')
+
+    calls.length = 0
+    const { seen, unsub } = collectWalkProgress()
+    const delta = await sessionPull()
+    unsub()
+    // The delta fired — the OLD code stamped quiet here instead.
+    expect(delta.mode).toBe('delta')
+    expect(delta.entities).toBe(1)
+    // The series amendment landed in the UI store.
+    expect(localStore.memory.series.get(uid(10))?.recurrenceRule).toBe('FREQ=DAILY;UNTIL=20261220')
+    // The stamp advanced past the amend (the per-type echoes' minimum).
+    expect(await storage.getMeta('last-walk-seq')).toEqual({ entity: 6, fact: 1 })
+    // Probe economics: exactly the three count-1 probes, and every walked
+    // query consumed its fused first page — the changed Recurrence page
+    // carried the amend, so NO further page fetches at all.
+    expect(calls.length).toBe(3)
+    for (const body of calls) {
+      expect(body['count']).toBe(1)
+      expect(typeof body['since_seq']).toBe('number')
+    }
+    // The delta chip fired mid-walk (denominator 1 — the changed series)
+    // and cleared at walk end.
+    const nonNull = seen.filter((p) => p !== null) as Array<{ mode?: string; factsTotal?: number | null }>
+    expect(nonNull.some((p) => p.mode === 'delta' && p.factsTotal === 1)).toBe(true)
+    expect(localStore.snapshotState().walkProgress).toBeNull()
   })
 })

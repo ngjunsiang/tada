@@ -161,9 +161,15 @@ export interface ReplicaProbeState {
 /**
  * Per-plane change_log cursors for a delta walk: the caller's last-applied
  * seq per plane. The two planes' change_logs are independent counters, so a
- * delta is always cursor-per-plane. A plane without a cursor is NOT walked
- * — the delta contract is "walk the range since your stamp", never "delta
- * from nothing" (that is what the full walk is for).
+ * delta is always cursor-per-plane — and WITHIN the entity plane the types
+ * share the one `core.change_log` counter (the api's `next_seq` echo is
+ * `MAX(seq)` over the whole plane regardless of the query's type filter),
+ * so the STORED cursor stays per-plane too; what is per-TYPE is the probe
+ * (see {@link ReplicaDeltaProbe} — the type-scoped delta query answers only
+ * that type's changed rows, so probing one type alone is blind to the
+ * rest). A plane without a cursor is NOT walked — the delta contract is
+ * "walk the range since your stamp", never "delta from nothing" (that is
+ * what the full walk is for).
  */
 export interface ReplicaDeltaCursors {
   entity?: number
@@ -205,10 +211,18 @@ export interface ReplicaDeltaProbeAnswer extends ReplicaDeltaFirstPage {
   quiet: boolean
 }
 
-/** The `probeDelta()` answer: one per-plane delta probe (the entity plane
- *  once — its types share core.change_log; the fact plane when walked). */
+/** The `probeDelta()` answer: ONE count-1 delta probe per walked query —
+ *  one per ENTITY TYPE plus the fact plane when walked. Per-type is the
+ *  whole point: the api scopes `next_seq` to the plane but `results`/
+ *  `vanished` to the query's type filter, so a first-type-only probe reads
+ *  a non-first-type amend as quiet and stamps the plane cursor past it
+ *  (the 2026-12-24 defect, ngjunsiang/tada#2 — the resurrection class).
+ *  The entity plane reads quiet only when EVERY type's answer is quiet; a
+ *  quiet tick's plane stamp is the MINIMUM echo across the types (a write
+ *  landing mid-scan moves the plane MAX between probes). */
 export interface ReplicaDeltaProbe {
-  entity: ReplicaDeltaProbeAnswer
+  /** One probe answer per entity type, keyed by type (entityTypes order). */
+  entities: Record<string, ReplicaDeltaProbeAnswer>
   /** Present only when the client was constructed with includeFacts. */
   fact?: ReplicaDeltaProbeAnswer
 }

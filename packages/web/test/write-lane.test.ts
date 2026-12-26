@@ -649,12 +649,13 @@ describe('flushSessionLane — replay, offline, auth pause', () => {
     const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
     const coreUid = 'cccc9999-9999-4e6f-8000-000000000009'
     // P3 probe-before-walk + P4: a cold pull (no cursor stamp) is 3 P3
-    // probe queries + 2 per-plane seq harvests + the walk's pages — the
-    // wire queues answers in call order, so the walk's Task page needs its
-    // answer still queued when it fires. Only the harvests echo next_seq
-    // (mock shape) → the pull stays a full walk.
+    // probe queries + 3 per-type seq harvests (one sentinel per entity
+    // type — tada#2) + the walk's pages — the wire queues answers in call
+    // order, so the walk's Task page needs its answer still queued when it
+    // fires. Only the harvests echo next_seq (mock shape) → the pull stays
+    // a full walk.
     const answer = { ok: true, result: { results: [taskRow(coreUid)], total: 1, start_index: 0, count: 1 } }
-    wire.queryAnswers.push(answer, answer, answer, answer, answer, answer)
+    wire.queryAnswers.push(answer, answer, answer, answer, answer, answer, answer)
     vi.stubGlobal('fetch', fetchMock)
     setWriteLaneForTests(true)
     await sessionPull()

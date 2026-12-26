@@ -603,15 +603,20 @@ function walkTotalsFrom(stored: unknown): ReplicaWalkTotals | undefined {
  *  propagates to the caller's banner lane.
  *
  *  P4 delta-as-probe: with a per-plane cursor stamp (LAST_SEQ_META_KEY), the
- *  pull's liveness check IS a delta — ONE count-1 delta query per plane
- *  (`since_seq` = the stamp; every write — in-place entity amends included
- *  — moves the plane's change_log, so nothing is invisible). Quiet planes
- *  ride the api's §6(a) empty-range fast path: a VERIFIED-empty answer (no
- *  rows, no drops, a next_seq echo) advances the stamp to next_seq
- *  (condition b — the tick examined every change through it) and applies
- *  nothing: no chip, no invalidation, two queries and done. A changed
- *  plane's probe answer IS the delta pull's first page — the pull continues
- *  from it fused (no repeated first fetch) through the SAME progressive
+ *  pull's liveness check IS a delta — ONE count-1 delta query per ENTITY
+ *  TYPE plus the fact plane (`since_seq` = the plane stamp; every write —
+ *  in-place entity amends included — moves the plane's change_log, so
+ *  nothing is invisible; the per-type split is load-bearing, tada#2: the
+ *  api scopes next_seq to the plane but results/vanished to the query's
+ *  type filter, so a first-type-only probe reads a non-first-type amend as
+ *  quiet and stamps past it). Quiet queries ride the api's §6(a) empty-range
+ *  fast path: a VERIFIED-empty answer (no rows, no drops, a next_seq echo)
+ *  on EVERY query advances the stamp to the minimum echo (condition b —
+ *  the tick examined every change through it) and applies nothing: no chip,
+ *  no invalidation, (entityTypes + 1) queries and done. A changed query's
+ *  probe answer IS the delta pull's first page for its type — the pull
+ *  continues from it fused (no repeated first fetch) through the SAME
+ *  progressive
  *  apply path (chunks through onChunk); the vanished drop list maps to
  *  deletedItems/deletedSeries (P1's mapping) and whole-day re-projections
  *  for vanished facts; the safety valve (a delta beyond half the stamped
@@ -667,10 +672,10 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
   let factsTotal: number | null = null
   // Delta walks: the chip's known denominator — the delta's total change
   // count (changed rows + vanished drops), read off the probe's first pages
-  // before the walk starts. The entity probe covers the FIRST entity type
-  // only (its types share core.change_log but the query is type-scoped), so
-  // a changed Recurrence is not in it — the applied count can end past the
-  // denominator in that rare case; the chip clears at walk end regardless.
+  // before the walk starts. The probes cover EVERY entity type (tada#2 —
+  // one count-1 query per type) plus the facts, so the denominator spans
+  // the whole changed set (modulo writes landing mid-pull; the chip clears
+  // at walk end regardless).
   let deltaChangesTotal: number | null = null
   // The chip follows the MODE actually being walked — a delta that trips
   // the safety valve mid-flight becomes a full walk, chip included.
@@ -1023,11 +1028,17 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
       return await finishFullWalk(summary, harvest)
     }
     if (storedCursors) {
-      // Delta-as-probe: two count-1 delta queries decide the whole tick.
+      // Delta-as-probe: one count-1 delta query per entity type + the fact
+      // plane decides the whole tick (tada#2 — per-TYPE probes; a
+      // first-type-only probe is blind to non-first-type amends).
       const deltaProbe = await replica.probeDelta(storedCursors)
-      const entity = deltaProbe.entity
+      const entityAnswers = Object.values(deltaProbe.entities)
       const fact = deltaProbe.fact
-      const modern = entity.nextSeq !== null && fact !== undefined && fact.nextSeq !== null
+      const modern =
+        entityAnswers.length > 0 &&
+        entityAnswers.every((a) => a.nextSeq !== null) &&
+        fact !== undefined &&
+        fact.nextSeq !== null
       if (modern) {
         // EPOCH check: a plane's echo BELOW its stamp means the server's
         // change_log went backwards (a re-seeded instance) — a delta would
@@ -1037,27 +1048,36 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
         // at the P3 gate; moved data full-walks, converges, and re-stamps
         // everything. The stale-high cursor cannot re-detect the epoch
         // forever — it is gone this tick.
-        const epochReset = entity.nextSeq! < storedCursors.entity || fact!.nextSeq! < storedCursors.fact
+        const epochReset =
+          entityAnswers.some((a) => a.nextSeq! < storedCursors.entity) || fact!.nextSeq! < storedCursors.fact
         if (epochReset) {
           await storage.setMeta(LAST_SEQ_META_KEY, {})
         } else {
-          if (entity.quiet && fact!.quiet) {
-            // Verified-empty fast-path answers: the tick examined every
-            // change through next_seq — advance the stamp (condition b),
-            // apply nothing, raise no chip, invalidate nothing.
-            await storage.setMeta(LAST_SEQ_META_KEY, { entity: entity.nextSeq!, fact: fact!.nextSeq! })
+          // QUIET: every entity type's answer AND the fact plane's are
+          // verified-empty (no rows, no drops, a cursor echo). The plane
+          // stamp advances to the MINIMUM echo across the entity probes —
+          // a write landing between the per-type probes moves the plane
+          // MAX mid-scan, and the minimum re-examines the whole tail next
+          // round (the walk's MIN-across-pages rule, probe edition).
+          if (entityAnswers.every((a) => a.quiet) && fact!.quiet) {
+            const entityStamp = Math.min(...entityAnswers.map((a) => a.nextSeq!))
+            // The tick examined every change through next_seq — advance
+            // the stamp (condition b), apply nothing, raise no chip,
+            // invalidate nothing.
+            await storage.setMeta(LAST_SEQ_META_KEY, { entity: entityStamp, fact: fact!.nextSeq! })
             return { entities: 0, facts: 0, skipped: 0, probeSkipped: true }
           }
           // The delta chip's denominator: the walk's total change count —
-          // each plane's changed-row total (the first page's `total`) plus
+          // each query's changed-row total (the first page's `total`) plus
           // its vanished drop list (which rides the page whole).
           deltaChangesTotal =
-            entity.total + entity.vanished.length + (fact ? fact.total + fact.vanished.length : 0)
-          // Changed plane(s): the probe answer IS the delta's first page —
-          // the pull continues from it fused.
+            entityAnswers.reduce((sum, a) => sum + a.total + a.vanished.length, 0) +
+            (fact ? fact.total + fact.vanished.length : 0)
+          // Changed query/queries: each type's probe answer IS the delta's
+          // first page for that type — the pull continues from them fused.
           const summary = await replica.refreshDelta(storedCursors, {
             totals: walkTotalsFrom(await storage.getMeta(LAST_TOTALS_META_KEY)),
-            firstPages: { entity, fact },
+            firstPages: { entities: deltaProbe.entities, fact },
             onChunk,
           })
           if (summary.mode === 'delta') {
