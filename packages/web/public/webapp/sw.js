@@ -16,10 +16,14 @@
  *   (synthetic login redirect) has no analogue here. The offline posture is
  *   plain cache + re-auth on reconnect (spec §11.2), and re-auth is the app
  *   layer's job (the BFF /auth/session cookie lane), never this worker's.
- * - NO push, NO share target, NO notification handlers: the companion is a
- *   read-only viewer (§5.3) — reminders live in the desktop Electron app,
- *   and the webapp manifest carries no capture surfaces. The legacy PWA
- *   worker keeps all of that for the old deployment host.
+ * - NO push, NO share target, NO notification handlers: reminders live in
+ *   the desktop Electron app, and the legacy PWA worker keeps the push
+ *   machinery for the old deployment host. The "read-only viewer" posture
+ *   (§5.3) is retired: since the Core-era write-lane flip (§7.2) the
+ *   companion is the offline shell + write lane — capture and edits queue
+ *   in the page (the session journal) and DRAIN over the session lane
+ *   (/mg + /mg/drain), with the SSE stream and the wake lanes below acting
+ *   purely as TRIGGERS for that pull/flush. This worker itself never syncs.
  *
  * Durable invariants (carried from the readly pattern this worker ports):
  * - PASS answers always hit the network untouched — the deploy-fresh
