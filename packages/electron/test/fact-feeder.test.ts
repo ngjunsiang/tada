@@ -634,3 +634,83 @@ test('integration: failure before any ack keeps the cursor null; recovery replay
     await h.cleanup()
   }
 })
+
+// ============================================================================
+// Conversion chain links (R3, event.yaml METADATA; 2026-12-28 retire slice)
+// ============================================================================
+
+test('translate: the stored Task record rides its chain links into the Event metadata', async () => {
+  const h = await makeFeederHarness()
+  try {
+    // The converted Task record — its lossless app_local.raw carries the
+    // series + follow-on links (native ids), exactly what the importer lane
+    // carries (translate.py) and event.yaml requires at conversion.
+    await h.store.putEntity({
+      internal_uuid: UID_A,
+      type: 'Task',
+      payload: {
+        source_id: UID_A,
+        title: 'linked entry',
+        app_local: {
+          raw: {
+            uid: UID_A,
+            kind: 'task',
+            title: 'linked entry',
+            timeZone: 'Asia/Singapore',
+            status: 'confirmed',
+            tags: [],
+            refs: [],
+            recoveries: [],
+            reschedules: [],
+            createdAt: '2026-11-06T08:00',
+            updatedAt: '2026-11-06T18:41',
+            recurrenceOf: '0123abcd-0000-4000-8000-0000000000a1',
+            followedFrom: '0123abcd-0000-4000-8000-0000000000b1',
+          },
+        },
+      },
+    })
+    await writeDay(h, '2026-11-06', 'Asia/Singapore', [makeEntry({ uid: UID_A, title: 'linked entry' })])
+    // A second entry with NO stored record — links stay absent (degrade,
+    // never fabricate).
+    await writeDay(h, '2026-11-07', 'Asia/Singapore', [makeEntry({ uid: UID_B, title: 'orphan entry' })])
+
+    const facts = await h.feeder.collect()
+    const linked = facts.find((f) => f.internal_uuid === eventInternalUuid(UID_A, '2026-11-06'))
+    assert.ok(linked, 'linked event emitted')
+    const meta = linked.payload.metadata as Record<string, unknown>
+    assert.equal(meta['recurrence_of'], '0123abcd-0000-4000-8000-0000000000a1')
+    assert.equal(meta['follows_from'], '0123abcd-0000-4000-8000-0000000000b1')
+    // The note of the same entry carries NO links (Note metadata is the
+    // task_source_id lane) — only the Event preserves the chain.
+    const linkedNote = facts.find((f) => f.internal_uuid === noteInternalUuid(UID_A, '2026-11-06'))
+    if (linkedNote) {
+      assert.equal('recurrence_of' in (linkedNote.payload.metadata as object), false)
+    }
+
+    const orphan = facts.find((f) => f.internal_uuid === eventInternalUuid(UID_B, '2026-11-07'))
+    assert.ok(orphan, 'orphan event emitted')
+    const orphanMeta = orphan.payload.metadata as Record<string, unknown>
+    assert.equal('recurrence_of' in orphanMeta, false, 'absent record contributes nothing')
+    assert.equal('follows_from' in orphanMeta, false)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('translate: links absent from the item contribute nothing (byte-shape parity with the importer default)', () => {
+  const records = translateSnapshotEntry(
+    makeEntry({ uid: UID_A, title: 'plain' }),
+    '2026-11-06',
+    'Asia/Singapore',
+    'tada',
+    {}, // record exists but carries no links
+  )
+  assert.equal(records.length, 1)
+  const meta = records[0].payload.metadata as Record<string, unknown>
+  assert.deepEqual(
+    Object.keys(meta).sort(),
+    ['day', 'resolved_at', 'source', 'status'],
+    'metadata keys unchanged when no links exist',
+  )
+})

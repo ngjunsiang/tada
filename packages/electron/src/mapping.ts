@@ -56,6 +56,43 @@ function appLocalOf(payload: Record<string, unknown>): TadaAppLocal | null {
 }
 
 /**
+ * The exact legacy item JSON from a payload's `app_local.raw`, or null when
+ * the payload carries none (shape-guarded read; the mapping-mismatch throws
+ * stay in {@link itemFromEntity}).
+ */
+export function rawItemOfPayload(payload: Record<string, unknown> | undefined | null): Item | null {
+  if (!payload) return null
+  return appLocalOf(payload)?.raw ?? null
+}
+
+/**
+ * True when `item` NEWLY carries a terminal verdict against the previously
+ * stored payload — the Task→Event conversion trigger (the retire
+ * translation; task.yaml RESOLUTION: a Task never carries a terminal
+ * status, it ends by conversion). Two verdicts, mirroring core:
+ *   - done: `completedAt` appears (handleDone);
+ *   - cancel: `status` flips to 'cancelled' (handleCancel, plain items —
+ *     a template's cancel goes through putTemplate and never lands here).
+ * The comparison runs against `app_local.raw` (the lossless carrier), so
+ * once the terminal item itself is stored — the conversion path's
+ * refreshDrainedCache — the same comparison reads "not newly terminal"
+ * and the conversion never re-queues: the stored terminal payload IS the
+ * applied marker (idempotent re-done / replayed puts queue nothing).
+ * A record with NO stored payload is not a conversion: there is nothing
+ * to retire (no drained create exists server-side).
+ */
+export function isTerminalConversion(
+  item: Item,
+  prevPayload?: Record<string, unknown> | null,
+): boolean {
+  const prev = rawItemOfPayload(prevPayload ?? undefined)
+  if (!prev) return false
+  if (item.completedAt && !prev.completedAt) return true
+  if (item.status === 'cancelled' && prev.status !== 'cancelled') return true
+  return false
+}
+
+/**
  * One open tada item → a Core `Task` entity payload (full-resource mirror).
  * Top-level fields are the `schemas/task.yaml` universe; tada-only fields
  * ride `app_local.raw` verbatim. NEVER sets `drain` or `refs.*` (§7.3 —

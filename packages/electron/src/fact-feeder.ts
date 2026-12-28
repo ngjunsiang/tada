@@ -8,7 +8,11 @@
  *
  *   Event  internal uuid `<uid>::<day>`
  *          data     {source_id: <raw uid>, title, kind, start_at?, ends_at?, tags?}
- *          metadata {source: <appId>, day, status, resolved_at}
+ *          metadata {source: <appId>, day, status, resolved_at,
+ *                    recurrence_of?/follows_from?  (native chain links,
+ *                    carried into memory at conversion — event.yaml
+ *                    METADATA; read from the stored Task record's
+ *                    lossless app_local.raw, absent stays absent)}
  *          canonical_at resolved_at (completed) else (start_at else resolved_at)
  *   Note   internal uuid `<uid>::<day>::note`   (only when notes non-blank)
  *          data     {description: <raw notes>}
@@ -49,6 +53,8 @@ import {
   type FactDrainRecord,
   type LocalStore,
 } from '@memogarden/appkit'
+
+import { rawItemOfPayload } from './mapping.js'
 
 // ============================================================================
 // Cursor (decision 14)
@@ -171,12 +177,18 @@ const STATUS_BY_OUTCOME: Record<string, string> = {
  * Note when the notes are non-blank (raw text carried, blank-gated —
  * translate.py semantics). Entries with an outcome outside
  * {done, cancelled} yield nothing (unknown outcomes yield no facts).
+ *
+ * `links` carries the Task entity's native chain links
+ * (recurrenceOf/followedFrom) — R3: they ride into memory at conversion
+ * (event.yaml METADATA; the importer lane carries them, translate.py).
+ * Absent links stay absent (degrade, never fabricate).
  */
 export function translateSnapshotEntry(
   entry: SnapshotEntry,
   day: string,
   timeZone: string,
   appId: string,
+  links?: { recurrenceOf?: string; followedFrom?: string },
 ): FactDrainRecord[] {
   const status = STATUS_BY_OUTCOME[entry.outcome]
   if (status === undefined) return []
@@ -195,12 +207,14 @@ export function translateSnapshotEntry(
   if (endsUtc) data['ends_at'] = endsUtc
   if (entry.tags.length > 0) data['tags'] = entry.tags
 
-  const metadata = {
+  const metadata: Record<string, unknown> = {
     source: appId,
     day,
     status,
     resolved_at: resolvedAt,
   }
+  if (links?.recurrenceOf) metadata['recurrence_of'] = links.recurrenceOf
+  if (links?.followedFrom) metadata['follows_from'] = links.followedFrom
 
   // canonical_at: when it finished, else the slot it was meant for, else
   // the decision moment (translate.py).
@@ -305,8 +319,10 @@ export class SnapshotFactFeeder implements DrainFactSource {
   /**
    * Fact records for every not-yet-cursor-covered day, ascending by day;
    * entries within a day sorted by uid; Event before its Note. Deterministic:
-   * identical snapshot + cursor state rebuild identical record streams
-   * (kill-9 replay safety).
+   * identical snapshot + cursor + item-record state rebuild identical record
+   * streams (kill-9 replay safety) — the link lookup reads frozen records:
+   * a done/cancelled item is core-frozen, so its chain links cannot change
+   * under a re-emitted entry.
    */
   async collect(): Promise<FactDrainRecord[]> {
     const cursor = await this.readCursor()
@@ -324,10 +340,34 @@ export class SnapshotFactFeeder implements DrainFactSource {
       const entries = [...snap.entries].sort((a, b) => (a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0))
       for (const entry of entries) {
         if (done.has(entry.uid)) continue
-        out.push(...translateSnapshotEntry(entry, day, snap.timeZone, this.appId))
+        out.push(
+          ...translateSnapshotEntry(
+            entry,
+            day,
+            snap.timeZone,
+            this.appId,
+            await this.linksOf(entry.uid),
+          ),
+        )
       }
     }
     return out
+  }
+
+  /**
+   * The Task entity's native chain links (recurrenceOf/followedFrom) for a
+   * snapshot entry's uid, read from the stored record's lossless
+   * `app_local.raw`. A missing record or missing link contributes nothing —
+   * absence is honest (the fact stays byte-compatible with the importer's
+   * optional-key shape).
+   */
+  private async linksOf(uid: string): Promise<{ recurrenceOf?: string; followedFrom?: string }> {
+    const record = await this.localStore.getEntity('Task', uid)
+    const raw = rawItemOfPayload(record?.payload)
+    const links: { recurrenceOf?: string; followedFrom?: string } = {}
+    if (raw?.recurrenceOf) links.recurrenceOf = raw.recurrenceOf
+    if (raw?.followedFrom) links.followedFrom = raw.followedFrom
+    return links
   }
 
   /**

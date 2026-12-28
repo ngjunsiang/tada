@@ -131,7 +131,7 @@ export function makeCoreState(): MockCoreState {
 /**
  * Standard `POST /mg/drain` behavior: sequential in-order application,
  * in-batch overlay + persisted mapping lookups, relation resolution with
- * deferral, op create/amend — a faithful-enough twin of the landed
+ * deferral, op create/amend/retire — a faithful-enough twin of the landed
  * handler for SDK contract tests.
  */
 export function makeDrainHandler(state: MockCoreState, appId = 'tada'): MockHandler {
@@ -158,6 +158,17 @@ export function makeDrainHandler(state: MockCoreState, appId = 'tada'): MockHand
           internal_uuid: internal,
           status: 'rejected',
           reason: 'amend for unknown internal uuid (no prior drained create)',
+        })
+        continue
+      }
+      if (rec.op === 'retire' && !existing) {
+        // drain.py:1476-1484 — no live target and no superseded row to
+        // converge on (the client holds back un-drained retires, so this
+        // fires only for genuinely unknown ids).
+        results.push({
+          internal_uuid: internal,
+          status: 'rejected',
+          reason: 'retire for unknown internal uuid (no prior drained create)',
         })
         continue
       }

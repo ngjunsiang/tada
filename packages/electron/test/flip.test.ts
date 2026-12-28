@@ -241,7 +241,9 @@ test('post-flip: a drained-record edit applies optimistically + queues a full-mi
 
     // the queued amend: full-mirror payload, app_local STRIPPED, addressed by internal uuid
     assert.equal(queue.size, 1)
-    const amends = queue.takeAll()
+    const batch = await queue.takeAll()
+    assert.equal(batch.retires.length, 0, 'an edit is not a conversion — no retire')
+    const amends = batch.amends
     assert.equal(amends[0].internal_uuid, uid)
     assert.equal(amends[0].type, 'Task')
     assert.equal(amends[0].payload['title'], 'renamed locally')
@@ -287,9 +289,9 @@ test('redrain queue: dedupe per record, persisted across load, take/restore disc
     // persistence: a fresh queue instance loads from app_local/redrain-amends.json
     const fresh = new RedrainAmendQueue({ localStore, appId: 'tada' })
     assert.equal(await fresh.load(), 2)
-    const taken = fresh.takeAll()
-    assert.deepEqual(taken.map((a) => a.internal_uuid), ['a', 'b'])
-    assert.equal(taken[0].payload['title'], 'v2')
+    const taken = await fresh.takeAll()
+    assert.deepEqual(taken.amends.map((a) => a.internal_uuid), ['a', 'b'])
+    assert.equal(taken.amends[0].payload['title'], 'v2')
     assert.equal(fresh.size, 0)
     assert.ok(fs.existsSync(path.join(tmp.root, 'app_local', REDRAIN_FILE)))
     // a thrown run restores the taken entries
