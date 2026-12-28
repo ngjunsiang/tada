@@ -51,9 +51,9 @@ import {
   type IdentityMode,
   type InstanceEntry,
   type LocalStore,
-  type PendingAmend,
 } from '@memogarden/appkit'
 import type { ElectronNotificationEngine } from './notifications.js'
+import type { RedrainBatch, RedrainTakePort } from './redrain.js'
 import type { SyncCounts, TickTickSyncEngine } from './ticktick.js'
 
 /** Injectable fetch for best-effort `/-/health` probes (tests); default = globalThis.fetch. */
@@ -157,11 +157,14 @@ export interface TadaElectronControllerOptions {
   /** Injectable fetch for `/-/health` probes; defaults to globalThis.fetch. */
   healthFetch?: FetchLike
   /**
-   * POST-FLIP only (C4): the persisted redrain amend queue — every drain
-   * run takes its entries as `drainNow({amends})` and restores them when
-   * the run throws. Absent (pre-flip) = plain `drainNow()`.
+   * POST-FLIP only (C4): the persisted redrain queue — every drain run
+   * takes its entries as `drainNow({amends, retires})` (retires = the
+   * conversion lane, 2026-12-28) and settles them by the run's outcome:
+   * complete (file-remove-on-success) after a run that drained them,
+   * restore on a thrown run or a joined run. Absent (pre-flip) = plain
+   * `drainNow()`.
    */
-  redrainQueue?: { takeAll(): PendingAmend[]; restore(amends: PendingAmend[]): Promise<void> }
+  redrainQueue?: RedrainTakePort
   /**
    * POST-FLIP only (C4): the cache-refresh re-pull (Core reads refresh the
    * §6 cache on launch + after successful drains). Failures keep local —
@@ -270,25 +273,53 @@ export class TadaElectronController {
   }
 
   /** Non-blocking drain check; safe when not enrolled (error lands in status).
-   *  POST-FLIP: carries the redrain amends — taken from the persisted queue,
-   *  restored on a thrown run (a rejected amend inside a completed run is
-   *  NOT restored: permanently invalid payloads would loop forever, and the
-   *  rejection rides the DrainSummary). */
+   *  POST-FLIP: carries the redrain entries — amends + conversion retires —
+   *  taken from the persisted queue and settled by the run's outcome:
+   *  complete (file-remove-on-success) after a run that drained them,
+   *  restore after a thrown run or a joined run (a rejected entry inside a
+   *  completed run is NOT restored: permanently invalid payloads would
+   *  loop forever, and the rejection rides the DrainSummary). */
   drainNowNonBlocking(): void {
-    const amends = this.opts.redrainQueue ? this.opts.redrainQueue.takeAll() : []
-    const onErr = (err: unknown): Promise<AppkitStatus> =>
-      this.opts.redrainQueue && amends.length > 0
-        ? this.opts.redrainQueue
-            .restore(amends)
-            .catch(() => {})
-            .then(() => this.recordDrainFailure(err))
-        : this.recordDrainFailure(err)
-    void this.opts.drainClient
-      .drainNow(amends.length > 0 ? { amends } : {})
-      .then((summary) => this.recordDrainOutcome(summary), onErr)
+    void this.takeRedrainAndDrain()
+      .then((summary) => this.recordDrainOutcome(summary))
       .catch(() => {
-        /* the failure paths above never reject */
+        /* takeRedrainAndDrain's own failure path already recorded it */
       })
+  }
+
+  /** One queue-fed drain run (shared by the non-blocking and IPC lanes):
+   *  take the batch, drain, settle the batch by the run's outcome. The
+   *  durability contract (review P1): the taken entries stay in the queue
+   *  file until settle — a kill anywhere inside the window re-drains them
+   *  idempotently. A run owned by another trigger (the DrainClient's
+   *  periodic timer drains the store outbox only, never this batch):
+   *  joining it must not settle the batch — the entries are restored and
+   *  ride the next trigger instead of being dropped undrained. */
+  private async takeRedrainAndDrain(): Promise<DrainSummary> {
+    const empty: RedrainBatch = { amends: [], retires: [] }
+    const batch = this.opts.redrainQueue ? await this.opts.redrainQueue.takeAll() : empty
+    const took = batch.amends.length > 0 || batch.retires.length > 0
+    const opts: { amends?: typeof batch.amends; retires?: typeof batch.retires } = {}
+    if (batch.amends.length > 0) opts.amends = batch.amends
+    if (batch.retires.length > 0) opts.retires = batch.retires
+    // Join detection: read busy synchronously right before drainNow — no
+    // await may sit between the read and the call (a run started in that
+    // gap would turn this call into an undetected join).
+    const joined = took && this.opts.redrainQueue ? this.opts.drainClient.busy : false
+    try {
+      const summary = await this.opts.drainClient.drainNow(opts)
+      if (this.opts.redrainQueue && took) {
+        if (joined) await this.opts.redrainQueue.restore(batch).catch(() => {})
+        else await this.opts.redrainQueue.complete(batch).catch(() => {})
+      }
+      return summary
+    } catch (err) {
+      if (this.opts.redrainQueue && took) {
+        await this.opts.redrainQueue.restore(batch).catch(() => {})
+      }
+      await this.recordDrainFailure(err)
+      throw err
+    }
   }
 
   /**
@@ -438,16 +469,11 @@ export class TadaElectronController {
     | { ok: true; summary: DrainSummaryUi; status: AppkitStatus }
     | { ok: false; error: AppkitErrorPayload }
   > {
-    const amends = this.opts.redrainQueue ? this.opts.redrainQueue.takeAll() : []
     try {
-      const summary = await this.opts.drainClient.drainNow(amends.length > 0 ? { amends } : {})
+      const summary = await this.takeRedrainAndDrain()
       const status = await this.recordDrainOutcome(summary)
       return { ok: true, summary: summaryForUi(summary), status }
     } catch (err) {
-      if (this.opts.redrainQueue && amends.length > 0) {
-        await this.opts.redrainQueue.restore(amends).catch(() => {})
-      }
-      await this.recordDrainFailure(err)
       return { ok: false, error: this.errorOf(err, 'drain_failed') }
     }
   }

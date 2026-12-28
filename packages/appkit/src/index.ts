@@ -76,6 +76,7 @@ export type {
   DrainNowOptions,
   DrainFactSource,
   PendingAmend,
+  PendingRetire,
 } from './drain.js'
 
 // connection (§8)

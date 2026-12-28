@@ -15,6 +15,9 @@
  *   4. pending records — topologically ordered (referenced before
  *      referencing, §7.3), chunked ≤ maxBatchSize (wire cap 1000,
  *      api/handlers/drain.py:73), collision-guarded, relation-remapped;
+ *      explicit amends + retires (the conversion lane) join the batch —
+ *      a retire sorts after the facts (fact BEFORE retire, the schema's
+ *      conversion ordering contract);
  *   5. per batch — fsync'd `sent` entry BEFORE the POST; on 200 persist
  *      `remap.json` FIRST, then the fsync'd `acked` entry.
  */
@@ -75,9 +78,32 @@ export interface PendingAmend {
   client_updated_at?: string
 }
 
+/**
+ * One queued entity retire (the conversion lane): drains as `op:"retire"`
+ * with an EMPTY payload — the server resolves the target exactly like an
+ * amend and applies handle_forget's mechanics (Tombstone + supersede);
+ * idempotent on replay (an already-superseded target answers `duplicate`).
+ * A Task never carries a terminal status (task.yaml RESOLUTION — it ends
+ * by CONVERSION), so a done/cancel on a drained Task drains this, never a
+ * status amend.
+ */
+export interface PendingRetire {
+  internal_uuid: string
+  type: string
+  client_updated_at?: string
+}
+
 export interface DrainNowOptions {
   /** Explicit amend queue; requires `allowAmend` on the client (§7.3 op:"amend"). */
   amends?: PendingAmend[]
+  /**
+   * Explicit retire queue (the conversion lane — mirrors the webapp lane's
+   * buildRetireEffect). Like amends, a retire with no remap entry is held
+   * back: retire-before-create would be a Core-side reject, so it rides
+   * the next run once its create drained. Retires need no `allowAmend`
+   * flag — retiring is not a mutation of live state.
+   */
+  retires?: PendingRetire[]
 }
 
 /**
@@ -272,6 +298,19 @@ export class DrainClient {
   // -- triggers (§7.2) --------------------------------------------------------
 
   /**
+   * Whether a run is currently in flight. A `drainNow()` issued while this
+   * is true JOINS that run — it returns the in-flight run's promise and its
+   * opts never reach the wire (the run's record selection already
+   * happened). Read this synchronously right before `drainNow(opts)` when
+   * the caller settles a taken queue by run outcome: a joined run must not
+   * settle entries it never carried. The read + call pair is race-free —
+   * no await may sit between them (single-threaded event loop).
+   */
+  get busy(): boolean {
+    return this.inFlight !== null
+  }
+
+  /**
    * Manual + on-launch trigger. Concurrent calls share the in-flight run
    * (the store doubles as the outbox; nothing is lost by joining).
    */
@@ -332,6 +371,7 @@ export class DrainClient {
       replayedBatches: 0,
       factsDrained: 0,
       factsDuplicates: 0,
+      retiresHeldBack: 0,
     }
 
     // 2. Crash-resume (§7.5): replay every `sent` batch without a matching
@@ -410,8 +450,53 @@ export class DrainClient {
       }
     }
 
+    // 4c. Retire records (the conversion lane): empty payload, addressed by
+    //     the internal uuid (the server resolves it through data.refs /
+    //     native-uid adopt exactly like an amend). A pending create (no
+    //     remap entry) holds its retire back — it rides the next run.
+    const retires: DrainRecord[] = []
+    if (opts.retires && opts.retires.length > 0) {
+      for (const retire of opts.retires) {
+        if (isFactRecordType(retire.type)) {
+          throw new AppkitError(
+            `retire queue carried fact type ${retire.type} — facts are immutable and are never retired`,
+            'invalid_fact_record',
+          )
+        }
+        if (!remap[retire.internal_uuid]) {
+          // Retire-before-create is a Core-side reject — hold it back;
+          // it rides the next run once its create drained. LOUD, not
+          // silent: the entry leaves the sent batch, so a caller that
+          // treats its queue as consumed here would permanently lose the
+          // conversion (the stored terminal payload reads as applied and
+          // never re-queues) — every hold-back lands in the summary.
+          summary.retiresHeldBack = (summary.retiresHeldBack ?? 0) + 1
+          continue
+        }
+        const record: DrainRecord = {
+          internal_uuid: retire.internal_uuid,
+          type: retire.type,
+          op: 'retire',
+          payload: {},
+        }
+        // The conversion moment doubles as the drain-sort key: retires
+        // sort AFTER the batch's fact creates (which carry no
+        // client_created_at, hence the '' key) — the schema's conversion
+        // ordering contract, fact BEFORE retire on the wire
+        // (task.yaml RESOLUTION; event.yaml § EVENT FACT).
+        record.client_created_at = retire.client_updated_at ?? new Date().toISOString()
+        if (retire.client_updated_at !== undefined) {
+          record.client_updated_at = retire.client_updated_at
+        }
+        retires.push(record)
+      }
+    }
+
     // 5. Order (facts merged BEFORE ordering — decision 11), chunk, send.
-    const ordered = orderRecordsTopologically([...creates, ...factCreates, ...amends])
+    //    Retires enter last; with no relations they are pure Kahn sources,
+    //    and their timestamped sort keys keep them behind the ''-keyed
+    //    facts and amends in the deterministic tie-break.
+    const ordered = orderRecordsTopologically([...creates, ...factCreates, ...amends, ...retires])
     for (const chunk of chunkArray(ordered, this.maxBatchSize)) {
       const batchId = randomUUID()
       await this.sendBatch(instanceUrl, apiKey, batchId, chunk, { summary })

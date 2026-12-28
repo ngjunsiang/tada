@@ -1355,6 +1355,16 @@ test('buildRetireEffect: the edit-addressing triple, empty wire payload, fact ty
   assert.equal(byGlobal.records[0].op, 'retire')
   assert.deepEqual(byGlobal.replicaKeys, ['core_importerrow'])
 
+  // the client_created_at stamp (companion-batch ordering: the unstamped
+  // fact records sort on the '' key ahead of the stamped retire, so the
+  // conversion's fact pair leads the wire batch — event.yaml:395–398)
+  const stamped = buildRetireEffect('tada', {
+    type: 'Task',
+    clientRef: UID,
+    clientCreatedAt: '2026-12-15T02:00:00.000Z',
+  })
+  assert.equal(stamped.records[0].client_created_at, '2026-12-15T02:00:00.000Z')
+
   assert.throws(
     () => buildRetireEffect('tada', { type: 'Task' }),
     (err: AppkitError) => err.code === 'invalid_effect',

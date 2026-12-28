@@ -239,6 +239,21 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
     return () => window.removeEventListener('keydown', onKey)
   }, [pick])
 
+  // Float suppression (the --z-* scale in tokens.css): the "jump to now" pill
+  // is an affordance over the timeline; while a blocking surface is up it is
+  // either the wrong tap (pick mode: title-clicks mean "pick", not "jump") or
+  // unreachable behind a scrim (a phone stack modal, the §10.74 confirm) —
+  // and its translucent-backed float bleeds through anyway. One attribute on
+  // <html> retires it (styles.css keys the rule); attribute-driven, no timers,
+  // so it returns the instant the state clears. Wide layouts keep the pill:
+  // there the stack renders as the inline side column, not blocking surfaces.
+  useEffect(() => {
+    const blocked = pick !== null || blockedDone !== null || (!wide && stack.length > 0)
+    if (blocked) document.documentElement.setAttribute('data-float-hidden', '1')
+    else document.documentElement.removeAttribute('data-float-hidden')
+    return () => document.documentElement.removeAttribute('data-float-hidden')
+  }, [pick, blockedDone, stack, wide])
+
   const closePanel = () => setStack((s) => s.slice(0, -1))
   const toggleReview = () =>
     setStack((s) => (s.some((p) => p.type === 'review') ? [] : [...s, { type: 'review' }]))
@@ -312,7 +327,9 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
 
       {stack.length > 0 && !wide && panel?.type === 'detail' && (
         <Suspense fallback={null}>
-          <ErrorBoundary label="item" onClose={closePanel}>
+          {/* overlay skin: a crashed phone detail card must render as a real
+              dialog above the float layer, never in-flow page-bottom content */}
+          <ErrorBoundary label="item" overlay onClose={closePanel}>
             <ItemDetail uid={panel.uid} dates={[today]} onClose={closePanel} />
           </ErrorBoundary>
         </Suspense>

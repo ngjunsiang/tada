@@ -28,6 +28,7 @@ import {
   type CoreClient,
   type LocalStore,
   type PendingAmend,
+  type PendingRetire,
   type StoredEntityRecord,
   stripAppLocal,
 } from '@memogarden/appkit'
@@ -35,6 +36,7 @@ import {
   clientTimestamps,
   entityToItem,
   entityToTemplate,
+  isTerminalConversion,
   itemToTaskPayload,
   templateToRecurrencePayload,
 } from './mapping.js'
@@ -56,11 +58,13 @@ export interface TadaAppkitStoreOptions {
    */
   postFlip?: boolean
   /**
-   * The redrain amend queue (post-flip only): the store pushes a
-   * full-mirror `PendingAmend` per drained-record edit; the controller
-   * feeds `drainNow({amends})` on the existing app-key lane.
+   * The redrain queue (post-flip only): the store pushes a full-mirror
+   * `PendingAmend` per drained-record edit, or a `PendingRetire` when the
+   * write is a terminal conversion (done/cancel — the retire translation);
+   * the controller feeds `drainNow({amends, retires})` on the existing
+   * app-key lane.
    */
-  redrainQueue?: { push(amend: PendingAmend): Promise<void> }
+  redrainQueue?: { push(entry: PendingAmend | PendingRetire): Promise<void> }
   /**
    * The notify → Trigger coupling (Slice B half 2): consulted AFTER a
    * successful application (never on read-only-rollover sweeps — those
@@ -91,7 +95,7 @@ export class TadaAppkitStore implements Store {
   /** POST-FLIP MODE (§7.2 Core-era flip — flip.json present at boot). */
   readonly postFlip: boolean
   private readonly getCoreClient: () => CoreClient | null | undefined
-  private readonly redrainQueue: { push(amend: PendingAmend): Promise<void> } | null
+  private readonly redrainQueue: { push(entry: PendingAmend | PendingRetire): Promise<void> } | null
   private readonly triggerDispatch: TadaAppkitStoreOptions['triggerDispatch'] | null
 
   constructor(opts: TadaAppkitStoreOptions) {
@@ -102,7 +106,7 @@ export class TadaAppkitStore implements Store {
     this.redrainQueue = opts.redrainQueue ?? null
     this.triggerDispatch = opts.triggerDispatch ?? null
     if (this.postFlip && !this.redrainQueue) {
-      throw new Error('postFlip requires a redrainQueue — drained-record edits must queue a redrain amend')
+      throw new Error('postFlip requires a redrainQueue — drained-record edits must queue a redrain amend (or conversion retire)')
     }
   }
 
@@ -201,6 +205,17 @@ export class TadaAppkitStore implements Store {
   ): Promise<void> {
     const payload = build(item, this.zone)
     const globalUuid = await this.localStore.getGlobalUuid(item.uid)
+    // Conversion detection (the retire translation, 2026-12-28 — mirrors
+    // the webapp lane's retire effect, session-lane.ts translateMutation):
+    // a Task that NEWLY carries a terminal verdict against its stored
+    // payload (done's completedAt, cancel's 'cancelled') is ending by
+    // CONVERSION — the queued redrain op becomes a retire (empty payload;
+    // a Task never carries a terminal status, task.yaml RESOLUTION), never
+    // a full-mirror status amend. The stored terminal payload (written
+    // below on every path) is the applied marker: the same comparison on a
+    // replayed put reads "not newly terminal" and queues nothing.
+    const prior = await this.localStore.getEntity(type, item.uid)
+    const conversion = type === TASK_TYPE && isTerminalConversion(item, prior?.payload)
     if (!globalUuid) {
       // Undrained (or brand new): local write; the store doubles as the
       // outbox — works 100% offline.
@@ -212,6 +227,18 @@ export class TadaAppkitStore implements Store {
         client_created_at: ts.client_created_at,
         client_updated_at: ts.client_updated_at,
       })
+      if (conversion && this.postFlip) {
+        // The conversion retire rides the queue even though the create is
+        // still pending: the queue releases it only once the create has a
+        // remap entry (takeAll's hold-back), and drainNow orders create →
+        // retire. Without this, a done on a never-drained item would drain
+        // a live Task create and nothing would ever retire it.
+        await this.redrainQueue!.push({
+          internal_uuid: item.uid,
+          type,
+          client_updated_at: ts.client_updated_at,
+        })
+      }
       await this.dispatchPut(item, type)
       return
     }
@@ -225,9 +252,9 @@ export class TadaAppkitStore implements Store {
       // POST-FLIP (C4, §8 ruling 3): "local write + queued redrain" — the
       // edit applies optimistically to the local §6 copy NOW (the record is
       // drained, so refreshDrainedCache is the sanctioned write) and queues
-      // a full-mirror amend on the existing app-key drain lane; Core is the
+      // a full-mirror amend on the existing app-key drain lane — or a
+      // conversion retire when the write is a terminal flip; Core is the
       // truth and the cache converges via the cache-refresh re-pull.
-      const existing = await this.localStore.getEntity(type, item.uid)
       const ts = clientTimestamps(item, this.zone)
       await this.localStore.refreshDrainedCache({
         internal_uuid: item.uid,
@@ -235,14 +262,22 @@ export class TadaAppkitStore implements Store {
         payload,
         client_created_at: ts.client_created_at,
         client_updated_at: ts.client_updated_at,
-        revision: existing?.revision ?? 1,
+        revision: prior?.revision ?? 1,
       })
-      await this.redrainQueue!.push({
-        internal_uuid: item.uid,
-        type,
-        payload: stripAppLocal(payload),
-        client_updated_at: ts.client_updated_at,
-      })
+      if (conversion) {
+        await this.redrainQueue!.push({
+          internal_uuid: item.uid,
+          type,
+          client_updated_at: ts.client_updated_at,
+        })
+      } else {
+        await this.redrainQueue!.push({
+          internal_uuid: item.uid,
+          type,
+          payload: stripAppLocal(payload),
+          client_updated_at: ts.client_updated_at,
+        })
+      }
       await this.dispatchPut(item, type)
       return
     }
@@ -259,7 +294,6 @@ export class TadaAppkitStore implements Store {
       throw new DrainedRecordReadOnlyError(item.uid, globalUuid)
     }
     // 200 OK → refresh the read-only local cache so it mirrors Core truth.
-    const existing = await this.localStore.getEntity(type, item.uid)
     const ts = clientTimestamps(item, this.zone)
     await this.localStore.refreshDrainedCache({
       internal_uuid: item.uid,
@@ -267,7 +301,7 @@ export class TadaAppkitStore implements Store {
       payload,
       client_created_at: ts.client_created_at,
       client_updated_at: ts.client_updated_at,
-      revision: existing?.revision ?? 1,
+      revision: prior?.revision ?? 1,
     })
     await this.dispatchPut(item, type)
   }

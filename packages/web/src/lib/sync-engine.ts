@@ -42,6 +42,7 @@ import {
   isElectronRuntime,
 } from './electron-bridge.js'
 import { isWebappMode } from './base.js'
+import { factBackedEntry, isFactOnlyUid, itemFromEntry } from './fact-backed.js'
 import { applyAppkitStatus } from './sync-store.js'
 import { reportError } from './toast.js'
 import { pullCompanion, wireCompanionTriggers } from './companion.js'
@@ -89,6 +90,56 @@ function uidPlacement(op: string): CreateOpUidPlacement {
 export interface MutationContext {
   op: string
   args: Record<string, unknown>
+}
+
+// ============================================================================
+// Fact-backed composition (retirement recon §6 item 2, S1 write path): a
+// follow-on whose SUCCESSOR (`ref`) is a retired uid has no live row to
+// amend — the fact-backed overlay (sync-store's dispatch retry) answers
+// core's frozen conflict there, and queueing an amend against a retired
+// entity would dead-letter server-side. The honest composition rewrites the
+// op, BEFORE mint/enqueue/dispatch, into `add {followsFrom: after}`: a NEW
+// live successor seeded from the snapshot projection (title/kind/notes/
+// start/duration/tags), following the op's `after` anchor. The drained
+// create carries follows_from; the server resolves retired relation targets
+// (api drain.py 47272c2 fallback). Rewriting before the enqueue keeps the
+// queued op (the PWA lane replays ops verbatim), the local apply, and the
+// drain translation (a create, never an amend on a dead target) ONE
+// consistent op. The dead uid as `after` alone needs NO rewrite: the live
+// successor amend carries the raw uid and the same fallback resolves it.
+// ============================================================================
+async function composeFactBackedFollowon(
+  op: string,
+  args: Record<string, unknown>,
+): Promise<{ op: string; args: Record<string, unknown> }> {
+  if (op !== 'followon') return { op, args }
+  const after = args['after']
+  const ref = args['ref']
+  if (
+    typeof after !== 'string' ||
+    typeof ref !== 'string' ||
+    args['detach'] !== undefined ||
+    args['insert'] !== undefined
+  ) {
+    return { op, args }
+  }
+  await localStore.ensureReady()
+  if (!(await isFactOnlyUid(localStore.memory, ref))) return { op, args }
+  const hit = await factBackedEntry(localStore.memory, ref)
+  if (!hit) return { op, args }
+  const composed = itemFromEntry(hit.entry, hit.timeZone)
+  return {
+    op: 'add',
+    args: {
+      title: composed.title,
+      ...(composed.kind !== 'task' ? { kind: composed.kind } : {}),
+      ...(composed.notes !== undefined ? { notes: composed.notes } : {}),
+      ...(composed.start !== undefined ? { start: composed.start } : {}),
+      ...(composed.duration !== undefined ? { duration: composed.duration } : {}),
+      ...(composed.tags.length > 0 ? { tags: composed.tags } : {}),
+      followsFrom: after,
+    },
+  }
 }
 
 export interface MutationOutcome {
@@ -175,15 +226,16 @@ async function runQueuedMutation(op: string, args: Record<string, unknown>): Pro
   // store's crash-resume; mintArgs still mints client uids so the drain
   // identity is deterministic and the optimistic UI hooks keep working.
   if (isElectronRuntime()) return runElectronMutation(op, args)
+  const lane = await composeFactBackedFollowon(op, args)
   const opId = uuidv7()
-  const finalArgs = mintArgs(op, args)
+  const finalArgs = mintArgs(lane.op, lane.args)
   // Enqueue BEFORE the local apply (S1): the outbox entry is the source of
   // truth for "this happened"; if the enqueue fails, nothing applied locally
   // and there is no unsyncable ghost row.
-  const seq = await outboxEnqueue({ opId, op, args: finalArgs, createdAt: new Date().toISOString() })
+  const seq = await outboxEnqueue({ opId, op: lane.op, args: finalArgs, createdAt: new Date().toISOString() })
   let result: import('@tada/core').CommandResult
   try {
-    result = await localStore.dispatchLocal({ op: op as never, args: finalArgs } as never)
+    result = await localStore.dispatchLocal({ op: lane.op as never, args: finalArgs } as never)
   } catch (err) {
     // The op never applied locally (e.g. a core domain rejection) — don't
     // leave it queued to be quarantined by the server for the same reason.
@@ -230,20 +282,21 @@ async function runElectronMutation(op: string, args: Record<string, unknown>): P
  *  between the local apply and the enqueue (the S1 ghost-state hazard
  *  self-heals — no cursor to reset). */
 async function runWebappLaneMutation(op: string, args: Record<string, unknown>): Promise<MutationOutcome> {
+  const lane = await composeFactBackedFollowon(op, args)
   const opId = uuidv7()
-  const finalArgs = mintArgs(op, args)
+  const finalArgs = mintArgs(lane.op, lane.args)
   // Uids mintArgs ADDED (absent in the caller's args) are the created rows —
   // the create/amend discriminator in the translation.
   const mintedUids =
-    typeof finalArgs['uid'] === 'string' && args['uid'] === undefined ? [finalArgs['uid'] as string] : []
-  const result = await localStore.dispatchLocal({ op: op as never, args: finalArgs } as never)
-  const effects = await translateMutation(op, finalArgs, mintedUids, result)
+    typeof finalArgs['uid'] === 'string' && lane.args['uid'] === undefined ? [finalArgs['uid'] as string] : []
+  const result = await localStore.dispatchLocal({ op: lane.op as never, args: finalArgs } as never)
+  const effects = await translateMutation(lane.op, finalArgs, mintedUids, result)
   if (effects.length > 0) await enqueueEffects(effects)
   // The notify → Trigger coupling (Slice B half 2): the op's notify /
   // terminal-state implications ride the trigger queue beside the outbox
   // (replayed after the flush + refresh, when the targets exist in Core).
   const triggerEffects = await translateTriggerEffects(
-    op,
+    lane.op,
     finalArgs,
     result as Parameters<typeof translateTriggerEffects>[2],
   )

@@ -238,6 +238,19 @@ export interface RetireEffectInput {
   clientRef?: string
   /** `core_`-prefixed global uuid — required when no clientRef. */
   targetGlobalUuid?: string
+  /**
+   * The record's `client_created_at` stamp (ISO-8601). Optional but
+   * load-bearing for COMPANION batches (a retire flushed alongside its
+   * conversion's fact pair): the flush's topological tie-break sorts
+   * client_created_at-less records (empty keys) first, so an UNSTAMPED
+   * retire's bare internal uuid sorts ahead of the `<uid>::<day>` fact
+   * uuids regardless of enqueue order — stamping the conversion moment
+   * keeps the fact pair FIRST on the wire with the retire LAST (the
+   * conversion ordering contract, event.yaml:395–398). The stamp itself
+   * rides the drain provenance block server-side; the retire payload
+   * stays empty.
+   */
+  clientCreatedAt?: string
   /** Replica row key the retire optimistically deletes (appkit-internal hint). */
   replicaUuid?: string
 }
@@ -283,6 +296,7 @@ export function buildRetireEffect(appId: string, input: RetireEffectInput): Outb
     op: 'retire',
     payload: {},
   }
+  if (input.clientCreatedAt !== undefined) record.client_created_at = input.clientCreatedAt
   return {
     kind: 'entity-retire',
     idempotencyKeys: [address],

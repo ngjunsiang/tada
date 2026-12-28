@@ -351,7 +351,7 @@ describe('gating — absent flag is the 5.1b viewer, advertised flag opens the l
 // ============================================================================
 
 describe('translateMutation — the drain-wire shapes', () => {
-  it('done: RETIRE effect (Task ends by conversion, NO amend) + Event fact pair (metadata.status/resolved_at, canonical_at)', async () => {
+  it('done: Event fact pair FIRST (metadata.status/resolved_at, canonical_at) + RETIRE LAST (Task ends by conversion, NO amend — the ordering contract)', async () => {
     setWriteLaneForTests(true)
     const item = makeItem({ notes: 'shaped notes', start: '2026-12-15T09:00', duration: 'PT1H' })
     await freshReplica({ items: [item] })
@@ -363,16 +363,22 @@ describe('translateMutation — the drain-wire shapes', () => {
     ], 'Asia/Singapore')
     const effects = await translateMutation('done', { ref: item.uid }, [], result)
     expect(effects.length).toBe(2)
-    const [retire, pair] = effects
-    // the entity grammar: retire, not amend — a Task never records that
-    // anything happened; the fact pair carries the memory
+    const [pair, retire] = effects
+    // the conversion ordering contract: the Event fact is yielded BEFORE
+    // the retire (task.yaml:153–156 — a retired Task with no Event record
+    // is the unrecoverable direction); the retire is the entity grammar
+    // half — not an amend, a Task never records that anything happened
+    expect(pair.kind).toBe('fact-pair')
     expect(retire.kind).toBe('entity-retire')
     expect(retire.records[0].op).toBe('retire')
     expect(retire.records[0].type).toBe('Task')
     expect(retire.records[0].internal_uuid).toBe(item.uid)
     expect(retire.records[0].payload).toEqual({})
+    // the retire's client_created_at stamp is what keeps the batch
+    // fact-first through the flush's topo tie-break (the unstamped facts
+    // sort on the '' key, ahead of any stamp)
+    expect(typeof retire.records[0].client_created_at).toBe('string')
     const event = pair.records[0]
-    expect(pair.kind).toBe('fact-pair')
     expect(event.type).toBe('Event')
     expect(event.internal_uuid).toBe(`${item.uid}::2026-12-15`)
     const eventPayload = event.payload as Record<string, unknown>
@@ -418,7 +424,7 @@ describe('translateMutation — the drain-wire shapes', () => {
     expect(pending[0].records[0].internal_uuid).toBe(template.uid)
   })
 
-  it('cancel on a plain item: RETIRE + cancelled fact pair (a Task never carries cancelled)', async () => {
+  it('cancel on a plain item: cancelled fact pair FIRST + RETIRE LAST (a Task never carries cancelled)', async () => {
     setWriteLaneForTests(true)
     const item = makeItem()
     await freshReplica({ items: [item] })
@@ -437,11 +443,13 @@ describe('translateMutation — the drain-wire shapes', () => {
     )
     expect(effects.length).toBe(2)
     // conversion, not a status amend — the Task schema enum admits only
-    // confirmed|tentative ("no completed/cancelled here: those are conversions")
-    expect(effects[0].kind).toBe('entity-retire')
-    expect(effects[0].records[0].op).toBe('retire')
-    expect(effects[0].records[0].internal_uuid).toBe(item.uid)
-    expect((effects[1].records[0].payload as Record<string, unknown>)['metadata']).toMatchObject({
+    // confirmed|tentative ("no completed/cancelled here: those are
+    // conversions"); the fact pair leads, the retire is last
+    expect(effects[0].kind).toBe('fact-pair')
+    expect(effects[1].kind).toBe('entity-retire')
+    expect(effects[1].records[0].op).toBe('retire')
+    expect(effects[1].records[0].internal_uuid).toBe(item.uid)
+    expect((effects[0].records[0].payload as Record<string, unknown>)['metadata']).toMatchObject({
       source: 'tada',
       day: '2026-12-15',
       status: 'cancelled',
@@ -478,6 +486,66 @@ describe('translateMutation — the drain-wire shapes', () => {
     const liveSet = liveEffects[0].records[0].payload as Record<string, unknown>
     expect(liveSet['source_status']).toBeUndefined()
     expect(JSON.stringify(liveSet)).not.toContain('source_status')
+  })
+
+  it('done: the Event metadata carries the chain links from the completed item (follows_from / recurrence_of, absent when the item has none)', async () => {
+    setWriteLaneForTests(true)
+    // a series occurrence that is also a follow-on: recurrence_of = the
+    // template uid (the same value the entity payload's recurrence_of
+    // field carries), follows_from = the chain predecessor — event.yaml
+    // :374–375 "carried into memory at conversion", the importer's
+    // metadata key style (translate.py)
+    const item = makeItem({ recurrenceOf: 'series-uid-1', followedFrom: 'predecessor-uid-1' })
+    await freshReplica({ items: [item] })
+    pinClock('2026-12-15T10:00')
+    const result = { type: 'done', item, snapshotDate: '2026-12-15', alreadyDone: false, materialized: true }
+    await localStore.memory.appendSnapshotEntries('2026-12-15', [
+      { uid: item.uid, kind: 'task', title: item.title, outcome: 'done', at: '2026-12-15T10:00', tags: [], notes: 'why done' },
+    ], 'Asia/Singapore')
+    const effects = await translateMutation('done', { ref: item.uid }, [], result)
+    expect(effects.length).toBe(2)
+    const [pair] = effects
+    expect((pair.records[0].payload as Record<string, unknown>)['metadata']).toMatchObject({
+      source: 'tada',
+      day: '2026-12-15',
+      status: 'completed',
+      follows_from: 'predecessor-uid-1',
+      recurrence_of: 'series-uid-1',
+    })
+    // the Note half does not carry the links (they are the Event's memory)
+    expect(pair.records[1]).toBeDefined()
+    expect((pair.records[1].payload as Record<string, unknown>)['metadata']).not.toHaveProperty('follows_from')
+    expect((pair.records[1].payload as Record<string, unknown>)['metadata']).not.toHaveProperty('recurrence_of')
+  })
+
+  it('the done batch drains fact-first on the WIRE: [Event, Note, retire] per done', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    const item = makeItem({ notes: 'wired notes' })
+    await freshReplica({ items: [item] })
+    pinClock('2026-12-15T10:00')
+    // the real lane: the dispatcher applies the done, the translation
+    // enqueues pair-then-retire, the flush topo-orders the batch
+    await queueMutation({ op: 'done', args: { ref: item.uid } })
+    await flushSessionLane()
+    expect(wire.drainBodies.length).toBe(1)
+    const records = wire.drainBodies[0]['records'] as Array<{
+      type: string
+      op: string
+      internal_uuid: string
+      client_created_at?: string
+    }>
+    // the conversion ordering contract ON THE WIRE: the Event fact leads,
+    // its Note rides second, the retire is LAST. The flush's tie-break
+    // would sort the bare-uid retire first on the internal-uuid key —
+    // the retire's client_created_at stamp (the facts stay unstamped, ''
+    // keys) is what keeps the facts ahead of it.
+    expect(records.map((r) => `${r.type}:${r.op}`)).toEqual(['Event:create', 'Note:create', 'Task:retire'])
+    expect(records[0]!.internal_uuid).toBe(`${item.uid}::2026-12-15`)
+    expect(records[2]!.internal_uuid).toBe(item.uid)
+    expect(typeof records[2]!.client_created_at).toBe('string')
+    expect(records[0]!.client_created_at).toBeUndefined()
   })
 
   it('amend addressing: refs-preferred, core_-fallback, pending-internal for offline creates', async () => {

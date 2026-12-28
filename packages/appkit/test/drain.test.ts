@@ -709,3 +709,129 @@ test('periodic trigger drains on interval; registration overlap-guarded; stopPer
     await h.cleanup()
   }
 })
+
+// ============================================================================
+// Retire lane (§7.3 op:"retire" — the conversion lane, 2026-12-28)
+// ============================================================================
+
+test('retire path: drained record retires with an empty payload; fact types refuse locally', async () => {
+  const h = await makeHarness()
+  try {
+    await h.store.putEntity({ internal_uuid: 'retire-1', type: 'Task', payload: { title: 'doomed' } })
+    await makeClient(h).drainNow()
+
+    const summary = await makeClient(h).drainNow({
+      retires: [{ internal_uuid: 'retire-1', type: 'Task', client_updated_at: '2026-12-28T09:00:00.000Z' }],
+    })
+    assert.equal(summary.drained, 1, 'the mapped retire applied')
+    const retireReq = h.server.requests.filter((r) => r.url === '/mg/drain')
+    const last = retireReq[retireReq.length - 1].body as any
+    assert.equal(last.records.length, 1)
+    assert.equal(last.records[0].op, 'retire')
+    assert.deepEqual(last.records[0].payload, {}, 'the forget mechanics take no data')
+    assert.equal(last.records[0].client_updated_at, '2026-12-28T09:00:00.000Z')
+
+    // Fact types are never retired (immutable soil facts) — loud local
+    // failure, zero server traffic.
+    const postsBefore = h.state.drainPostCount
+    await assert.rejects(
+      makeClient(h).drainNow({ retires: [{ internal_uuid: 'evt-x', type: 'Event' }] }),
+      (err: AppkitError) => err.code === 'invalid_fact_record',
+    )
+    assert.equal(h.state.drainPostCount, postsBefore, 'no POST for a rejected queue')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('retire for an undrained record is held back, then rides the next run after its create', async () => {
+  const h = await makeHarness()
+  try {
+    await h.store.putEntity({ internal_uuid: 'retire-late', type: 'Task', payload: { title: 'v1' } })
+    const first = await makeClient(h).drainNow({
+      retires: [{ internal_uuid: 'retire-late', type: 'Task' }],
+    })
+    // Run 1: the remap snapshot predates the create, so the retire is held
+    // back (retire-before-create would be a Core-side reject). The hold is
+    // the documented retry contract — but it is surfaced in the summary,
+    // never silent (a caller that treats its queue as consumed would
+    // otherwise lose the conversion invisibly).
+    assert.equal(first.drained, 1, 'only the create drained')
+    assert.equal(first.retiresHeldBack, 1, 'the hold-back lands in the summary')
+    const firstReq = (h.server.requests.filter((r) => r.url === '/mg/drain')[0] as any).body
+    assert.equal(firstReq.records.length, 1)
+    assert.equal(firstReq.records[0].op, 'create')
+    // Run 2: the record is now in remap — the retire applies.
+    const second = await makeClient(h).drainNow({
+      retires: [{ internal_uuid: 'retire-late', type: 'Task' }],
+    })
+    assert.equal(second.drained, 1, 'the retire mapped')
+    assert.equal(second.rejected.length, 0)
+    assert.equal(second.retiresHeldBack, 0, 'nothing held back this run')
+    const secondReq = (h.server.requests.filter((r) => r.url === '/mg/drain')[1] as any).body
+    assert.equal(secondReq.records[0].op, 'retire')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('conversion wire order: the fact pair drains BEFORE the retire (task.yaml RESOLUTION contract)', async () => {
+  const h = await makeHarness()
+  try {
+    await h.store.putEntity({ internal_uuid: 'order-1', type: 'Task', payload: { title: 'done me' } })
+    await makeClient(h).drainNow()
+    const postsAfterCreate = h.state.drainPostCount
+
+    // The conversion run: the Event fact (from the fact source) + the retire.
+    const converting = new DrainClient({
+      store: h.store,
+      appId: 'tada',
+      getConnection: async () => h.server.url,
+      getApiKey: async () => 'mgk_test_key',
+      fetch: globalThis.fetch,
+      factSource: {
+        collect: async () => [
+          {
+            internal_uuid: 'order-1::2026-12-28',
+            type: 'Event',
+            op: 'create',
+            payload: { data: { source_id: 'order-1', title: 'done me' }, metadata: { status: 'completed' } },
+          },
+        ],
+      },
+    })
+    await converting.drainNow({
+      retires: [{ internal_uuid: 'order-1', type: 'Task', client_updated_at: '2026-12-28T09:00:00.000Z' }],
+    })
+    assert.equal(h.state.drainPostCount, postsAfterCreate + 1, 'one batch carries both')
+    // receivedOrder accumulates across runs — judge only this run's slice.
+    assert.deepEqual(
+      h.state.receivedOrder.slice(postsAfterCreate * 1),
+      ['order-1::2026-12-28', 'order-1'],
+      'fact BEFORE retire',
+    )
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('same-record amend + retire in one run: the amend drains first (edit lands before the conversion)', async () => {
+  const h = await makeHarness()
+  try {
+    await h.store.putEntity({ internal_uuid: 'both-1', type: 'Task', payload: { title: 'v1' } })
+    await makeClient(h).drainNow()
+    const postsAfterCreate = h.state.drainPostCount
+
+    await makeClient(h, { allowAmend: true }).drainNow({
+      amends: [{ internal_uuid: 'both-1', type: 'Task', payload: { title: 'v2' } }],
+      retires: [{ internal_uuid: 'both-1', type: 'Task', client_updated_at: '2026-12-28T09:00:00.000Z' }],
+    })
+    assert.equal(h.state.drainPostCount, postsAfterCreate + 1)
+    const last = (h.server.requests.filter((r) => r.url === '/mg/drain') as any[]).at(-1).body
+    assert.equal(last.records.length, 2)
+    assert.equal(last.records[0].op, 'amend', "the amend (no client_created_at) sorts before the timestamped retire")
+    assert.equal(last.records[1].op, 'retire')
+  } finally {
+    await h.cleanup()
+  }
+})

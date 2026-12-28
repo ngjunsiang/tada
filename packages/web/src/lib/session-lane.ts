@@ -238,17 +238,21 @@ async function isTemplateRow(uid: string): Promise<boolean> {
  *  spec `notes/sync-reliability/tada-lane-completion-fix-spec.md`): ending
  *  records drain in CORE'S OWN GRAMMAR, never as status amends the schema
  *  does not admit —
- *  - `done` → RETIRE (Task ends by CONVERSION: the entity is superseded,
- *    Tombstone + supersede server-side; "a Task never records that anything
- *    happened" — the fact pair carries the memory) + the existing completed
- *    fact pair. An amend would write `status: confirmed` over a done — the
- *    resurrection defect this replaces. alreadyDone drains nothing: the
- *    first done's effect owns the retirement.
- *  - `cancel` on a plain item → RETIRE (same conversion; the Task schema
- *    enum admits no 'cancelled') + the existing cancelled fact pair.
+ *  - `done` → the completed FACT PAIR first, then the RETIRE (Task ends by
+ *    CONVERSION: the entity is superseded, Tombstone + supersede
+ *    server-side; "a Task never records that anything happened" — the fact
+ *    pair carries the memory, and the conversion ordering contract yields
+ *    the Event fact BEFORE the retire — task.yaml:153–156,
+ *    event.yaml:395–398; a retired Task with no Event record is the
+ *    unrecoverable direction). An amend would write `status: confirmed`
+ *    over a done — the resurrection defect this replaces. alreadyDone
+ *    drains nothing: the first done's effect owns the retirement.
+ *  - `cancel` on a plain item → the cancelled FACT PAIR first, then the
+ *    RETIRE (same conversion; the Task schema enum admits no 'cancelled').
  *  - `cancel` on a TEMPLATE → the full-mirror Recurrence amend, whose
  *    payload now carries `source_status: 'ended'` (a Recurrence ends by
- *    STAMPING — no retire; templates end, they are not converted). */
+ *    STAMPING — no retire, no fact pair; templates end, they are not
+ *    converted). */
 export async function translateMutation(
   op: string,
   finalArgs: Record<string, unknown>,
@@ -307,46 +311,80 @@ export async function translateMutation(
   // The retire effect for a done/cancelled row: same addressing ladder,
   // empty payload — the server resolves the target and supersedes it.
   // Idempotent server-side (an already-superseded target answers
-  // duplicate), so a crash-window replay double-forgets nothing.
+  // duplicate), so a crash-window replay double-forgets nothing. The
+  // client_created_at stamp is the conversion moment: the flush's
+  // topological tie-break sorts client_created_at-less records (empty
+  // keys) first, so the unstamped fact pair keeps its lead in the wire
+  // batch even though the bare task uid sorts lexicographically before
+  // the `<uid>::<day>` fact uuids — the retire drains LAST (the
+  // conversion ordering contract, task.yaml:153–156 / event.yaml:395–398).
   const pushRetireEffect = async (uid: string) => {
     const template = await isTemplateRow(uid)
     const type = template ? 'Recurrence' : 'Task'
     effects.push(
-      buildRetireEffect(APP_ID, { type, ...(await addressOf(uid, type)) }),
+      buildRetireEffect(APP_ID, {
+        type,
+        clientCreatedAt: new Date().toISOString(),
+        ...(await addressOf(uid, type)),
+      }),
     )
   }
 
+  // Fact pair for completed / cancelled occurrences (R1): the snapshot entry
+  // the dispatcher just wrote is the translation's source, keeping the
+  // webapp's fact shapes byte-compatible with the importer + desktop
+  // feeder. Pushed BEFORE the retire — the conversion ordering contract
+  // (task.yaml:153–156 / event.yaml:395–398: the Event fact is yielded
+  // BEFORE the retire; a retired Task with no Event record is the
+  // unrecoverable direction, so the pair leads in the effects array, in
+  // the journal seq, and on the wire batch).
+  const pushFactPair = async (): Promise<void> => {
+    const day = result.snapshotDate
+    if (typeof day !== 'string') return
+    if (op === 'done' && result.alreadyDone) return
+    const pair = await factPairForEntry(result.item?.uid, day, result.item)
+    if (pair) effects.push(pair)
+  }
+
   if (op === 'done') {
-    if (result.item && !result.alreadyDone) await pushRetireEffect(result.item.uid)
+    if (result.item && !result.alreadyDone) {
+      await pushFactPair()
+      await pushRetireEffect(result.item.uid)
+    }
   } else {
     for (const uid of candidateUids(op, finalArgs)) {
       if (op === 'cancel' && (await isTemplateRow(uid))) {
         // §10.54 series end: the template stamps `source_status: 'ended'`
-        // through the full-mirror amend — no retire (B).
+        // through the full-mirror amend — no retire, no fact pair (a
+        // Recurrence ends by STAMPING; not a conversion).
         await pushEntityEffect(uid)
       } else if (op === 'cancel') {
-        // A plain item's cancellation is a conversion, not a status (A).
+        // A plain item's cancellation is a conversion, not a status (A):
+        // fact pair FIRST, retire LAST (the conversion ordering contract).
+        await pushFactPair()
         await pushRetireEffect(uid)
       } else {
         await pushEntityEffect(uid)
       }
     }
   }
-
-  // Fact pair for completed / cancelled occurrences (R1): the snapshot entry
-  // the dispatcher just wrote is the translation's source, keeping the
-  // webapp's fact shapes byte-compatible with the importer + desktop feeder.
-  const day = result.snapshotDate
-  if ((op === 'done' || op === 'cancel') && typeof day === 'string' && !(op === 'done' && result.alreadyDone)) {
-    const pair = await factPairForEntry(result.item?.uid, day)
-    if (pair) effects.push(pair)
-  }
   return effects
 }
 
 /** The fact-pair effect for the snapshot entry an apply just wrote, or null
- *  when the entry is not in the replica (degrade-not-fabricate). */
-async function factPairForEntry(uid: string | undefined, day: string): Promise<OutboxEffect | null> {
+ *  when the entry is not in the replica (degrade-not-fabricate). `item` is
+ *  the final completed Item (the dispatcher's result): the snapshot entry
+ *  schema carries no link fields, so the chain links ride from the item —
+ *  event.yaml:374–375 ("native links … carried into memory at conversion"),
+ *  in the importer's metadata key style (translate.py: metadata.follows_from
+ *  / metadata.recurrence_of, present only when the source item carries
+ *  them; a series occurrence's recurrence_of is its template uid — the same
+ *  value the entity payload's recurrence_of field uses). */
+async function factPairForEntry(
+  uid: string | undefined,
+  day: string,
+  item?: Item | undefined,
+): Promise<OutboxEffect | null> {
   if (!uid) return null
   const snap = await localStore.memory.getSnapshot(day)
   const entry = snap?.entries.find((e) => e.uid === uid)
@@ -368,12 +406,16 @@ async function factPairForEntry(uid: string | undefined, day: string): Promise<O
   const status = entry.outcome === 'cancelled' ? 'cancelled' : 'completed'
   const canonicalAt = status === 'completed' ? resolvedAt : (startUtc ?? resolvedAt)
   const notes = entry.notes ?? ''
+  const links: Record<string, unknown> = {}
+  if (item?.followedFrom) links['follows_from'] = item.followedFrom
+  if (item?.recurrenceOf) links['recurrence_of'] = item.recurrenceOf
   return buildFactPairEffect(APP_ID, {
     uid: entry.uid,
     day,
     // metadata.status + resolved_at mirror the importer/desktop fact shape
-    // (metadata.source + metadata.day are builder-owned).
-    event: { data, metadata: { status, resolved_at: resolvedAt }, canonical_at: canonicalAt },
+    // (metadata.source + metadata.day are builder-owned); the chain links
+    // join them when the completed item carries them.
+    event: { data, metadata: { status, resolved_at: resolvedAt, ...links }, canonical_at: canonicalAt },
     ...(notes.trim()
       ? { note: { data: { description: notes }, metadata: { task_source_id: entry.uid }, canonical_at: canonicalAt } }
       : {}),
