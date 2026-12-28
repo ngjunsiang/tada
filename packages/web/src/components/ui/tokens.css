@@ -1,7 +1,7 @@
 /* ============================================================
    tada design tokens — the single source of truth for the UI.
    Everything visual (primitives in ui.css, app layout in
-   styles.css) consumes these; nothing hardcodes a size or color.
+   styles.css) consumes these; nothing hardcodes a size, color, or layer.
 
    Language: warm paper surfaces, ink text, one amber accent that
    means "action / scheduling", green = done, red = cancel/now,
@@ -103,6 +103,25 @@
 
   /* --- sticky header scrim (day labels / + float over scrolling cards) --- */
   --scrim: color-mix(in srgb, var(--bg) 86%, transparent);
+
+  /* --- z-scale: the named overlay layers (theme-independent). Every
+     z-index in styles.css takes one of these — a surface uses its token,
+     never a bare integer, so "what sits above what" is read from this one
+     list instead of prose. Low = closer to the content; toast wins all. */
+  --z-dayhead: 2;        /* sticky day heads over scrolling cards */
+  --z-menu-chip: 5;      /* in-card dropdown menus (tag picker) — only meaningful
+                            inside an overlay's stacking context */
+  --z-drag: 7;           /* drag ghost — above day heads, below the float chip */
+  --z-float-chip: 10;    /* the "jump to now" pill floating over the timeline */
+  --z-topbar: 20;        /* pinned phone topbar (the ☰ menu sheet is its DOM
+                            descendant, so the sheet's real layer is this too) */
+  --z-sheet: 30;         /* dropdown sheets (search hits, ☰ menu sheet) */
+  --z-modal: 40;         /* detail/add overlays + the phone review sheet */
+  --z-modal-top: 50;     /* one dialog above the modals (§10.74 confirm;
+                            also the platform panel and the quiet update banner) */
+  --z-banner: 60;        /* the fixed top banner rail (pick / offline) */
+  --z-banner-urgent: 70; /* auth/session banners — loudest of the rail */
+  --z-toast: 80;         /* toasts: transient, always on top */
 
   /* --- focus ring --- */
   --ring: var(--accent-soft);

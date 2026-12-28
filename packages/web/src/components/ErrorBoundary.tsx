@@ -7,6 +7,10 @@ interface ErrorBoundaryProps {
   onClose?: () => void
   /** Compact inline style for panels rather than full-page fallback. */
   label?: string
+  /** Full .overlay scrim shell + .detail-card skin (styles.css): a crashed
+   *  phone detail card must render as a dialog above the float layer, never
+   *  in-flow page-bottom content the "jump to now" pill paints over. */
+  overlay?: boolean
 }
 
 interface ErrorBoundaryState {
@@ -36,8 +40,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     if (!this.state.error) return this.props.children
 
     const title = this.props.label ? `couldn't open ${this.props.label}` : 'something went wrong'
-    return (
-      <div className="error-boundary" role="alert">
+    const body = (
+      <>
         <div className="error-boundary-head">
           <strong>{title}</strong>
           {this.props.onClose && (
@@ -55,6 +59,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             reload
           </Button>
         </div>
+      </>
+    )
+    if (!this.props.overlay) return <div className="error-boundary" role="alert">{body}</div>
+    return (
+      <div className="error-boundary error-boundary--overlay" role="alert">
+        <div className="detail-card error-boundary-card">{body}</div>
       </div>
     )
   }
