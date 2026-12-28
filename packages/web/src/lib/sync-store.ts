@@ -43,6 +43,7 @@ import {
   outboxCount,
 } from './offline-db.js'
 import { isElectronRuntime, type AppkitStatus } from './electron-bridge.js'
+import { dispatchFactBacked } from './fact-backed.js'
 
 export type SyncStatus = 'idle' | 'syncing' | 'offline' | 'pending' | 'auth-expired' | 'error'
 
@@ -623,11 +624,27 @@ class LocalStoreSingleton {
    *  mutations both, so offline behavior is byte-identical to the server's.
    *  Only the rows THIS dispatch touched (dirty tracking, M2) mirror into IDB:
    *  typically 1–2 rows, never the whole store. Query dispatches persist
-   *  nothing unless the boot rollover sweep actually floated something. */
+   *  nothing unless the boot rollover sweep actually floated something.
+   *
+   *  S1 (retirement recon §6 item 2): a resolve miss on a uid the snapshot
+   *  journal still holds (a done/cancelled Task retired by the drain — its
+   *  timeline row renders from the Event fact) retries against the
+   *  fact-backed projection overlay, so `show` resolves the history card and
+   *  mutations get core's own alreadyDone / frozen verdicts instead of the
+   *  raw `no item matches`. The projection is never persisted (fact-backed.ts
+   *  NO RESURRECTION) — the dirty sets below only ever carry live rows. */
   async dispatchLocal(cmd: Command): Promise<CommandResult> {
     await this.ensureReady()
     this.memory.resetDirty()
-    const result = await dispatch(this.memory, cmd, this.testCtx ?? ctxNow())
+    const ctx = this.testCtx ?? ctxNow()
+    let result: CommandResult
+    try {
+      result = await dispatch(this.memory, cmd, ctx)
+    } catch (err) {
+      const backed = await dispatchFactBacked(this.memory, cmd, err, ctx)
+      if (backed === null) throw err
+      result = backed
+    }
     await this.persistDirty()
     return result
   }
