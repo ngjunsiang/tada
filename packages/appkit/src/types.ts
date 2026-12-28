@@ -149,6 +149,17 @@ export interface DrainSummary {
    */
   factsDrained?: number
   factsDuplicates?: number
+  /**
+   * Additive conversion-lane verdict (2026-12-28): retires from the
+   * caller's queue that this run HELD BACK (no remap entry yet —
+   * retire-before-create would be a Core-side reject). The hold-back is
+   * the documented retry contract, but the entry leaves the sent batch,
+   * so a caller that treats its queue as consumed would silently lose the
+   * conversion (a lost retire is never re-queued — the stored terminal
+   * payload reads as applied). The verdict makes every hold-back
+   * observable; `_drainNow` always initializes it to 0.
+   */
+  retiresHeldBack?: number
 }
 
 // ============================================================================

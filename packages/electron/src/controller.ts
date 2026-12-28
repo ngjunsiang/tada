@@ -159,8 +159,10 @@ export interface TadaElectronControllerOptions {
   /**
    * POST-FLIP only (C4): the persisted redrain queue — every drain run
    * takes its entries as `drainNow({amends, retires})` (retires = the
-   * conversion lane, 2026-12-28) and restores them when the run throws.
-   * Absent (pre-flip) = plain `drainNow()`.
+   * conversion lane, 2026-12-28) and settles them by the run's outcome:
+   * complete (file-remove-on-success) after a run that drained them,
+   * restore on a thrown run or a joined run. Absent (pre-flip) = plain
+   * `drainNow()`.
    */
   redrainQueue?: RedrainTakePort
   /**
@@ -272,9 +274,11 @@ export class TadaElectronController {
 
   /** Non-blocking drain check; safe when not enrolled (error lands in status).
    *  POST-FLIP: carries the redrain entries — amends + conversion retires —
-   *  taken from the persisted queue, restored on a thrown run (a rejected
-   *  entry inside a completed run is NOT restored: permanently invalid
-   *  payloads would loop forever, and the rejection rides the DrainSummary). */
+   *  taken from the persisted queue and settled by the run's outcome:
+   *  complete (file-remove-on-success) after a run that drained them,
+   *  restore after a thrown run or a joined run (a rejected entry inside a
+   *  completed run is NOT restored: permanently invalid payloads would
+   *  loop forever, and the rejection rides the DrainSummary). */
   drainNowNonBlocking(): void {
     void this.takeRedrainAndDrain()
       .then((summary) => this.recordDrainOutcome(summary))
@@ -284,7 +288,13 @@ export class TadaElectronController {
   }
 
   /** One queue-fed drain run (shared by the non-blocking and IPC lanes):
-   *  take the batch, drain, restore the batch when the run throws. */
+   *  take the batch, drain, settle the batch by the run's outcome. The
+   *  durability contract (review P1): the taken entries stay in the queue
+   *  file until settle — a kill anywhere inside the window re-drains them
+   *  idempotently. A run owned by another trigger (the DrainClient's
+   *  periodic timer drains the store outbox only, never this batch):
+   *  joining it must not settle the batch — the entries are restored and
+   *  ride the next trigger instead of being dropped undrained. */
   private async takeRedrainAndDrain(): Promise<DrainSummary> {
     const empty: RedrainBatch = { amends: [], retires: [] }
     const batch = this.opts.redrainQueue ? await this.opts.redrainQueue.takeAll() : empty
@@ -292,8 +302,17 @@ export class TadaElectronController {
     const opts: { amends?: typeof batch.amends; retires?: typeof batch.retires } = {}
     if (batch.amends.length > 0) opts.amends = batch.amends
     if (batch.retires.length > 0) opts.retires = batch.retires
+    // Join detection: read busy synchronously right before drainNow — no
+    // await may sit between the read and the call (a run started in that
+    // gap would turn this call into an undetected join).
+    const joined = took && this.opts.redrainQueue ? this.opts.drainClient.busy : false
     try {
-      return await this.opts.drainClient.drainNow(opts)
+      const summary = await this.opts.drainClient.drainNow(opts)
+      if (this.opts.redrainQueue && took) {
+        if (joined) await this.opts.redrainQueue.restore(batch).catch(() => {})
+        else await this.opts.redrainQueue.complete(batch).catch(() => {})
+      }
+      return summary
     } catch (err) {
       if (this.opts.redrainQueue && took) {
         await this.opts.redrainQueue.restore(batch).catch(() => {})

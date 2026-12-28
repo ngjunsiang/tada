@@ -322,6 +322,9 @@ test('controller drainNowNonBlocking feeds queued amends and restores them on a 
         if (throwNext) throw new Error('wire down')
         return { drained: 0, duplicates: 0, deferred: 0, rejected: [], batchesSent: 0, replayedBatches: 0 }
       },
+      get busy() {
+        return false
+      },
       startPeriodic() {},
       stopPeriodic() {},
     }

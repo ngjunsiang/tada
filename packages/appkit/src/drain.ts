@@ -298,6 +298,19 @@ export class DrainClient {
   // -- triggers (§7.2) --------------------------------------------------------
 
   /**
+   * Whether a run is currently in flight. A `drainNow()` issued while this
+   * is true JOINS that run — it returns the in-flight run's promise and its
+   * opts never reach the wire (the run's record selection already
+   * happened). Read this synchronously right before `drainNow(opts)` when
+   * the caller settles a taken queue by run outcome: a joined run must not
+   * settle entries it never carried. The read + call pair is race-free —
+   * no await may sit between them (single-threaded event loop).
+   */
+  get busy(): boolean {
+    return this.inFlight !== null
+  }
+
+  /**
    * Manual + on-launch trigger. Concurrent calls share the in-flight run
    * (the store doubles as the outbox; nothing is lost by joining).
    */
@@ -358,6 +371,7 @@ export class DrainClient {
       replayedBatches: 0,
       factsDrained: 0,
       factsDuplicates: 0,
+      retiresHeldBack: 0,
     }
 
     // 2. Crash-resume (§7.5): replay every `sent` batch without a matching
@@ -451,7 +465,12 @@ export class DrainClient {
         }
         if (!remap[retire.internal_uuid]) {
           // Retire-before-create is a Core-side reject — hold it back;
-          // it rides the next run once its create drained.
+          // it rides the next run once its create drained. LOUD, not
+          // silent: the entry leaves the sent batch, so a caller that
+          // treats its queue as consumed here would permanently lose the
+          // conversion (the stored terminal payload reads as applied and
+          // never re-queues) — every hold-back lands in the summary.
+          summary.retiresHeldBack = (summary.retiresHeldBack ?? 0) + 1
           continue
         }
         const record: DrainRecord = {

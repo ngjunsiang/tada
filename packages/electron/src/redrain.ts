@@ -25,9 +25,18 @@
  * mapping has not drained (entry-before-create protection) and topologically
  * orders the batch (facts before retires — the conversion ordering contract).
  *
- * Take/consume discipline: `takeAll()` removes entries from memory only;
- * the CONSUMER restores them (restore()) when the drain run THREW — a
- * rejected entry inside a completed run is NOT restored (permanently
+ * Take/consume discipline (at-least-once; the 2026-12-28 review P1): a
+ * taken entry stays on disk until its consuming run's OUTCOME is known —
+ * the queue remembers taken entries in an in-memory in-flight hold while
+ * the persisted file keeps them verbatim, and only a settled outcome
+ * rewrites the file: `complete(batch)` after a run that drained the batch
+ * (file-remove-on-success), `restore(batch)` after a thrown run or after
+ * a run the caller only JOINED (another trigger's run never carried this
+ * batch, so joining must not settle it). A kill anywhere before the
+ * settlement re-loads the entries at boot and re-drains them — idempotent
+ * server-side (full mirrors amend convergently; retires answer
+ * `duplicate`) — so a lost retire (the resurrection defect) cannot happen.
+ * A rejected entry inside a COMPLETED run is NOT restored (permanently
  * invalid payloads would loop forever; the rejection rides the
  * DrainSummary the controller already surfaces). Legacy persisted entries
  * (written before the conversion lane) carry no `kind` and load as
@@ -46,9 +55,14 @@ export interface RedrainBatch {
   retires: PendingRetire[]
 }
 
-/** The controller's lane onto the queue (take for a run, restore on throw). */
+/**
+ * The controller's lane onto the queue: take for a run, settle by the
+ * run's outcome — complete after a run that drained the batch, restore
+ * after a thrown run or a run the caller merely joined.
+ */
 export interface RedrainTakePort {
   takeAll(): Promise<RedrainBatch>
+  complete(batch: RedrainBatch): Promise<void>
   restore(batch: RedrainBatch): Promise<void>
 }
 
@@ -93,14 +107,21 @@ function asStoredEntry(e: unknown): StoredEntry {
 export class RedrainAmendQueue {
   private readonly localStore: LocalStore
   private readonly appId: string
+  /** Durable queue entries not currently owned by a drain run. */
   private pending: StoredEntry[] = []
+  /** Entries handed out by takeAll() whose run has not settled yet — the
+   *  durability set: they stay in the persisted file until complete()/
+   *  restore() removes them (the review P1's at-least-once window). */
+  private inFlight: StoredEntry[] = []
 
   constructor(opts: { localStore: LocalStore; appId: string }) {
     this.localStore = opts.localStore
     this.appId = opts.appId
   }
 
-  /** Load the persisted queue (idempotent; called at boot before any drain). */
+  /** Load the persisted queue (idempotent; called at boot before any drain).
+   *  Entries a killed run left in flight fold back into the pending queue
+   *  here — at-least-once re-drain (server verdicts are idempotent). */
   async load(): Promise<number> {
     const raw = await this.localStore.readAppLocalJson<unknown>(REDRAIN_FILE)
     if (raw === null || !Array.isArray(raw)) {
@@ -116,39 +137,51 @@ export class RedrainAmendQueue {
    *  complete state, and a retire is the record's terminal verdict; a
    *  done/cancel after a queued edit supersedes it because the conversion's
    *  fact pair carries resolution-time content, while a post-conversion
-   *  amend cannot occur — core freezes done/cancelled items). */
+   *  amend cannot occur — core freezes done/cancelled items). The dedupe
+   *  also covers entries a run holds in flight: the run keeps draining its
+   *  own taken copy, while the newer verdict becomes the durable one. */
   async push(entry: RedrainEntry): Promise<void> {
     const retire = !('payload' in entry)
-    this.pending = this.pending.filter((e) => e.internal_uuid !== entry.internal_uuid)
-    this.pending.push({
+    const fresh: StoredEntry = {
       kind: retire ? 'retire' : 'amend',
       internal_uuid: entry.internal_uuid,
       type: entry.type,
       payload: retire ? {} : ((entry as PendingAmend).payload ?? {}),
       ...(entry.client_updated_at !== undefined ? { client_updated_at: entry.client_updated_at } : {}),
       queued_at: new Date().toISOString(),
-    })
+    }
+    this.pending = [...this.pending.filter((e) => e.internal_uuid !== fresh.internal_uuid), fresh]
+    this.inFlight = this.inFlight.filter((e) => e.internal_uuid !== fresh.internal_uuid)
     await this.persist()
   }
 
   /**
-   * Drain the queue for a drain run (memory only — call restore() on throw).
+   * Drain the queue for a drain run. Memory-side: takeable entries move to
+   * the in-flight hold; DISK-side: nothing is written — the taken entries
+   * stay in the persisted file until the run settles (complete() on
+   * success, restore() on throw/join), so a kill inside the whole
+   * take→settle window re-loads and re-drains them (at-least-once; the
+   * review P1's persist-on-take erased them instead).
+   *
    * Retires whose record has no remap entry yet STAY queued: their create
    * must drain first (drainNow holds back a retire-before-create), and
    * unlike amends a dropped hold-back would permanently lose the
-   * conversion. Amends keep the exact PendingAmend semantics — taken
-   * wholesale; drainNow's own hold-back remains defensive.
+   * conversion — the hold never leaves the durable set. Amends keep the
+   * exact PendingAmend semantics — taken wholesale; drainNow's own
+   * hold-back remains defensive.
    */
   async takeAll(): Promise<RedrainBatch> {
     const remap = await this.localStore.getRemap()
     const amends: PendingAmend[] = []
     const retires: PendingRetire[] = []
     const kept: StoredEntry[] = []
+    const taken: StoredEntry[] = []
     for (const e of this.pending) {
       if (e.kind === 'retire' && !remap[e.internal_uuid]) {
         kept.push(e)
         continue
       }
+      taken.push(e)
       if (e.kind === 'retire') {
         retires.push({
           internal_uuid: e.internal_uuid,
@@ -164,16 +197,30 @@ export class RedrainAmendQueue {
         })
       }
     }
-    if (kept.length !== this.pending.length) {
-      this.pending = kept
-      await this.persist()
-    }
+    this.pending = kept
+    this.inFlight = [...this.inFlight, ...taken]
     return { amends, retires }
   }
 
-  /** Put entries back after a failed run, preserving their queue order. */
+  /**
+   * Settle a batch whose run drained successfully: the entries leave the
+   * durability set and the persisted file is rewritten without them
+   * (file-remove-on-success). Anything queued or held back since the take
+   * survives.
+   */
+  async complete(batch: RedrainBatch): Promise<void> {
+    if (batch.amends.length === 0 && batch.retires.length === 0) return
+    const settled = new Set(batchUuids(batch))
+    this.inFlight = this.inFlight.filter((e) => !settled.has(e.internal_uuid))
+    await this.persist()
+  }
+
+  /** Put entries back after a failed (or never-carried — joined) run,
+   *  preserving their queue order. */
   async restore(batch: RedrainBatch): Promise<void> {
     if (batch.amends.length === 0 && batch.retires.length === 0) return
+    const settled = new Set(batchUuids(batch))
+    this.inFlight = this.inFlight.filter((e) => !settled.has(e.internal_uuid))
     const queued_at = new Date().toISOString()
     const queued: StoredEntry[] = [
       ...batch.amends.map((a) => ({
@@ -195,17 +242,34 @@ export class RedrainAmendQueue {
     ]
     // New restores go behind anything queued since the take (each amend's
     // payload is a full mirror and each retire is an idempotent terminal
-    // verdict, so ordering between them is not load-bearing).
-    this.pending = [...this.pending, ...queued]
+    // verdict, so ordering between them is not load-bearing) — but a
+    // record pushed since the take keeps ITS entry: the queued verdict is
+    // newer, and restoring the older full mirror behind it would drain
+    // stale state after fresh.
+    this.pending = [
+      ...this.pending,
+      ...queued.filter((q) => !this.pending.some((p) => p.internal_uuid === q.internal_uuid)),
+    ]
     await this.persist()
   }
 
-  /** Current queue length (diagnostics). */
+  /** Queue length NOT owned by a run (diagnostics — taken entries return
+   *  via restore() or leave via complete(); the file always holds the
+   *  full durability set either way). */
   get size(): number {
     return this.pending.length
   }
 
+  /** The file mirrors the WHOLE durability set: pending + in-flight. A
+   *  kill at any instant reloads exactly the entries whose run has not
+   *  settled. */
   private async persist(): Promise<void> {
-    await this.localStore.writeAppLocalJson(REDRAIN_FILE, this.pending)
+    await this.localStore.writeAppLocalJson(REDRAIN_FILE, [...this.pending, ...this.inFlight])
   }
+}
+
+/** Every internal uuid a batch carries (kind-agnostic — push may have
+ *  flipped a record's amend into a retire mid-run; the uuid is the identity). */
+function batchUuids(batch: RedrainBatch): string[] {
+  return [...batch.amends.map((a) => a.internal_uuid), ...batch.retires.map((r) => r.internal_uuid)]
 }

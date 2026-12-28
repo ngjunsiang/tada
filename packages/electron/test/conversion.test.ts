@@ -362,9 +362,12 @@ test('redrain queue: retires persist, hold until remapped, restore on throw; new
     await fresh.restore(batch)
     assert.equal(fresh.size, 1)
     const reboot = new RedrainAmendQueue({ localStore, appId: 'tada' })
-    assert.equal(await reboot.load(), 1)
+    // BOTH entries reload: the restored retire AND the taken-but-unsettled
+    // amend — restore-on-throw keeps the whole durability set on disk
+    assert.equal(await reboot.load(), 2)
     const again = await reboot.takeAll()
     assert.equal(again.retires[0]?.internal_uuid, 'e2')
+    assert.equal(again.amends[0]?.internal_uuid, 'e1')
 
     // newest verdict wins the per-record dedupe: a queued edit replaced by a done
     const queue2 = new RedrainAmendQueue({ localStore, appId: 'tada' })
@@ -398,6 +401,122 @@ test('redrain queue: legacy persisted entries (no kind) load as amends', async (
 })
 
 // ============================================================================
+// RedrainAmendQueue — crash durability (the review P1 window)
+// ============================================================================
+
+test('redrain durability: taken entries stay on disk until the run settles; a kill re-drains them', async () => {
+  const tmp = await makeTempRoot('tada-conv-durable-')
+  try {
+    const localStore = await LocalStore.open({ appSlug: 'tada', rootDir: tmp.root })
+    await localStore.recordRemap({ 'r-1': 'core_r1' })
+    const queue = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    await queue.push({ internal_uuid: 'a-1', type: 'Task', payload: { title: 'x' } })
+    await queue.push({ internal_uuid: 'r-1', type: 'Task', client_updated_at: '2026-03-05T09:00:00.000Z' })
+
+    // take for a run — a hard kill HERE (before the DrainClient's first
+    // fsync'd journal write: after pre-flight and crash-resume, the review
+    // P1's window) must not lose the entries
+    const batch = await queue.takeAll()
+    assert.equal(batch.amends.length, 1)
+    assert.equal(batch.retires.length, 1)
+
+    // the take rewrote NOTHING: the file still carries both entries
+    const onDisk = await localStore.readAppLocalJson<unknown[]>(REDRAIN_FILE)
+    assert.equal(onDisk?.length, 2, 'take alone must not persist the removal')
+
+    // kill + reboot: both entries reload and re-take (at-least-once — the
+    // server answers duplicate / convergent amend on the re-drain)
+    const reboot = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    assert.equal(await reboot.load(), 2)
+    const again = await reboot.takeAll()
+    assert.deepEqual(again.amends.map((a) => a.internal_uuid), ['a-1'])
+    assert.deepEqual(again.retires.map((r) => r.internal_uuid), ['r-1'])
+
+    // the run settles successfully — only NOW the file clears
+    // (file-remove-on-success; the retire hit Core, so the local terminal
+    // payload reading as applied is finally consistent)
+    await reboot.complete(again)
+    const after = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    assert.equal(await after.load(), 0)
+  } finally {
+    await tmp.cleanup()
+  }
+})
+
+test('redrain durability: a held-back retire survives take+kill and rides once its create drains', async () => {
+  const tmp = await makeTempRoot('tada-conv-holdback-')
+  try {
+    const localStore = await LocalStore.open({ appSlug: 'tada', rootDir: tmp.root })
+    const queue = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    // a retire for a record with no remap yet (the undrained-create park)
+    // + a plain amend for an already-drained record
+    await queue.push({ internal_uuid: 'late', type: 'Task', client_updated_at: '2026-03-05T09:00:00.000Z' })
+    await queue.push({ internal_uuid: 'live', type: 'Task', payload: { title: 'x' } })
+
+    // the run takes the amend; the retire holds back
+    const batch = await queue.takeAll()
+    assert.deepEqual(batch.amends.map((a) => a.internal_uuid), ['live'])
+    assert.deepEqual(batch.retires, [])
+
+    // a mid-run edit queues a third entry
+    await queue.push({ internal_uuid: 'mid', type: 'Task', payload: { title: 'y' } })
+
+    // kill before settle + reboot: the unsettled amend, the held-back
+    // retire, and the mid-run push ALL reload — the hold never left the
+    // durable set (a dropped hold-back would lose the conversion forever)
+    const reboot = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    assert.equal(await reboot.load(), 3)
+
+    // the rebooted run re-takes: the dead run's amend re-drains
+    // (at-least-once); the retire holds back again (still no remap).
+    // (Reload order puts the reloaded in-flight entry behind later pushes —
+    // ordering between distinct records' amends is not load-bearing.)
+    const retaken = await reboot.takeAll()
+    assert.deepEqual(retaken.amends.map((a) => a.internal_uuid).sort(), ['live', 'mid'])
+    assert.deepEqual(retaken.retires, [])
+
+    // that run settles — only the re-drained amends leave; the retire rides
+    await reboot.complete(retaken)
+    const after = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    assert.equal(await after.load(), 1, 'only the held-back retire remains durable')
+
+    // the create drains (a mapping appears) — the retire rides the next take
+    await localStore.recordRemap({ late: 'core_late' })
+    const rides = await after.takeAll()
+    assert.deepEqual(rides.retires.map((r) => r.internal_uuid), ['late'])
+    assert.deepEqual(rides.amends, [])
+  } finally {
+    await tmp.cleanup()
+  }
+})
+
+test('redrain durability: restore on throw keeps the batch durable; a pushed-since verdict is not duplicated', async () => {
+  const tmp = await makeTempRoot('tada-conv-restore-')
+  try {
+    const localStore = await LocalStore.open({ appSlug: 'tada', rootDir: tmp.root })
+    const queue = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    await queue.push({ internal_uuid: 'x', type: 'Task', payload: { title: 'v1' } })
+    const batch = await queue.takeAll()
+
+    // the user edits the same record mid-run — the newer mirror replaces
+    // (and supersedes the run's in-flight copy)
+    await queue.push({ internal_uuid: 'x', type: 'Task', payload: { title: 'v2' } })
+
+    // the run throws — the restore must not resurrect the stale v1 behind
+    // the queued v2 (draining stale-after-fresh would diverge Core)
+    await queue.restore(batch)
+    const onDisk = await localStore.readAppLocalJson<unknown[]>(REDRAIN_FILE)
+    assert.equal(onDisk?.length, 1, 'exactly one durable entry for the record')
+    const reboot = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    assert.equal(await reboot.load(), 1)
+    const again = await reboot.takeAll()
+    assert.equal(again.amends[0]?.payload['title'], 'v2', 'newest verdict wins across the restore')
+  } finally {
+    await tmp.cleanup()
+  }
+})
+
+// ============================================================================
 // Controller — the {amends, retires} drain feed
 // ============================================================================
 
@@ -412,11 +531,15 @@ test('controller drain lanes feed amends + retires and restore both on a thrown 
 
     const drainCalls: Array<unknown> = []
     let throwNext = false
+    let busy = false
     const drainClient = {
       drainNow: async (opts?: unknown) => {
         drainCalls.push(opts)
         if (throwNext) throw new Error('wire down')
         return { drained: 0, duplicates: 0, deferred: 0, rejected: [], batchesSent: 0, replayedBatches: 0 }
+      },
+      get busy() {
+        return busy
       },
       startPeriodic() {},
       stopPeriodic() {},
@@ -443,6 +566,9 @@ test('controller drain lanes feed amends + retires and restore both on a thrown 
     assert.deepEqual(fed.amends?.map((a) => a.internal_uuid), ['amend-1'])
     assert.deepEqual(fed.retires?.map((r) => r.internal_uuid), ['retire-1'])
     assert.equal(queue.size, 0, 'consumed on a successful run')
+    // durability: the successful run SETTLED the batch — the file cleared
+    const settled = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    assert.equal(await settled.load(), 0, 'a successful run removes the batch from the file')
 
     // a thrown run restores BOTH kinds
     throwNext = true
@@ -453,6 +579,26 @@ test('controller drain lanes feed amends + retires and restore both on a thrown 
     assert.ok(queue.size >= 1, 'the thrown run restored its entries')
     const restored = await queue.takeAll()
     assert.equal(restored.retires.some((r) => r.internal_uuid === 'retire-2'), true)
+
+    // a run owned by another trigger (busy): the batch is taken, the run
+    // is only JOINED — it never carried the batch, so the entries come
+    // back instead of being settled off the file undrained
+    throwNext = false
+    busy = true
+    await localStore.recordRemap({ 'retire-3': 'core_r3' })
+    await queue.push({ internal_uuid: 'retire-3', type: 'Task', client_updated_at: '2026-03-05T11:00:00.000Z' })
+    const callsBefore = drainCalls.length
+    controller.drainNowNonBlocking()
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(drainCalls.length, callsBefore + 1, 'the joined run still went out')
+    const reloaded = new RedrainAmendQueue({ localStore, appId: 'tada' })
+    await reloaded.load()
+    const reread = await reloaded.takeAll()
+    assert.equal(
+      reread.retires.some((r) => r.internal_uuid === 'retire-3'),
+      true,
+      'a joined run restores the batch instead of settling it',
+    )
   } finally {
     await tmp.cleanup()
   }

@@ -752,8 +752,12 @@ test('retire for an undrained record is held back, then rides the next run after
       retires: [{ internal_uuid: 'retire-late', type: 'Task' }],
     })
     // Run 1: the remap snapshot predates the create, so the retire is held
-    // back (retire-before-create would be a Core-side reject).
+    // back (retire-before-create would be a Core-side reject). The hold is
+    // the documented retry contract — but it is surfaced in the summary,
+    // never silent (a caller that treats its queue as consumed would
+    // otherwise lose the conversion invisibly).
     assert.equal(first.drained, 1, 'only the create drained')
+    assert.equal(first.retiresHeldBack, 1, 'the hold-back lands in the summary')
     const firstReq = (h.server.requests.filter((r) => r.url === '/mg/drain')[0] as any).body
     assert.equal(firstReq.records.length, 1)
     assert.equal(firstReq.records[0].op, 'create')
@@ -763,6 +767,7 @@ test('retire for an undrained record is held back, then rides the next run after
     })
     assert.equal(second.drained, 1, 'the retire mapped')
     assert.equal(second.rejected.length, 0)
+    assert.equal(second.retiresHeldBack, 0, 'nothing held back this run')
     const secondReq = (h.server.requests.filter((r) => r.url === '/mg/drain')[1] as any).body
     assert.equal(secondReq.records[0].op, 'retire')
   } finally {
