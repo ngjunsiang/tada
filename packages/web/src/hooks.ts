@@ -14,7 +14,7 @@ import {
 } from './lib/theme.js'
 import { nowLocal, todayLocal } from './lib/time.js'
 import { reportError, reportInfo } from './lib/toast.js'
-import { getWriteLaneState, subscribeWriteLane } from './lib/write-lane.js'
+import { getWriteLaneState, hasLaneSeenActiveMarker, subscribeWriteLane } from './lib/write-lane.js'
 
 /** Offline-first reads: every query runs @tada/core's own handler against the
  *  local replica (MemoryStore hydrated from IndexedDB). `networkMode: 'always'`
@@ -153,15 +153,22 @@ function inertMutation<M extends { mutate: (v: never) => void; mutateAsync: (v: 
 }
 
 /** Reactive write-lane flag (webapp mode only): true when the instance
- *  advertises the flipped write lane AND the probe has settled. PWA/Electron
- *  builds: always false (no platform origin, no lane). */
+ *  advertises the flipped write lane OR this device has seen it active
+ *  before (the OF-29 marker — exactly the data-layer gate's semantics,
+ *  writeLaneActive(), so the capture surfaces can never render inert while
+ *  the mutation lane would queue; OF-41 closed the gap where a settled
+ *  non-ok probe (a CF 530 error page) or an offline boot flipped the UI
+ *  read-only while the data layer stayed open). PWA/Electron builds:
+ *  always false (no platform origin, no lane). */
 export function useWriteLaneActive(): boolean {
   const state = useSyncExternalStore(subscribeWriteLane, getWriteLaneState, getWriteLaneState)
-  return isWebappMode() && state.active
+  return isWebappMode() && (state.active || hasLaneSeenActiveMarker())
 }
 
-/** The viewer posture (5.1b): webapp AND no advertised write lane. Pre-probe
- *  (boot) this is true — the safe default. */
+/** The viewer posture (5.1b): webapp AND the lane never seen live (no
+ *  advertisement AND no OF-29 marker). Pre-probe boot on a fresh profile is
+ *  the safe default (viewer); a used device keeps its capture surfaces up
+ *  from the first paint (OF-41). */
 export function useViewerReadOnly(): boolean {
   const active = useWriteLaneActive()
   return isWebappMode() && !active
