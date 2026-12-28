@@ -5,8 +5,16 @@ import { parseTagTokens } from '../lib/tags.js'
 
 /** The draft survives a reload (§10.70 — e.g. a session-expiry login bounce
  *  mid-capture): only an explicit close (discard intent) or a successful add
- *  (consumed) clears it. */
+ *  (consumed) clears it. F4 (tada#3): the PERSISTENCE is a ~300 ms trailing
+ *  debounce (a synchronous localStorage write per keystroke stacked on the
+ *  main thread under sync-wave contention) plus a flush on unmount — so the
+ *  last keystrokes survive a reload-lane unmount that lands inside the
+ *  window, while an explicit close/discard is never resurrected by it. The
+ *  INPUT stays fully synchronous (controlled state, per-keystroke render);
+ *  only the disk write lags. */
 const DRAFT_KEY = 'tada-add-draft'
+
+const DRAFT_WRITE_DEBOUNCE_MS = 300
 
 /** The launcher's "add floating task" view (§10.39) and the Android share
  *  target's landing card (§10.43): the frame's add form as a stackable card —
@@ -33,9 +41,28 @@ export function AddFloating({
   useEffect(() => {
     if (seed !== undefined) setTitle(seed)
   }, [seed])
+  // F4: the latest draft rides a ref (assigned during render — the debounced
+  // write and the unmount flush must carry what IS, not what was typed when
+  // the timer armed), and the discard intent rides a ref so the unmount
+  // flush can never resurrect a draft an explicit close already cleared.
+  const draftRef = useRef(title)
+  draftRef.current = title
+  const discardedRef = useRef(false)
   useEffect(() => {
-    localStorage.setItem(DRAFT_KEY, title)
+    const timer = setTimeout(() => {
+      localStorage.setItem(DRAFT_KEY, draftRef.current)
+    }, DRAFT_WRITE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
   }, [title])
+  useEffect(() => {
+    // Unmount flush (reload-lane unmounts — a login bounce, a stack pop, a
+    // route swap): persist the latest draft even when the debounce never
+    // fired. An explicit close already removed the key and set the discard
+    // ref — this must not resurrect it (§10.70).
+    return () => {
+      if (!discardedRef.current) localStorage.setItem(DRAFT_KEY, draftRef.current)
+    }
+  }, [])
   const parsed = parseTagTokens(title)
   const add = useTadaMutation(
     (input: { title: string; tags: string[] }) => ({ op: 'add', args: input }),
@@ -54,6 +81,10 @@ export function AddFloating({
   }, [variant])
 
   const close = () => {
+    // §10.70: only an explicit close (discard intent) or a successful add
+    // (consumed) clears the draft — and pins the discard so F4's unmount
+    // flush cannot resurrect it.
+    discardedRef.current = true
     localStorage.removeItem(DRAFT_KEY)
     onClose()
   }

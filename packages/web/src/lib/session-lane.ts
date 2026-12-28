@@ -597,6 +597,108 @@ function walkTotalsFrom(stored: unknown): ReplicaWalkTotals | undefined {
   return totals
 }
 
+// ============================================================================
+// F1 (tada#3): the walk-scoped emit/invalidate coalescer. A walk used to
+// flush per chunk — applySyncPull's emit (full-Shell re-render) +
+// invalidateReadQueries (~18 dayView recomputes, 160-260ms/chunk on
+// phone-class CPU) — so an N-chunk walk blocked input N times. The walk now
+// owns ONE coalescer: chunk-level flushes trail into ≤ one per
+// WALK_FLUSH_WINDOW_MS regardless of chunk count, mid-walk (the UX-P8
+// "renders as it walks" invariant — never batched to walk end), with a
+// guaranteed final flush at walk end AND on abnormal exit (the walk's
+// finally). The wakeup primitive is requestAnimationFrame when available
+// (frame-aligned flush), else a trailing setTimeout of the window (jsdom).
+//
+// The chip's progress FIELD keeps updating per chunk (a cheap store-field
+// write); only its notification is coalesced — a suppressed emit schedules
+// the same flush. Chunk-level invalidations piggyback that flush only when
+// a chunk actually changed rows (S6: zero-delta applies schedule nothing).
+// Non-walk callers of emit/invalidateReadQueries are untouched — the
+// suppression scope opens inside sessionPull and closes in its finally.
+// ============================================================================
+const WALK_FLUSH_WINDOW_MS = 250
+
+/** Tests pin the cadence: 0 = flush synchronously on every schedule (the
+ *  pre-F1 per-chunk behavior — the progressive/delta suites keep their
+ *  per-chunk chip observability over real timers this way); a full window
+ *  + fake timers drives the coalesced cadence deterministically
+ *  (session-pull-coalesce.test.ts). */
+let walkFlushWindowMs = WALK_FLUSH_WINDOW_MS
+
+export function setWalkFlushWindowForTests(ms: number): void {
+  walkFlushWindowMs = ms
+}
+
+interface WalkFlushCoalescer {
+  /** Render-only schedule — the store's suppressed-emit callback: a chip or
+   *  status emit landed during the walk; make sure a flush is armed. */
+  schedule: () => void
+  /** Mark the flush as carrying a read-query invalidation (a chunk changed
+   *  rows) and make sure a flush is armed. */
+  invalidate: () => void
+  /** The guaranteed final flush — walk end AND abnormal exit. Idempotent;
+   *  delivers the pending emit(s) + invalidation immediately. */
+  flushNow: () => void
+}
+
+function createWalkFlushCoalescer(): WalkFlushCoalescer {
+  let renderPending = false
+  let invalidatePending = false
+  let rafId: number | null = null
+  let timerId: ReturnType<typeof setTimeout> | null = null
+
+  const disarm = (): void => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId)
+    rafId = null
+    if (timerId !== null) clearTimeout(timerId)
+    timerId = null
+  }
+
+  const flushNow = (): void => {
+    disarm()
+    if (!renderPending && !invalidatePending) return
+    renderPending = false
+    const invalidate = invalidatePending
+    invalidatePending = false
+    localStore.flushCoalescedEmits()
+    if (invalidate) invalidateReadQueries()
+  }
+
+  const flushNowRef = (): void => flushNow()
+
+  const arm = (): void => {
+    if (rafId !== null || timerId !== null) return // a flush is already trailing
+    if (walkFlushWindowMs <= 0) {
+      // Tests: synchronous flush per schedule — the pre-F1 per-chunk cadence.
+      flushNowRef()
+      return
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        // The trailing edge trails the WINDOW, not the frame — a flush is
+        // one frame-aligned setTimeout away once the animation frame wakes.
+        timerId = setTimeout(flushNowRef, walkFlushWindowMs)
+      })
+    } else {
+      timerId = setTimeout(flushNowRef, walkFlushWindowMs)
+    }
+  }
+
+  return {
+    schedule: () => {
+      renderPending = true
+      arm()
+    },
+    invalidate: () => {
+      invalidatePending = true
+      renderPending = true
+      arm()
+    },
+    flushNow: flushNowRef,
+  }
+}
+
 /** One write-lane pull: /mg refresh (C3 replica) + projection onto the tada
  *  replica (full replace on a full walk; incremental upserts + the vanished
  *  drop list on a delta). Failures never blank cached views; MgAuthError
@@ -665,7 +767,15 @@ function walkTotalsFrom(stored: unknown): ReplicaWalkTotals | undefined {
  *  `walkProgress` for the status chip — the ruled plain `syncing … (a/b)`
  *  for both walk modes (bare `syncing …` while no total is known; operator
  *  copy ruling 2026-12-17); the chip state clears in a `finally` (success
- *  or failure), while the applied days persist. */
+ *  or failure), while the applied days persist.
+ *
+ *  F1 (tada#3): the whole pull is an emit-suppression scope — chunk-level
+ *  emit + invalidateReadQueries pairs trail into the walk coalescer (≤4 Hz,
+ *  rAF-woken where available) instead of firing per chunk (two full-Shell
+ *  renders + an ~18-dayView sweep per chunk was the measured 160-260ms
+ *  phone-class cost); the walk still RENDERS AS IT WALKS through the
+ *  mid-walk flushes, and the scope's finally guarantees one final flush on
+ *  success and on abnormal exit. See {@link createWalkFlushCoalescer}. */
 export async function sessionPull(): Promise<SessionPullOutcome> {
   const { replica, storage } = sessionLane()
   const storedCursors = deltaCursorsFrom(await storage.getMeta(LAST_SEQ_META_KEY))
@@ -730,7 +840,9 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
       nextCursor: null,
       zone: DEFAULT_TADA_ZONE,
     })
-    if (changed) invalidateReadQueries()
+    // F1: the chunk-level invalidation rides the walk coalescer (≤4 Hz) —
+    // this was a full ~18-dayView sweep per chunk before.
+    if (changed) walkFlush.invalidate()
   }
 
   const projectAndApplyFacts = async (): Promise<void> => {
@@ -794,7 +906,7 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     // apply (the walker counts it into chunkApplyErrors and continues) must
     // leave the day unmarked, so a later chunk re-applies it.
     for (const [date, signature] of changedSignatures) appliedDaySignatures.set(date, signature)
-    if (changed) invalidateReadQueries()
+    if (changed) walkFlush.invalidate()
   }
 
   const applyFactChunk = async (records: ReplicaRecord[]): Promise<void> => {
@@ -862,7 +974,10 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
       nextCursor: null,
       zone: DEFAULT_TADA_ZONE,
     })
-    invalidateReadQueries()
+    // F1: the walk-end invalidation rides the same coalescer — it flushes in
+    // the guaranteed final flush (walk end or abnormal exit, sessionPull's
+    // finally), delivering the end apply's emit + this invalidation together.
+    walkFlush.invalidate()
     // Stamp AFTER the completed walk + apply: a killed walk (or a failed
     // apply) leaves the previous stamps, so the next trigger walks again.
     // P4: the per-plane cursors are the PRE-WALK seq harvest — measured
@@ -931,7 +1046,8 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
         nextCursor: null,
         zone: DEFAULT_TADA_ZONE,
       })
-      if (changed) invalidateReadQueries()
+      // F1: rides the walk coalescer — flushed with the walk's final flush.
+      if (changed) walkFlush.invalidate()
     }
     // Vanished facts: their days re-project from the replica's current fact
     // journal — the appkit walk already deleted those rows there, so the
@@ -963,7 +1079,8 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
           nextCursor: null,
           zone: DEFAULT_TADA_ZONE,
         })
-        if (changed) invalidateReadQueries()
+        // F1: rides the walk coalescer — flushed with the walk's final flush.
+        if (changed) walkFlush.invalidate()
       }
     }
     // Stamp the per-plane cursors (condition b — an empty delta examined
@@ -989,6 +1106,13 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     }
   }
 
+  // F1 walk scope: every emit from here on (chip raises, chunk applies,
+  // walk-end applies, the progress clear) is suppressed and delivered
+  // through the coalescer's ≤4 Hz flushes; the finally guarantees the final
+  // flush on success AND on abnormal exit. Outside this scope nothing
+  // coalesces.
+  const walkFlush = createWalkFlushCoalescer()
+  localStore.beginCoalescedEmits(walkFlush.schedule)
   try {
     // BUILD-CHANGE INVALIDATION (before both liveness gates): a boot on a
     // different build than the one that completed the last walk force-walks
@@ -1114,6 +1238,12 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     // state must not outlive it. The existing flushSessionLane catch keeps
     // the error posture; the next tick re-walks.
     localStore.setWalkProgress(null)
+    // F1: the guaranteed final flush — walk end AND abnormal exit deliver
+    // every suppressed emit (chip clear included) + any pending invalidation
+    // as one wave; endCoalescedEmits then closes the suppression scope
+    // (backstopping any emit that raced between).
+    walkFlush.flushNow()
+    localStore.endCoalescedEmits()
   }
 }
 

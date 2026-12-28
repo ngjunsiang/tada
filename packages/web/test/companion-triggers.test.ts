@@ -352,17 +352,6 @@ function lastStream(): FakeSSE {
   return FakeSSE.instances[FakeSSE.instances.length - 1]
 }
 
-/** Poll until the /mg POST count stops moving (pull settled). */
-async function waitForQuiet(mgCalls: unknown[]): Promise<void> {
-  await vi.waitFor(() => expect(mgCalls.length).toBeGreaterThan(0))
-  let stable = mgCalls.length
-  for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 40))
-    if (mgCalls.length === stable) return
-    stable = mgCalls.length
-  }
-}
-
 describe('P6 entity-change push lane', () => {
   it('subscribes /mg/events for the P6 vocabulary; teardown closes the stream', () => {
     stubSSE()
@@ -381,33 +370,49 @@ describe('P6 entity-change push lane', () => {
     expect(source.closed).toBe(true)
   })
 
-  it('a notification triggers exactly one pull; a 6-event burst costs exactly one tick more than a lone event (no storm)', async () => {
+  it('a burst of notifications coalesces into ONE trailing pull (~3 s debounce); a manual pull during the window runs immediately; teardown cancels the armed pull', async () => {
     stubSSE()
-    const { fetchMock, mgCalls } = mgMock()
+    const { fetchMock, mgCalls, urls } = mgMock()
     vi.stubGlobal('fetch', fetchMock)
 
+    // Fake timers FIRST so the debounce timer lands on the fake clock. One
+    // health fetch per pull cycle (webappPull re-probes the flip flag) is
+    // the pull counter.
+    vi.useFakeTimers()
     stopTriggers = wireCompanionTriggers()
 
-    // One notification → one pull (the lane's flush + convergence pull).
-    lastStream().emit('entity_changed', JSON.stringify({ changes: [{ uuid: 'a', seq: 1 }] }))
-    await waitForQuiet(mgCalls)
-    const afterOne = mgCalls.length
-
-    // Six notifications in a burst → still exactly ONE pull more than the
-    // lone event (the burst's first event starts the pull; the rest join
-    // the same single-flight).
-    for (const seq of [2, 3, 4, 5, 6, 7]) {
-      lastStream().emit('fact_changed', JSON.stringify({ changes: [{ uuid: `f${seq}`, seq }] }))
+    // Three rapid notifications: ZERO immediate fetches — the first event
+    // arms the trailing window, the rest are absorbed by the armed timer.
+    for (const seq of [1, 2, 3]) {
+      lastStream().emit('entity_changed', JSON.stringify({ changes: [{ uuid: `e${seq}`, seq }] }))
     }
-    await waitForQuiet(mgCalls)
-    const afterBurst = mgCalls.length
+    expect(fetchMock).not.toHaveBeenCalled()
 
-    // And one more lone event prices the warm tick.
+    // Crossing the window: exactly ONE pull cycle for the whole burst (the
+    // coalesced events are covered by the pull's own probes).
+    await vi.advanceTimersByTimeAsync(3_500)
+    expect(urls.filter((u) => u === '/-/health')).toHaveLength(1)
+    expect(mgCalls.length).toBeGreaterThan(0)
+
+    // A manual pull during a NEW window runs immediately, unaffected by the
+    // debounce — and the event's armed pull still lands AFTER it (never
+    // lost, just deferred past the window).
     lastStream().emit('entity_changed', JSON.stringify({ changes: [{ uuid: 'z', seq: 8 }] }))
-    await waitForQuiet(mgCalls)
-    const warmTick = mgCalls.length - afterBurst
-    expect(warmTick).toBeGreaterThan(0)
-    expect(afterBurst - afterOne).toBe(warmTick)
+    const healthBefore = urls.filter((u) => u === '/-/health').length
+    const manual = pullCompanion({ reason: 'manual' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    await manual
+    const afterManual = urls.filter((u) => u === '/-/health').length
+    expect(afterManual).toBe(healthBefore + 1) // immediate — no 3 s wait
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(urls.filter((u) => u === '/-/health')).toHaveLength(afterManual + 1) // the armed pull landed
+
+    // Teardown cancels the armed pull — a wake after stop() is a no-op.
+    stopTriggers?.()
+    stopTriggers = null
+    lastStream().emit('entity_changed', JSON.stringify({ changes: [{ uuid: 'q', seq: 9 }] }))
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(urls.filter((u) => u === '/-/health')).toHaveLength(afterManual + 1)
   })
 
   it("reason 'push' pulls ungated (SaveData on — the server said it changed)", async () => {

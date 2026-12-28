@@ -174,6 +174,18 @@ export async function idbDeleteSeries(uids: string[]): Promise<void> {
   await txDone(tx)
 }
 
+/** Delete snapshot rows by DATE (F3, tada#3: replace-on-full deletes only
+ *  stale∖incoming days — the incoming days are rewritten by the put phase
+ *  anyway; the old idbClearSnapshots churned every row). */
+export async function idbDeleteSnapshots(dates: string[]): Promise<void> {
+  if (dates.length === 0) return
+  const db = await getDb()
+  const tx = db.transaction('snapshots', 'readwrite')
+  const store = tx.objectStore('snapshots')
+  for (const date of dates) store.delete(date)
+  await txDone(tx)
+}
+
 export async function idbClearAllData(): Promise<void> {
   const db = await getDb()
   const tx = db.transaction(['items', 'series', 'snapshots', 'meta'], 'readwrite')

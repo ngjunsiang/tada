@@ -21,7 +21,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
 import { setWebappModeForTests } from '../src/lib/base.js'
-import { resetSessionLane, sessionLane, sessionPull } from '../src/lib/session-lane.js'
+import { resetSessionLane, sessionLane, sessionPull, setWalkFlushWindowForTests } from '../src/lib/session-lane.js'
 import { queryLocal, resetSyncEngine } from '../src/lib/sync-engine.js'
 import { localStore } from '../src/lib/sync-store.js'
 import { freshReplica, pinClock } from './replica.js'
@@ -164,6 +164,10 @@ function collectWalkProgress(): { seen: Array<unknown>; unsub: () => void } {
 }
 
 beforeEach(async () => {
+  // F1 (tada#3): this file pins PER-CHUNK chip observability with real
+  // timers — run the walk coalescer in its synchronous per-chunk mode (the
+  // coalesced cadence itself is pinned by session-pull-coalesce.test.ts).
+  setWalkFlushWindowForTests(0)
   setWebappModeForTests(true)
   resetSyncEngine()
   resetSessionLane()

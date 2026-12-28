@@ -230,3 +230,53 @@ describe('quick-add launch speed + keyboard (§10.70)', () => {
     expect((screen.getByLabelText('new floating item') as HTMLInputElement).value).toBe('')
   })
 })
+
+describe('quick-add draft persistence debounce (F4, tada#3 — §10.70 survival unchanged)', () => {
+  it('rapid title changes persist ONE write after the ~300 ms gap — not one per keystroke', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    try {
+      render(withClient(<App />))
+      act(() => openAddFloating())
+      await screen.findByRole('dialog', { name: 'add floating item' })
+      setItem.mockClear()
+      const input = screen.getByLabelText('new floating item')
+      fireEvent.change(input, { target: { value: 'q' } })
+      fireEvent.change(input, { target: { value: 'qu' } })
+      fireEvent.change(input, { target: { value: 'qui' } })
+      // Nothing persisted while typing — the per-keystroke sync I/O is gone.
+      expect(setItem).not.toHaveBeenCalled()
+      // Crossing the gap: exactly one write, carrying the LATEST draft.
+      await vi.waitFor(() => expect(setItem).toHaveBeenCalledTimes(1))
+      expect(localStorage.getItem('tada-add-draft')).toBe('qui')
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+
+  it('an unmount inside the debounce window persists the latest draft (the reload lane)', async () => {
+    const { unmount } = render(withClient(<App />))
+    act(() => openAddFloating())
+    await screen.findByRole('dialog', { name: 'add floating item' })
+    fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'typed and closed fast' } })
+    unmount() // inside the 300 ms window — the debounce never fired
+    expect(localStorage.getItem('tada-add-draft')).toBe('typed and closed fast')
+  })
+
+  it('an explicit close discards — the unmount flush never resurrects the discarded draft', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem')
+    try {
+      const { unmount } = render(withClient(<App />))
+      act(() => openAddFloating())
+      await screen.findByRole('dialog', { name: 'add floating item' })
+      fireEvent.change(screen.getByLabelText('new floating item'), { target: { value: 'to be discarded' } })
+      fireEvent.click(screen.getByRole('button', { name: 'close add view' }))
+      await waitFor(() => expect(dialog()).toBeNull())
+      setItem.mockClear()
+      unmount() // even an unmount after the close must not re-write the draft
+      expect(setItem).not.toHaveBeenCalled()
+      expect(localStorage.getItem('tada-add-draft')).toBeNull()
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+})
