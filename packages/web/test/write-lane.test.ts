@@ -194,6 +194,24 @@ describe('refreshWriteLaneFlag — boot + comeback probe', () => {
     expect(await refreshWriteLaneFlag()).toBe(true) // previous verdict stands
   })
 
+  it('OF-41: a non-ok probe (a CF 530 error page) keeps the previous verdict — it never un-sets a live flag', async () => {
+    const { fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', fetchMock)
+    await refreshWriteLaneFlag() // booted online: the flag settled true
+    // the origin drops behind Cloudflare: the probe "succeeds" with an error page
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(530, '<html>cloudflare error</html>')))
+    expect(await refreshWriteLaneFlag()).toBe(true) // transport failure, not an un-advertisement
+    expect(getWriteLaneState()).toEqual({ active: true, ready: true })
+    expect(localStorage.getItem(LANE_SEEN_ACTIVE_KEY)).toBe('1') // marker untouched
+  })
+
+  it('OF-41: a non-ok probe on a fresh profile still settles ready with active=false (fail-closed viewer)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(530, '<html>cloudflare error</html>')))
+    expect(await refreshWriteLaneFlag()).toBe(false)
+    expect(getWriteLaneState()).toEqual({ active: false, ready: true })
+    expect(writeLaneActive()).toBe(false) // no marker → the safe default holds
+  })
+
   it('non-webapp builds never probe (no platform origin)', async () => {
     setWebappModeForTests(false)
     const fetchMock = vi.fn()

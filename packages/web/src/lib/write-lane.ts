@@ -121,15 +121,24 @@ export function writeLaneFromHealth(body: unknown): boolean {
   return (tada as { write_lane?: unknown }).write_lane === true
 }
 
-/** One /-/health probe; settles the flag and returns it. Network/shape
- *  failures keep the previous value (default false) and still mark ready —
- *  the viewer posture is the safe default. Webapp-mode only; PWA/Electron
- *  builds never probe (no platform origin). */
+/** One /-/health probe; settles the flag and returns it. Transport failures
+ *  keep the previous value (default false) and still mark ready — the viewer
+ *  posture is the safe default. A transport failure is BOTH a thrown fetch
+ *  AND a non-ok response (OF-41): a Cloudflare 530/502 error page when the
+ *  origin is down arrives as a successful fetch of an error page — reading
+ *  it as "the platform un-advertised the lane" would un-set a live flag
+ *  mid-session. Only a 200 settles a verdict: flag present → lane, flag
+ *  absent → viewer (the deliberate operator un-flip). Webapp-mode only;
+ *  PWA/Electron builds never probe (no platform origin). */
 export async function refreshWriteLaneFlag(): Promise<boolean> {
   if (!isWebappMode()) return false
   try {
     const res = await fetch(HEALTH_PATH, { credentials: 'same-origin', cache: 'no-store' })
-    const body = res.ok ? ((await res.json().catch(() => null)) as unknown) : null
+    if (!res.ok) {
+      set({ ready: true }) // OF-41: error page ≠ an advertisement — keep the previous verdict
+      return state.active
+    }
+    const body = (await res.json().catch(() => null)) as unknown
     const active = writeLaneFromHealth(body)
     if (active) persistLaneSeenActive() // OF-29: the verdict survives the next cold boot
     set({ active, ready: true })
