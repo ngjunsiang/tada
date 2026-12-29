@@ -74,7 +74,11 @@ function makePlatformWire(opts: { health?: unknown; failDrain?: boolean } = {}):
       const results = records.map((r) => ({
         internal_uuid: r.internal_uuid,
         status: 'mapped',
-        global_uuid: r.type === 'Event' || r.type === 'Note' ? `soil_${r.internal_uuid.slice(0, 8)}` : `core_${r.internal_uuid.slice(0, 8)}`,
+        // fact-lane records (Event/Note facts + the tada#7 Relation retarget) mint soil_ globals
+        global_uuid:
+          r.type === 'Event' || r.type === 'Note' || r.type === 'Relation'
+            ? `soil_${r.internal_uuid.slice(0, 8)}`
+            : `core_${r.internal_uuid.slice(0, 8)}`,
       }))
       // the drain wire answers the BARE {batch_id, results} report (api/handlers/drain.py)
       return jsonResponse(200, { batch_id: body.batch_id, results })
@@ -657,6 +661,228 @@ describe('translateMutation — the drain-wire shapes', () => {
       { type: 'done', item: makeItem({ uid: pendingUid }), snapshotDate: '2026-12-15', alreadyDone: false, materialized: false },
     )
     expect(pendingEffects[0].records[0].internal_uuid).toBe(pendingUid)
+  })
+})
+
+// ============================================================================
+// The live-note carrier (tada#7): the note-head read idioms, the
+// mint/supersede decider on the create/edit paths, the live-head conversion
+// (Event half only + retarget), and the wire-order pins (contract §4d/§7).
+// ============================================================================
+
+describe('the live-note carrier — translation (tada#7)', () => {
+  const NUID = 'abcd1234-4d5a-4e6f-8000-000000000001' // makeItem()'s default uid
+
+  /** One drained note-head row in the session replica (edge-idiom shaped by
+   *  default; `over` reshapes it). */
+  async function seedNoteHead(over: Partial<ReplicaRecord> = {}): Promise<void> {
+    const { outbox } = sessionLane()
+    const storage = (outbox as unknown as { storage: import('@memogarden/appkit').SessionStorageAdapter }).storage
+    await storage.putReplicaRecord({
+      uuid: 'soil_livehead1',
+      kind: 'fact',
+      type: 'Note',
+      data: { description: 'old text' },
+      metadata: { source: 'tada', task_source_id: NUID, note_version: 1 },
+      relations: [{ relation_type: 'contained_by', target: `core_${NUID}` }],
+      created_at: null,
+      updated_at: null,
+      ...over,
+    })
+  }
+
+  it('edit with no head + notes: mints v1 — entity-ref target (pending internal uid), target_type entity', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem({ notes: 'brand new' })
+    await freshReplica({ items: [item] })
+    const effects = await translateMutation('edit', { ref: item.uid, notes: 'brand new' }, [], {
+      type: 'item',
+      item,
+    })
+    expect(effects.length).toBe(2) // the full-mirror amend + the mint
+    expect(effects[1]!.kind).toBe('fact-op')
+    expect(effects[1]!.records[0]).toMatchObject({
+      internal_uuid: `${item.uid}::note`,
+      type: 'Note',
+      op: 'create',
+    })
+    const payload = effects[1]!.records[0]!.payload as Record<string, unknown>
+    expect(payload['metadata']).toEqual({ source: 'tada', task_source_id: item.uid, note_version: 1 })
+    expect(payload['relations']).toEqual([
+      { relation_type: 'contained_by', target: item.uid, target_type: 'entity' },
+    ])
+    expect(payload).not.toHaveProperty('supersedes')
+  })
+
+  it('edit when the head text equals the trimmed notes: NO note effect', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem({ notes: 'old text' })
+    await freshReplica({ items: [item] })
+    await seedNoteHead()
+    const effects = await translateMutation('edit', { ref: item.uid, notes: 'old text' }, [], {
+      type: 'item',
+      item,
+    })
+    expect(effects.length).toBe(1) // the amend only
+    expect(effects[0]!.kind).toBe('entity-edit')
+  })
+
+  it('edit when the head differs: supersede + mint v2 carrying supersedes = the head uuid', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem({ notes: 'new text' })
+    await freshReplica({ items: [item] })
+    await seedNoteHead()
+    const effects = await translateMutation('edit', { ref: item.uid, notes: 'new text' }, [], {
+      type: 'item',
+      item,
+    })
+    expect(effects.length).toBe(2)
+    const record = effects[1]!.records[0]!
+    expect(record.internal_uuid).toBe(`${item.uid}::note::v2`)
+    const payload = record.payload as Record<string, unknown>
+    expect(payload['supersedes']).toBe('soil_livehead1') // the head's replica uuid (drained)
+    expect(payload['metadata']).toMatchObject({ task_source_id: item.uid, note_version: 2 })
+    expect(payload['data']).toEqual({ description: 'new text' })
+  })
+
+  it('edit with notes cleared: supersede + mint an EMPTY v2 (P2)', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem() // no notes locally
+    await freshReplica({ items: [item] })
+    await seedNoteHead()
+    const effects = await translateMutation('edit', { ref: item.uid, title: 'renamed' }, [], {
+      type: 'item',
+      item,
+    })
+    expect(effects.length).toBe(2)
+    const record = effects[1]!.records[0]!
+    expect(record.internal_uuid).toBe(`${item.uid}::note::v2`)
+    const payload = record.payload as Record<string, unknown>
+    expect(payload['data']).toEqual({ description: '' })
+    expect(payload['supersedes']).toBe('soil_livehead1')
+  })
+
+  it('create with notes: entity create + v1 mint naming the pending internal uid', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    wire.queryAnswers.push({ ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    const { result } = await queueMutation({ op: 'add', args: { title: 'capture', notes: 'with prose' } })
+    const item = (result as { item: { uid: string } }).item
+    const pending = await sessionLane().outbox.pending()
+    expect(pending.map((e) => e.kind)).toEqual(['entity-create', 'fact-op'])
+    const record = pending[1]!.records[0]!
+    expect(record.internal_uuid).toBe(`${item.uid}::note`)
+    // no replica row yet → the parent is the pending internal uid (the same
+    // flush topo-orders the create first)
+    expect((record.payload as Record<string, unknown>)['relations']).toEqual([
+      { relation_type: 'contained_by', target: item.uid, target_type: 'entity' },
+    ])
+  })
+
+  it('done with a non-blank live head: Event half ONLY + retarget + retire (contract §7)', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem()
+    await freshReplica({ items: [item] })
+    await seedNoteHead({ data: { description: 'the live head' } })
+    pinClock('2026-12-15T10:00')
+    await localStore.memory.appendSnapshotEntries('2026-12-15', [
+      { uid: item.uid, kind: 'task', title: item.title, outcome: 'done', at: '2026-12-15T10:00', tags: [], notes: 'snapshot notes' },
+    ], 'Asia/Singapore')
+    const effects = await translateMutation('done', { ref: item.uid }, [], {
+      type: 'done',
+      item,
+      snapshotDate: '2026-12-15',
+      alreadyDone: false,
+      materialized: false,
+    })
+    expect(effects.map((e) => e.kind)).toEqual(['fact-pair', 'fact-op', 'entity-retire'])
+    expect(effects[0]!.records.length).toBe(1) // the Note half is SHED — the head holds the prose
+    const retarget = effects[1]!.records[0]!
+    expect(retarget.type).toBe('Relation')
+    expect(retarget.op).toBe('retarget')
+    expect(retarget.internal_uuid).toBe(`${item.uid}::2026-12-15::note::retarget`)
+    expect(retarget.payload).toEqual({
+      relation_type: 'contained_by',
+      source: 'soil_livehead1', // the head's ref
+      from_target: item.uid, // no replica row → the pending internal uid
+      to_target: `${item.uid}::2026-12-15`, // the Event's internal uuid (same batch)
+    })
+  })
+
+  it('done with a blank head: today’s pair — Note half iff local notes non-blank, no retarget (P2)', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem()
+    await freshReplica({ items: [item] })
+    await seedNoteHead({
+      data: { description: '' },
+      metadata: { source: 'tada', task_source_id: NUID, note_version: 2 },
+    })
+    pinClock('2026-12-15T10:00')
+    await localStore.memory.appendSnapshotEntries('2026-12-15', [
+      { uid: item.uid, kind: 'task', title: item.title, outcome: 'done', at: '2026-12-15T10:00', tags: [], notes: 'snapshot notes' },
+    ], 'Asia/Singapore')
+    const effects = await translateMutation('done', { ref: item.uid }, [], {
+      type: 'done',
+      item,
+      snapshotDate: '2026-12-15',
+      alreadyDone: false,
+      materialized: false,
+    })
+    expect(effects.map((e) => e.kind)).toEqual(['fact-pair', 'entity-retire'])
+    expect(effects[0]!.records.length).toBe(2) // Event + Note, byte-identical behavior
+    expect((effects[0]!.records[1]!.payload as Record<string, unknown>)['data']).toEqual({
+      description: 'snapshot notes',
+    })
+    expect(effects.some((e) => e.records.some((r) => r.type === 'Relation'))).toBe(false)
+  })
+
+  it('the conversion batch on the WIRE: the pending note mint precedes its retarget; the retire stays LAST (contract §4d)', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    const item = makeItem()
+    await freshReplica({ items: [item] })
+    pinClock('2026-12-15T10:00')
+    // offline: edit the notes (mints the live-note head), then done, then
+    // reconnect — ONE flush carries the whole conversion batch (online
+    // mutations would auto-flush the edit ahead of the done)
+    setOnLine(false)
+    await queueMutation({ op: 'edit', args: { ref: item.uid, notes: 'edited offline' } })
+    await queueMutation({ op: 'done', args: { ref: item.uid } })
+    setOnLine(true)
+    await flushSessionLane()
+    expect(wire.drainBodies.length).toBe(1)
+    const records = wire.drainBodies[0]['records'] as Array<{
+      type: string
+      op: string
+      internal_uuid: string
+      payload?: Record<string, unknown>
+    }>
+    // the effects-array order holds in the journal (the note mint's entry
+    // precedes the pair's), and the wire topo-orders Event → note →
+    // retarget with the stamped retire LAST
+    const journal = await sessionLane().outbox.entries()
+    expect(journal.map((e) => e.records[0]!.internal_uuid)).toEqual([
+      item.uid, // the amend
+      `${item.uid}::note`, // the pending note mint
+      `${item.uid}::2026-12-15`, // the Event
+      `${item.uid}::2026-12-15::note::retarget`,
+      item.uid, // the retire
+    ])
+    expect(records.map((r) => `${r.type}:${r.op}`)).toEqual([
+      'Task:amend',
+      'Event:create',
+      'Note:create',
+      'Relation:retarget',
+      'Task:retire',
+    ])
+    const retarget = records[3]!
+    expect((retarget.payload as Record<string, unknown>)['source']).toBe(`${item.uid}::note`)
+    expect((retarget.payload as Record<string, unknown>)['to_target']).toBe(`${item.uid}::2026-12-15`)
+    // the pair shed its Note half (the head's fact holds the prose)
+    expect(records.filter((r) => r.type === 'Note').length).toBe(1)
   })
 })
 

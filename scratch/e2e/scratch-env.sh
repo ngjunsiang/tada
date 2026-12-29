@@ -1,0 +1,15 @@
+export MEMOGARDEN_CONFIG=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/config.toml
+export MEMOGARDEN_DATA_DIR=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/data
+export MEMOGARDEN_CONFIG_DIR=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/config
+export MEMOGARDEN_IDENTITY_DIR=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/identity
+export MEMOGARDEN_TLS_DIR=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/tls
+export MEMOGARDEN_APPS_DIR=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/apps
+export MEMOGARDEN_CORE_DB=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/data/core.db
+export MEMOGARDEN_SOIL_DB=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/data/soil.db
+export MEMOGARDEN_LOG_DIR=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/logs
+export MEMOGARDEN_PID_FILE=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/gunicorn.pid
+export MEMOGARDEN_ACCESS_LOG=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/logs/access.log
+export MEMOGARDEN_ERROR_LOG=/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e/logs/error.log
+export MEMOGARDEN_BIND=127.0.0.1:7461
+export MEMOGARDEN_IDENTITY_MODE=none
+export MEMOGARDEN_VERB=run

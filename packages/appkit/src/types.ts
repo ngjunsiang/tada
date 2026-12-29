@@ -50,7 +50,9 @@ export type RemapTable = Record<string, string>
 // Drain (§7)
 // ============================================================================
 
-export type DrainOp = 'create' | 'amend' | 'retire'
+/** `retarget` rides the tada#7 notes carrier (contract §4c): the fact-lane
+ *  `Relation` record that moves a note's `contained_by` edge. */
+export type DrainOp = 'create' | 'amend' | 'retire' | 'retarget'
 export type DrainRecordStatus = 'mapped' | 'duplicate' | 'deferred' | 'rejected'
 
 /** One record on the drain wire (`POST /mg/drain`, §7.3). */
@@ -94,7 +96,15 @@ export interface FactDrainRecord {
     data: Record<string, unknown>
     metadata?: Record<string, unknown>
     canonical_at?: string
-    relations?: Array<{ relation_type: string; target: string }>
+    /**
+     * `target_type` rides the tada#7 notes carrier (contract §4a): `'item'`
+     * is the default (today's behavior, byte-identical — fact-pair edges);
+     * `'entity'` names a parent ENTITY (a live note's `contained_by` → its
+     * Task, the W1 item→entity grammar).
+     */
+    relations?: Array<{ relation_type: string; target: string; target_type?: 'item' | 'entity' }>
+    /** tada#7 (contract §4b): the previous head's ref when this mint supersedes it. */
+    supersedes?: string
   }
 }
 

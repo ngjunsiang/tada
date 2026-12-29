@@ -37,16 +37,21 @@ export {
   buildCreateEffect,
   buildEditEffect,
   buildFactPairEffect,
+  buildLiveNoteEffect,
+  buildRetargetEffect,
   buildRetireEffect,
   eventInternalUuid,
+  liveNoteInternalUuid,
   noteInternalUuid,
 } from './outbox.js'
 export type {
   CreateEffectInput,
   EditEffectInput,
   FactPairEffectInput,
+  LiveNoteEffectInput,
   OutboxClientOptions,
   RetireEffectInput,
+  RetargetNoteEffectInput,
 } from './outbox.js'
 
 export { InMemorySessionStorage } from './storage-memory.js'

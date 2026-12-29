@@ -31,7 +31,10 @@ import {
   buildCreateEffect,
   buildEditEffect,
   buildFactPairEffect,
+  buildLiveNoteEffect,
+  buildRetargetEffect,
   buildRetireEffect,
+  eventInternalUuid,
   type OutboxEffect,
   type OutboxFlushSummary,
   type ReplicaChunk,
@@ -247,6 +250,10 @@ async function isTemplateRow(uid: string): Promise<boolean> {
  *    unrecoverable direction). An amend would write `status: confirmed`
  *    over a done — the resurrection defect this replaces. alreadyDone
  *    drains nothing: the first done's effect owns the retirement.
+ *    TADA#7 (contract §7): with a non-blank live note head the pair sheds
+ *    its Note half (the head's fact holds the prose) and a RETARGET moves
+ *    the head's edge onto the Event fact; no head → today's pair,
+ *    byte-identical (Note half iff local notes are non-blank).
  *  - `cancel` on a plain item → the cancelled FACT PAIR first, then the
  *    RETIRE (same conversion; the Task schema enum admits no 'cancelled').
  *  - `cancel` on a TEMPLATE → the full-mirror Recurrence amend, whose
@@ -284,6 +291,11 @@ export async function translateMutation(
     if (match) return { targetGlobalUuid: match.uuid, replicaUuid: match.uuid }
     return { clientRef: uid }
   }
+  // The entity ref note edges name (tada#7, contract §4a): the lane's
+  // existing address ladder — the `core_` global when the replica holds the
+  // row, else the pending internal uid (same-batch overlay resolves it).
+  const entityRefOf = async (uid: string, type: string): Promise<string> =>
+    (await addressOf(uid, type)).replicaUuid ?? uid
   const pushEntityEffect = async (uid: string) => {
     const item = await itemOf(uid)
     if (!item) return
@@ -302,11 +314,14 @@ export async function translateMutation(
           clientUpdatedAt: naiveToUtcIso(item.updatedAt, itemZone(item)) ?? undefined,
         }),
       )
-      return
+    } else {
+      effects.push(
+        buildEditEffect(APP_ID, { type, set: payload, ...(await addressOf(uid, type)) }),
+      )
     }
-    effects.push(
-      buildEditEffect(APP_ID, { type, set: payload, ...(await addressOf(uid, type)) }),
-    )
+    // The notes carrier (tada#7): prose never rides the entity payload —
+    // decide the live-note mint/supersede against the fact head (contract §6).
+    effects.push(...(await noteEffectsFor(item, await entityRefOf(uid, type))))
   }
   // The retire effect for a done/cancelled row: same addressing ladder,
   // empty payload — the server resolves the target and supersedes it.
@@ -342,8 +357,29 @@ export async function translateMutation(
     const day = result.snapshotDate
     if (typeof day !== 'string') return
     if (op === 'done' && result.alreadyDone) return
-    const pair = await factPairForEntry(result.item?.uid, day, result.item)
-    if (pair) effects.push(pair)
+    const uid = result.item?.uid
+    if (!uid) return
+    // tada#7 (contract §7): a NON-BLANK live head converts WITHOUT a Note
+    // half — the prose already lives in the head's fact — plus a RETARGET
+    // of the head's edge onto the Event fact (P3's done-phase grammar,
+    // item→item, so the done read resolves the retargeted note through
+    // idiom 1 unchanged). A blank head reads as "no notes" (P2): today's
+    // pair, byte-identical.
+    const head = await noteHeadRowFor(uid)
+    const headText = head === null ? undefined : noteTextOf(head)
+    const pair = await factPairForEntry(uid, day, result.item, headText === undefined)
+    if (!pair) return
+    effects.push(pair)
+    if (head === null || headText === undefined) return
+    effects.push(
+      buildRetargetEffect(APP_ID, {
+        uid,
+        day,
+        source: head.uuid,
+        fromTarget: await entityRefOf(uid, 'Task'),
+        toTarget: eventInternalUuid(uid, day),
+      }),
+    )
   }
 
   if (op === 'done') {
@@ -379,11 +415,17 @@ export async function translateMutation(
  *  in the importer's metadata key style (translate.py: metadata.follows_from
  *  / metadata.recurrence_of, present only when the source item carries
  *  them; a series occurrence's recurrence_of is its template uid — the same
- *  value the entity payload's recurrence_of field uses). */
+ *  value the entity payload's recurrence_of field uses).
+ *
+ *  `withNoteHalf=false` is the tada#7 live-head conversion (contract §7):
+ *  the prose already lives in the head's fact, so minting a Note half here
+ *  would duplicate it — the caller retargets the head's edge onto the Event
+ *  instead. */
 async function factPairForEntry(
   uid: string | undefined,
   day: string,
-  item?: Item | undefined,
+  item: Item | undefined,
+  withNoteHalf = true,
 ): Promise<OutboxEffect | null> {
   if (!uid) return null
   const snap = await localStore.memory.getSnapshot(day)
@@ -416,7 +458,7 @@ async function factPairForEntry(
     // (metadata.source + metadata.day are builder-owned); the chain links
     // join them when the completed item carries them.
     event: { data, metadata: { status, resolved_at: resolvedAt, ...links }, canonical_at: canonicalAt },
-    ...(notes.trim()
+    ...(withNoteHalf && notes.trim()
       ? { note: { data: { description: notes }, metadata: { task_source_id: entry.uid }, canonical_at: canonicalAt } }
       : {}),
   })
@@ -441,6 +483,111 @@ function endsAtUtcIso(startNaive: string, duration: string, zone: string): strin
     (m[3] ? Number(m[3]) * 60_000 : 0) +
     (m[4] ? Number(m[4]) * 1_000 : 0)
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, '+00:00')
+}
+
+// ============================================================================
+// The live-note head (tada#7 notes carrier, contract §6): a live item's
+// notes read from the replica's Note FACTS — the entity never carries prose
+// (mg.ts adapter; task.yaml:157), so the fact head is the only source.
+// ============================================================================
+
+/** The head candidate's note_version (missing = 0 — done-phase notes carry
+ *  none and lose to any live version). */
+function noteVersionOf(row: ReplicaRecord): number {
+  const version = row.metadata?.['note_version']
+  return typeof version === 'number' && Number.isFinite(version) ? version : 0
+}
+
+/** The row's note text, trimmed; undefined for a blank/absent description
+ *  (P2: a blank head reads as "no notes"). */
+function noteTextOf(row: ReplicaRecord): string | undefined {
+  const description = row.data['description']
+  if (typeof description !== 'string') return undefined
+  const trimmed = description.trim()
+  return trimmed === '' ? undefined : trimmed
+}
+
+/** The head ROW under `uid` (contract §6): the highest-`note_version`
+ *  replica Note row matching the edge idiom (`contained_by` → the item's
+ *  `core_` ref) or the metadata idiom (`metadata.task_source_id === uid`).
+ *  The replica can briefly hold a superseded lower version (optimistic
+ *  window, pre-prune) — never assume a single candidate; equal versions
+ *  break deterministically on (updated_at, uuid). */
+export function noteHeadRowFromRows(rows: ReplicaRecord[], uid: string): ReplicaRecord | null {
+  const entityRef = `core_${uid}`
+  let head: ReplicaRecord | null = null
+  for (const row of rows) {
+    if (row.kind !== 'fact' || row.type !== 'Note') continue
+    const byEdge = row.relations?.some((e) => e.relation_type === 'contained_by' && e.target === entityRef) ?? false
+    const byMeta = row.metadata?.['task_source_id'] === uid
+    if (!byEdge && !byMeta) continue
+    if (
+      head === null ||
+      noteVersionOf(row) > noteVersionOf(head) ||
+      (noteVersionOf(row) === noteVersionOf(head) &&
+        `${row.updated_at ?? ''}${row.uuid}` > `${head.updated_at ?? ''}${head.uuid}`)
+    ) {
+      head = row
+    }
+  }
+  return head
+}
+
+/** The head's text under `uid` from rows in hand (the pull seam), or
+ *  undefined when there is none (contract §6). */
+export function notesHeadFromRows(rows: ReplicaRecord[], uid: string): string | undefined {
+  const head = noteHeadRowFromRows(rows, uid)
+  return head === null ? undefined : noteTextOf(head)
+}
+
+/** The head row from the live replica. */
+async function noteHeadRowFor(uid: string): Promise<ReplicaRecord | null> {
+  const { replica } = sessionLane()
+  return noteHeadRowFromRows(await replica.all(), uid)
+}
+
+/** The head's text from the live replica — the standalone read. */
+export async function notesHeadFor(uid: string): Promise<string | undefined> {
+  const head = await noteHeadRowFor(uid)
+  return head === null ? undefined : noteTextOf(head)
+}
+
+/**
+ * The note-effect decider (tada#7, contract §6/§7 — spec B6): one live-note
+ * effect (or none) for an entity whose notes may have changed. Generic over
+ * Task and Recurrence — both drain as entities. No head + non-blank notes →
+ * mint v1; head text equals the trimmed notes → NO effect; head differs →
+ * supersede + mint v(N+1) carrying `supersedes` = the head's ref (its
+ * replica uuid — the `soil_` global when drained, else the pending internal
+ * uuid); notes cleared → supersede + mint an EMPTY successor (P2). Runs at
+ * BOTH the create path and the edit path (and the template's end stamp,
+ * which is an edit-path call).
+ */
+async function noteEffectsFor(item: Item, entityRef: string): Promise<OutboxEffect[]> {
+  const notes = (item.notes ?? '').trim()
+  const head = await noteHeadRowFor(item.uid)
+  if (head === null) {
+    if (notes === '') return []
+    return [buildLiveNoteEffect(APP_ID, { uid: item.uid, version: 1, description: notes, target: entityRef })]
+  }
+  if (noteTextOf(head) === notes) return []
+  return [
+    buildLiveNoteEffect(APP_ID, {
+      uid: item.uid,
+      version: noteVersionOf(head) + 1,
+      description: notes,
+      target: entityRef,
+      supersedes: head.uuid,
+    }),
+  ]
+}
+
+/** C9 (tada#7): a projected live Item with `notes` from the fact head
+ *  (contract §6) — undefined stays absent (blank head → no notes; the
+ *  whole-row replace semantics of applySyncPull drop a stale key). */
+function withFactNotes(item: Item, noteRows: ReplicaRecord[]): Item {
+  const notes = notesHeadFromRows(noteRows, item.uid)
+  return notes === undefined ? item : { ...item, notes }
 }
 
 /** Enqueue the translated effects (the durable journal). Public so the sync
@@ -850,14 +997,19 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
   }
 
   const applyEntityChunk = async (type: string, records: ReplicaRecord[]): Promise<void> => {
+    // C9 (tada#7): the fact journal is the only notes source for live rows
+    // (entityToItem never maps prose) — read the head per item against the
+    // journal AS IT STANDS; the walk's converged applies re-project below.
+    const noteRows = (await replica.all()).filter((r) => r.kind === 'fact' && r.type === 'Note')
     const items: Item[] = []
     const series: Item[] = []
     for (const row of records) {
-      const item = type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
+      const projected = type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
       // Degrade-not-fabricate, same as the end apply — non-projectable rows
       // are NOT counted here (the converged end apply recounts from
       // replica.all(); a killed walk never returns an outcome anyway).
-      if (!item) continue
+      if (!projected) continue
+      const item = withFactNotes(projected, noteRows)
       if (type === 'Recurrence') series.push(item)
       else items.push(item)
     }
@@ -961,18 +1113,22 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     chunk.kind === 'entity' ? applyEntityChunk(chunk.type, chunk.records) : applyFactChunk(chunk.records)
 
   /** The completed walk's converged entity projection (the full walk's end
-   *  apply + the delta path's chunk-apply-error heal share it). */
+   *  apply + the delta path's chunk-apply-error heal share it). C9 (tada#7):
+   *  live rows carry the note head from the fact journal (`rows` includes
+   *  facts — the callers pass replica.all()). */
   const projectEntityRows = (rows: ReplicaRecord[]): { items: Item[]; series: Item[]; skipped: number } => {
+    const noteRows = rows.filter((r) => r.kind === 'fact' && r.type === 'Note')
     const items: Item[] = []
     const series: Item[] = []
     let skipped = 0
     for (const row of rows) {
       if (row.kind !== 'entity') continue
-      const item = row.type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
-      if (!item) {
+      const projected = row.type === 'Recurrence' ? entityToTemplate(row) : entityToItem(row)
+      if (!projected) {
         skipped += 1
         continue
       }
+      const item = withFactNotes(projected, noteRows)
       if (row.type === 'Recurrence') series.push(item)
       else items.push(item)
     }
@@ -1098,6 +1254,31 @@ export async function sessionPull(): Promise<SessionPullOutcome> {
     // shared days survive.
     if (summary.deletedFacts.length > 0) {
       await projectAndApplyFacts()
+    }
+    // C9 (tada#7): the delta walk lands ENTITY chunks before the fact
+    // plane, so a same-delta new note head was invisible to
+    // applyEntityChunk's enrichment — re-project the entities against the
+    // CONVERGED journal (full:false; only the touched heads' notes move).
+    if (summary.facts > 0 || summary.deletedFacts.length > 0) {
+      const { items, series } = projectEntityRows(await replica.all())
+      if (items.length > 0 || series.length > 0) {
+        const changed = await localStore.applySyncPull({
+          type: 'sync',
+          full: false,
+          items,
+          series,
+          snapshots: [],
+          deletedItems: [],
+          deletedSeries: [],
+          syncCursor: 0,
+          dbEpoch: 'session-lane',
+          hasMore: false,
+          nextCursor: null,
+          zone: DEFAULT_TADA_ZONE,
+        })
+        // F1: rides the walk coalescer — flushed with the walk's final flush.
+        if (changed) walkFlush.invalidate()
+      }
     }
     // A failed chunk apply (counted into chunkApplyErrors, the walk
     // continued) leaves its rows durable in the replica but unapplied here
