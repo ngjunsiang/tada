@@ -367,7 +367,7 @@ export async function translateMutation(
     // pair, byte-identical.
     const head = await noteHeadRowFor(uid)
     const headText = head === null ? undefined : noteTextOf(head)
-    const pair = await factPairForEntry(uid, day, result.item, headText !== undefined)
+    const pair = await factPairForEntry(uid, day, result.item, headText === undefined)
     if (!pair) return
     effects.push(pair)
     if (head === null || headText === undefined) return
