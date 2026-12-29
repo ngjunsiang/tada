@@ -33,6 +33,28 @@ function relationTargets(payload: Record<string, unknown>): string[] {
   return targets
 }
 
+/**
+ * Every uuid a record REFERENCES (must drain first): the relation targets,
+ * plus the notes-carrier references (tada#7, contract §4d) — a live-note
+ * mint's `supersedes` (the previous head must resolve first: unmapped-old →
+ * server `deferred`) and a retarget's `source` / `to_target` (the moved edge's
+ * endpoints — never its `from_target`, which is only deleted). A reference
+ * outside the batch is NO edge (the server resolver answers deferred or
+ * rejected on its own) — it must not block the sort.
+ */
+function referenceTargets(rec: DrainRecord): string[] {
+  const refs = relationTargets(rec.payload)
+  const supersedes = rec.payload['supersedes']
+  if (typeof supersedes === 'string' && supersedes) refs.push(supersedes)
+  if (rec.op === 'retarget') {
+    for (const key of ['source', 'to_target'] as const) {
+      const value = rec.payload[key]
+      if (typeof value === 'string' && value) refs.push(value)
+    }
+  }
+  return refs
+}
+
 /** True for the `core_`-prefixed global-uuid form (minted only by Core, §6.2). */
 export function isCorePrefixed(uuid: string): boolean {
   return uuid.startsWith('core_')
@@ -68,7 +90,7 @@ export function orderRecordsTopologically(records: DrainRecord[]): DrainRecord[]
     if (!indegree.has(rec.internal_uuid)) indegree.set(rec.internal_uuid, 0)
   }
   for (const rec of records) {
-    for (const target of relationTargets(rec.payload)) {
+    for (const target of referenceTargets(rec)) {
       if (target === rec.internal_uuid) continue // self-relation: no ordering edge
       if (!byUuid.has(target) || isCorePrefixed(target)) continue
       const seen = dependents.get(target) ?? new Set<string>()

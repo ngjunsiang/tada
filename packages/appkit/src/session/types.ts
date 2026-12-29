@@ -308,7 +308,13 @@ export interface SessionStorageAdapter {
 // Outbox (translated effects + journal)
 // ============================================================================
 
-export type OutboxEffectKind = 'entity-create' | 'entity-edit' | 'fact-pair' | 'entity-retire'
+/**
+ * `fact-op` rides the tada#7 notes carrier (contract §4a–§4c): ONE
+ * fact-lane record per effect — a standalone live-note mint (Note/create,
+ * `<uid>::note[::v<N>]`) or a note-edge retarget (Relation/retarget,
+ * `<uid>::<day>::note::retarget`).
+ */
+export type OutboxEffectKind = 'entity-create' | 'entity-edit' | 'fact-pair' | 'entity-retire' | 'fact-op'
 
 /**
  * One translated effect (§5.2): the offline write already expressed in the

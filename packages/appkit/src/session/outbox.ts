@@ -27,6 +27,12 @@
  *   closed payload `{data, metadata?, canonical_at?, relations?}`,
  *   deterministic internal uuids `<uid>::<day>` / `<uid>::<day>::note`, the
  *   Note's `contained_by` relation targeting the Event's internal uuid.
+ * - fact op (tada#7 notes carrier, contract §4a–§4c): ONE fact-lane record —
+ *   a standalone LIVE-note mint (`Note`/create at `<uid>::note[::v<N>]`, P1;
+ *   the `contained_by` edge targets the parent ENTITY with
+ *   `target_type: 'entity'`, and `supersedes` names the previous head) or a
+ *   note-edge retarget (`Relation`/retarget at `<uid>::<day>::note::retarget`,
+ *   moving the head's edge onto the conversion's Event fact).
  *
  * Replay rides the SESSION lane: `POST /mg/drain` with the cookie jar's
  * session (transport injected — appkit sets only `content-type` +
@@ -137,6 +143,23 @@ export function eventInternalUuid(uid: string, day: string): string {
 
 export function noteInternalUuid(uid: string, day: string): string {
   return `${uid}::${day}::note`
+}
+
+/**
+ * The LIVE note's deterministic internal uuid per version (tada#7, P1): v1
+ * is `<uid>::note`, vN (N ≥ 2) appends `::v<N>`. Each version is a DISTINCT
+ * fact — the server keys idempotency on this uuid; the chain semantics ride
+ * `supersedes`, never the uuid (two devices minting the same vN is the
+ * documented P7 duplicate-drop hazard).
+ */
+export function liveNoteInternalUuid(uid: string, version: number): string {
+  if (!Number.isInteger(version) || version < 1) {
+    throw new AppkitError(
+      `live-note version must be an integer ≥ 1, got ${String(version)}`,
+      'invalid_effect',
+    )
+  }
+  return version === 1 ? `${uid}::note` : `${uid}::note::v${version}`
 }
 
 function validateInternalUuid(uuid: string, what: string): string {
@@ -366,6 +389,109 @@ export function buildFactPairEffect(appId: string, input: FactPairEffectInput): 
   }
 }
 
+export interface LiveNoteEffectInput {
+  /** Raw task uid — rides `metadata.task_source_id` (the read idiom, contract §6). */
+  uid: string
+  /** 1-based version: v1 → `<uid>::note`, vN → `<uid>::note::v<N>` (P1). */
+  version: number
+  /** The trimmed description; `''` is the cleared-notes EMPTY successor (P2). */
+  description: string
+  /** The parent entity ref: `core_<uid>` when known, else the internal uid (§4a). */
+  target: string
+  /** The previous head's ref (its `soil_` global, or its internal uuid while pending) when this mint supersedes it (§4b). */
+  supersedes?: string
+}
+
+/**
+ * Live-note effect (tada#7 notes carrier, contract §4a/§4b): ONE Note fact
+ * minting the item's note-head version — `metadata.note_version` (the read
+ * head), `metadata.task_source_id` (the metadata read idiom), the
+ * `contained_by` edge targeting the parent ENTITY with `target_type:
+ * 'entity'` (the W1 item→entity grammar — P3's live phase), and `supersedes`
+ * naming the previous head when this mint replaces it. The optimistic
+ * replica row carries the metadata, so the read idioms resolve before the
+ * api echoes the edge.
+ */
+export function buildLiveNoteEffect(appId: string, input: LiveNoteEffectInput): OutboxEffect {
+  if (typeof input.uid !== 'string' || !input.uid) {
+    throw new AppkitError('live-note uid must be a non-empty string', 'invalid_effect')
+  }
+  if (typeof input.target !== 'string' || !input.target) {
+    throw new AppkitError('live-note target must be a non-empty string', 'invalid_effect')
+  }
+  if (typeof input.description !== 'string') {
+    throw new AppkitError(
+      'live-note description must be a string ("" = the cleared successor, P2)',
+      'invalid_effect',
+    )
+  }
+  const uuid = liveNoteInternalUuid(input.uid, input.version)
+  const payload: Record<string, unknown> = {
+    data: { description: input.description },
+    metadata: { source: appId, task_source_id: input.uid, note_version: input.version },
+    relations: [{ relation_type: 'contained_by', target: input.target, target_type: 'entity' }],
+  }
+  if (input.supersedes !== undefined) payload['supersedes'] = input.supersedes
+  assertNoFactPayloadCollision(uuid, payload, appId)
+  const record: DrainRecord = { internal_uuid: uuid, type: 'Note', op: 'create', payload }
+  return { kind: 'fact-op', idempotencyKeys: [uuid], records: [record], replicaKeys: [uuid] }
+}
+
+export interface RetargetNoteEffectInput {
+  /** Raw task uid — the deterministic retarget identity `<uid>::<day>::note::retarget` (§4c). */
+  uid: string
+  /** The conversion day (YYYY-MM-DD) — the Event fact's uuid suffix. */
+  day: string
+  /** The note head's ref (`soil_` global, or its internal uuid while pending). */
+  source: string
+  /** The entity ref the note's edge currently names (dropped server-side when present, P6). */
+  fromTarget: string
+  /** The Event fact's ref — its internal uuid (same batch, overlay-resolved). */
+  toTarget: string
+}
+
+/**
+ * Retarget effect (tada#7, contract §4c): ONE `Relation` record with
+ * `op:"retarget"` — move the note head's `contained_by` edge from the
+ * converted entity to the Event fact in one server-side soil txn (P6:
+ * delete the from-edge if present + insert the to-edge if absent,
+ * existence-based idempotency — a replay answers `duplicate`). A fact-lane
+ * record: the api routes `Relation` down the fact lane. No replica row is
+ * written or re-keyed — an edge op has no view of its own.
+ */
+export function buildRetargetEffect(appId: string, input: RetargetNoteEffectInput): OutboxEffect {
+  if (typeof input.uid !== 'string' || !input.uid) {
+    throw new AppkitError('retarget uid must be a non-empty string', 'invalid_effect')
+  }
+  if (typeof input.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.day)) {
+    throw new AppkitError(`retarget day must be YYYY-MM-DD, got ${JSON.stringify(input.day)}`, 'invalid_effect')
+  }
+  for (const [what, value] of [
+    ['source', input.source],
+    ['fromTarget', input.fromTarget],
+    ['toTarget', input.toTarget],
+  ] as const) {
+    if (typeof value !== 'string' || !value) {
+      throw new AppkitError(`retarget ${what} must be a non-empty string`, 'invalid_effect')
+    }
+  }
+  const uuid = `${noteInternalUuid(input.uid, input.day)}::retarget`
+  const record: DrainRecord = {
+    internal_uuid: uuid,
+    type: 'Relation',
+    op: 'retarget',
+    payload: {
+      relation_type: 'contained_by',
+      source: input.source,
+      from_target: input.fromTarget,
+      to_target: input.toTarget,
+    },
+  }
+  // No replicaKeys: the edge move rides server-side; the note head's own
+  // replica row (re-keyed by its mint's feedback) is the view.
+  return { kind: 'fact-op', idempotencyKeys: [uuid], records: [record] }
+}
+
 /** Builder-owned metadata: `source` = appId, `day` = input.day; caller conflicts are loud bugs. */
 function pairMetadata(
   appId: string,
@@ -476,7 +602,9 @@ export class OutboxClient {
   private async _enqueue(effect: OutboxEffect): Promise<OutboxJournalEntry> {
     validateEffectShape(effect)
     for (const record of effect.records) {
-      if (isFactRecordType(record.type)) {
+      // fact-op records are fact-lane records even when the type is
+      // `Relation` (contract §4c) — the fact-lane guard owns their payloads.
+      if (isFactRecordType(record.type) || effect.kind === 'fact-op') {
         assertNoFactPayloadCollision(record.internal_uuid, record.payload, this.appId)
       } else {
         assertNoPayloadCollision(record.internal_uuid, record.payload, this.appId)
@@ -549,6 +677,33 @@ export class OutboxClient {
       }
       // No row to merge into (addressing composed without a replica hint
       // and the global row unknown): skip — the replay feedback converges.
+      return touched
+    }
+    if (effect.kind === 'fact-op') {
+      // tada#7 notes carrier: the note mint's optimistic row is fact-shaped
+      // and carries its metadata (task_source_id + note_version) so the read
+      // idioms resolve BEFORE the api echoes the edge (contract §6). The
+      // retarget is an edge op — no replica row; the note's own row is the
+      // view (its key space is untouched by the move).
+      for (const record of effect.records) {
+        if (!isFactRecordType(record.type)) continue
+        const payload = record.payload
+        const row: ReplicaRecord = {
+          uuid: record.internal_uuid,
+          kind: 'fact',
+          type: record.type,
+          data: dataOf(payload),
+          metadata: metadataOf(payload),
+          created_at: record.client_created_at ?? now,
+          updated_at: record.client_updated_at ?? now,
+          ...(typeof payload['canonical_at'] === 'string'
+            ? { canonical_at: payload['canonical_at'] as string }
+            : {}),
+          client_ref: record.internal_uuid,
+        }
+        await this.storage.putReplicaRecord(row)
+        touched.push(row.uuid)
+      }
       return touched
     }
     for (const record of effect.records) {
@@ -765,7 +920,16 @@ export class OutboxClient {
       return touched
     }
 
-    // create / fact-pair: re-key the optimistic row to the minted global.
+    if (entry.kind === 'fact-op' && !isFactRecordType(record.type)) {
+      // A retarget names no row: the edge move lives server-side, and the
+      // note head's replica row is re-keyed by ITS record's feedback.
+      // Synthesizing a Relation row here would grow exactly the junk the
+      // next walk's fact reconciliation would delete.
+      return touched
+    }
+
+    // create / fact-pair / fact-op note mint: re-key the optimistic row to
+    // the minted global.
     const optimisticKey = record.internal_uuid
     if (optimisticKey === globalUuid) return touched // already global-addressed
     const row = await this.storage.getReplicaRecord(optimisticKey)
@@ -935,7 +1099,8 @@ function validateEffectShape(effect: OutboxEffect): void {
     effect.kind !== 'entity-create' &&
     effect.kind !== 'entity-edit' &&
     effect.kind !== 'fact-pair' &&
-    effect.kind !== 'entity-retire'
+    effect.kind !== 'entity-retire' &&
+    effect.kind !== 'fact-op'
   ) {
     throw new AppkitError(`unknown outbox effect kind: ${String(effect.kind)}`, 'invalid_effect')
   }
@@ -952,9 +1117,9 @@ function validateEffectShape(effect: OutboxEffect): void {
     if (typeof record.internal_uuid !== 'string' || !record.internal_uuid) {
       throw new AppkitError('outbox effect record requires internal_uuid', 'invalid_effect')
     }
-    if (record.op !== 'create' && record.op !== 'amend' && record.op !== 'retire') {
+    if (record.op !== 'create' && record.op !== 'amend' && record.op !== 'retire' && record.op !== 'retarget') {
       throw new AppkitError(
-        `outbox effect record op must be create|amend|retire, got ${String(record.op)}`,
+        `outbox effect record op must be create|amend|retire|retarget, got ${String(record.op)}`,
         'invalid_effect',
       )
     }
@@ -982,6 +1147,20 @@ function validateEffectShape(effect: OutboxEffect): void {
     }
     if (effect.records[0].type !== 'Event') {
       throw new AppkitError('fact-pair effect must lead with the Event record', 'invalid_effect')
+    }
+  }
+  if (effect.kind === 'fact-op') {
+    // tada#7 notes carrier: exactly the two contract §4 shapes — a live-note
+    // mint (Note/create) or an edge retarget (Relation/retarget), one record.
+    const shaped =
+      effect.records.length === 1 &&
+      ((effect.records[0]!.op === 'create' && effect.records[0]!.type === 'Note') ||
+        (effect.records[0]!.op === 'retarget' && effect.records[0]!.type === 'Relation'))
+    if (!shaped) {
+      throw new AppkitError(
+        'fact-op effect must carry exactly one Note create or Relation retarget record',
+        'invalid_effect',
+      )
     }
   }
 }
