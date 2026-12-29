@@ -23,8 +23,11 @@ import {
   buildCreateEffect,
   buildEditEffect,
   buildFactPairEffect,
+  buildLiveNoteEffect,
+  buildRetargetEffect,
   buildRetireEffect,
   eventInternalUuid,
+  liveNoteInternalUuid,
   noteInternalUuid,
 } from '../src/session/outbox.js'
 import { InMemorySessionStorage } from '../src/session/storage-memory.js'
@@ -256,6 +259,14 @@ function handleDrain(state: MockCoreState, body: any): { batch_id: string; resul
       // set-merge (the server applies it; mirror minimally so feedback-then-requery is honest)
       entity.data = { ...entity.data, ...rec.payload }
       results.push({ internal_uuid: internal, status: 'mapped', global_uuid: entity.uuid })
+      continue
+    }
+    if (rec.op === 'retarget') {
+      // tada#7 notes carrier: the fact-lane Relation record — the mock
+      // answers the verdicts the settle/remap logic consumes (mapped with a
+      // soil_ global; real edge resolution is the server's business).
+      state.counter++
+      results.push({ internal_uuid: internal, status: 'mapped', global_uuid: `soil_rt${String(state.counter).padStart(4, '0')}` })
       continue
     }
     if (rec.op !== 'retire') {
@@ -1466,6 +1477,261 @@ test('a retire on an unknown record is a loud dead letter, never applied', async
   const summary = await outbox.flush()
   assert.equal(summary.rejected, 1)
   assert.match(summary.rejects[0].reason, /unknown internal uuid/)
+})
+
+// ============================================================================
+// Notes carrier (tada#7, contract §4/§6): the fact-op effect kind — the
+// live-note mint and the retarget builders, the shapes validateEffectShape
+// accepts, the metadata-carrying optimistic row, settle/remap, and the
+// reference ordering (supersedes / retarget source + to_target).
+// ============================================================================
+
+test('liveNoteInternalUuid: v1 is <uid>::note, vN appends ::v<N>; a non-integer or <1 version throws', () => {
+  assert.equal(liveNoteInternalUuid(UID, 1), `${UID}::note`)
+  assert.equal(liveNoteInternalUuid(UID, 3), `${UID}::note::v3`)
+  assert.throws(() => liveNoteInternalUuid(UID, 0), (err: AppkitError) => err.code === 'invalid_effect')
+  assert.throws(() => liveNoteInternalUuid(UID, 2.5), (err: AppkitError) => err.code === 'invalid_effect')
+})
+
+test('buildLiveNoteEffect: contract §4a/§4b shape — head metadata, entity-typed edge, supersedes, P2 empty successor', () => {
+  const v1 = buildLiveNoteEffect('tada', { uid: UID, version: 1, description: 'first', target: `core_${UID}` })
+  assert.equal(v1.kind, 'fact-op')
+  assert.deepEqual(v1.idempotencyKeys, [`${UID}::note`])
+  assert.deepEqual(v1.replicaKeys, [`${UID}::note`])
+  assert.deepEqual(v1.records[0], {
+    internal_uuid: `${UID}::note`,
+    type: 'Note',
+    op: 'create',
+    payload: {
+      data: { description: 'first' },
+      metadata: { source: 'tada', task_source_id: UID, note_version: 1 },
+      relations: [{ relation_type: 'contained_by', target: `core_${UID}`, target_type: 'entity' }],
+    },
+  })
+
+  // §4b: a superseding mint names the previous head; P2: the cleared
+  // successor is an EMPTY mint at v(N+1)
+  const cleared = buildLiveNoteEffect('tada', {
+    uid: UID,
+    version: 2,
+    description: '',
+    target: `core_${UID}`,
+    supersedes: 'soil_prevhead',
+  })
+  assert.equal(cleared.records[0].internal_uuid, `${UID}::note::v2`)
+  const payload = cleared.records[0].payload as Record<string, unknown>
+  assert.equal(payload['supersedes'], 'soil_prevhead')
+  assert.deepEqual(payload['data'], { description: '' })
+  assert.deepEqual((payload['metadata'] as Record<string, unknown>)['note_version'], 2)
+
+  // input hygiene: global-uuid targets and bad versions are caller bugs
+  assert.throws(
+    () => buildLiveNoteEffect('tada', { uid: UID, version: 1, description: 'x', target: '' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildLiveNoteEffect('tada', { uid: UID, version: 0, description: 'x', target: `core_${UID}` }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+})
+
+test('buildRetargetEffect: contract §4c shape — Relation/retarget, closed payload, no replica keys', () => {
+  const effect = buildRetargetEffect('tada', {
+    uid: UID,
+    day: '2026-12-15',
+    source: `${UID}::note`,
+    fromTarget: `core_${UID}`,
+    toTarget: `${UID}::2026-12-15`,
+  })
+  assert.equal(effect.kind, 'fact-op')
+  assert.deepEqual(effect.idempotencyKeys, [`${UID}::2026-12-15::note::retarget`])
+  assert.equal(effect.replicaKeys, undefined)
+  assert.deepEqual(effect.records[0], {
+    internal_uuid: `${UID}::2026-12-15::note::retarget`,
+    type: 'Relation',
+    op: 'retarget',
+    payload: {
+      relation_type: 'contained_by',
+      source: `${UID}::note`,
+      from_target: `core_${UID}`,
+      to_target: `${UID}::2026-12-15`,
+    },
+  })
+  assert.throws(
+    () => buildRetargetEffect('tada', { uid: UID, day: 'nope', source: 's', fromTarget: 'f', toTarget: 't' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildRetargetEffect('tada', { uid: UID, day: '2026-12-15', source: '', fromTarget: 'f', toTarget: 't' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+})
+
+test('enqueue fact-op: exactly the two contract shapes pass; every other record shape is rejected', async () => {
+  const { outbox } = makeOutboxHarness(mockPlatform(undefined), new InMemorySessionStorage())
+  // accepted: the Note mint (via its builder) and the Relation retarget
+  await outbox.enqueue(buildLiveNoteEffect('tada', { uid: UID, version: 1, description: 'x', target: `core_${UID}` }))
+  await outbox.enqueue(
+    buildRetargetEffect('tada', { uid: UID, day: '2026-12-15', source: 's', fromTarget: 'f', toTarget: 't' }),
+  )
+  // rejected: an entity create record, a Note retire, a Relation create,
+  // a two-record fact-op
+  await assert.rejects(
+    outbox.enqueue({
+      kind: 'fact-op',
+      idempotencyKeys: ['x'],
+      records: [{ internal_uuid: 'x', type: 'Task', op: 'create', payload: {} }],
+    }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  await assert.rejects(
+    outbox.enqueue({
+      kind: 'fact-op',
+      idempotencyKeys: ['x'],
+      records: [{ internal_uuid: `${UID}::note`, type: 'Note', op: 'retire', payload: {} }],
+    }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  await assert.rejects(
+    outbox.enqueue({
+      kind: 'fact-op',
+      idempotencyKeys: ['x'],
+      records: [{ internal_uuid: 'x', type: 'Relation', op: 'create', payload: {} }],
+    }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  await assert.rejects(
+    outbox.enqueue({
+      kind: 'fact-op',
+      idempotencyKeys: ['x', 'y'],
+      records: [
+        { internal_uuid: `${UID}::note`, type: 'Note', op: 'create', payload: { data: {} } },
+        { internal_uuid: 'y', type: 'Relation', op: 'retarget', payload: {} },
+      ],
+    }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  // the fact-lane collision guard still runs at enqueue (defense in depth)
+  const poisoned = buildLiveNoteEffect('tada', { uid: 'u7', version: 1, description: 'x', target: 'core_t' })
+  ;((poisoned.records[0].payload as Record<string, unknown>)['metadata'] as Record<string, unknown>)['refs'] = {
+    tada: 'smuggled',
+  }
+  await assert.rejects(
+    outbox.enqueue(poisoned),
+    (err: DrainCollisionError) => err.collisionKey === 'metadata.refs.tada',
+  )
+})
+
+test('enqueue fact-op: the note mint writes a metadata-carrying optimistic fact row; the retarget writes none', async () => {
+  const storage = new InMemorySessionStorage()
+  const { outbox } = makeOutboxHarness(mockPlatform(undefined), storage)
+  await outbox.enqueue(
+    buildLiveNoteEffect('tada', {
+      uid: UID,
+      version: 2,
+      description: 'v2',
+      target: `core_${UID}`,
+      supersedes: `${UID}::note`,
+    }),
+  )
+  const row = await storage.getReplicaRecord(`${UID}::note::v2`)
+  assert.equal(row!.kind, 'fact')
+  assert.equal(row!.metadata!.task_source_id, UID)
+  assert.equal(row!.metadata!.note_version, 2)
+  assert.equal(row!.client_ref, `${UID}::note::v2`)
+  await outbox.enqueue(
+    buildRetargetEffect('tada', {
+      uid: UID,
+      day: '2026-12-15',
+      source: `${UID}::note::v2`,
+      fromTarget: `core_${UID}`,
+      toTarget: `${UID}::2026-12-15`,
+    }),
+  )
+  assert.equal(await storage.getReplicaRecord(`${UID}::2026-12-15::note::retarget`), null)
+})
+
+test('fact-op flush: the note mint re-keys to its soil_ global; the retarget settles mapped with NO replica row', async () => {
+  const platform = mockPlatform(undefined)
+  // the parent entity exists in Core — the note's entity-typed edge resolves
+  platform.state.entities.set(`core_${UID}`, { uuid: `core_${UID}`, type: 'Task', data: { source_id: UID } })
+  const storage = new InMemorySessionStorage()
+  const { outbox } = makeOutboxHarness(platform, storage)
+  await outbox.enqueue(buildLiveNoteEffect('tada', { uid: UID, version: 1, description: 'live', target: `core_${UID}` }))
+  await outbox.enqueue(
+    buildRetargetEffect('tada', {
+      uid: UID,
+      day: '2026-12-15',
+      source: `${UID}::note`,
+      fromTarget: `core_${UID}`,
+      toTarget: `${UID}::2026-12-15`,
+    }),
+  )
+  const summary = await outbox.flush()
+  assert.equal(summary.applied, 2)
+  assert.equal(summary.rejected, 0)
+  // the note row re-keyed to the minted soil_ global, metadata intact —
+  // the read idioms keep resolving after the remap
+  const noteRow = await storage.getReplicaRecord('soil_mint0001')
+  assert.equal(noteRow!.kind, 'fact')
+  assert.equal(noteRow!.metadata!.task_source_id, UID)
+  assert.equal(noteRow!.metadata!.note_version, 1)
+  assert.equal(noteRow!.client_ref, `${UID}::note`)
+  assert.equal(await storage.getReplicaRecord(`${UID}::note`), null)
+  // the retarget synthesized no replica row — the note's row is the view
+  const retargetEntry = (await outbox.entries()).find(
+    (e) => e.kind === 'fact-op' && e.records[0]!.type === 'Relation',
+  )!
+  assert.equal(retargetEntry.state, 'applied')
+  assert.equal(retargetEntry.records[0]!.internal_uuid, `${UID}::2026-12-15::note::retarget`)
+  assert.equal(await storage.getReplicaRecord(`${UID}::2026-12-15::note::retarget`), null)
+  assert.equal(await storage.getReplicaRecord(retargetEntry.results![0]!.global_uuid!), null)
+})
+
+test('fact-op wire order: the head drains before its successor; the retarget after its source and Event (contract §4d)', async () => {
+  const platform = mockPlatform(undefined)
+  // the parent entity exists in Core — the notes' entity-typed edges resolve
+  platform.state.entities.set(`core_${UID}`, { uuid: `core_${UID}`, type: 'Task', data: { source_id: UID } })
+  const { outbox } = makeOutboxHarness(platform, new InMemorySessionStorage())
+  await outbox.enqueue(buildLiveNoteEffect('tada', { uid: UID, version: 1, description: 'v1', target: `core_${UID}` }))
+  await outbox.enqueue(
+    buildLiveNoteEffect('tada', {
+      uid: UID,
+      version: 2,
+      description: 'v2',
+      target: `core_${UID}`,
+      supersedes: `${UID}::note`,
+    }),
+  )
+  // the conversion's Event half the retarget names (same batch)
+  await outbox.enqueue(buildFactPairEffect('tada', { uid: UID, day: '2026-12-15', event: { data: { source_id: UID } } }))
+  await outbox.enqueue(
+    buildRetargetEffect('tada', {
+      uid: UID,
+      day: '2026-12-15',
+      source: `${UID}::note::v2`,
+      fromTarget: `core_${UID}`,
+      toTarget: `${UID}::2026-12-15`,
+    }),
+  )
+  const summary = await outbox.flush()
+  assert.equal(summary.applied, 4)
+  const wire = platform.drainBodies()[0].records.map((r: DrainRecord) => r.internal_uuid)
+  const posOf = (u: string) => wire.indexOf(u)
+  assert.ok(posOf(`${UID}::note`) < posOf(`${UID}::note::v2`), `head before successor: ${wire}`)
+  assert.ok(posOf(`${UID}::2026-12-15`) < posOf(`${UID}::2026-12-15::note::retarget`), `Event before retarget: ${wire}`)
+  assert.ok(posOf(`${UID}::note::v2`) < posOf(`${UID}::2026-12-15::note::retarget`), `note source before retarget: ${wire}`)
+})
+
+test('ordering: an out-of-batch reference does not block the sort (a lone retarget sorts by its tie-break)', () => {
+  const retarget: DrainRecord = {
+    internal_uuid: 'u::d::note::retarget',
+    type: 'Relation',
+    op: 'retarget',
+    payload: { source: 'never-drained-note', from_target: 'core_x', to_target: 'soil_evt' },
+  }
+  const ordered = orderRecordsTopologically([retarget])
+  assert.deepEqual(ordered.map((r) => r.internal_uuid), ['u::d::note::retarget'])
 })
 
 // ============================================================================
