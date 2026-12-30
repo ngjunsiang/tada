@@ -6,6 +6,23 @@ mechanism where the ruling left it open). Tags: **[ruled]** = from the issue
 or the session handoff; **[pin]** = build-time decision, flagged
 `provisional(2026-12-29):` for the Sunday reconciliation queue.
 
+**RATIFIED 2026-12-30** (Sunday reconciliation), with amendments:
+- **P2 AMENDED (operator semantics):** the note FIELD is app-side only;
+  the platform representation is Note facts + contained_by relations
+  (never task-entity fields). Clearing a note on an UNCOMPLETED task =
+  **delete the note→task relation** (edge removal) — NO empty successor is
+  minted. The Note fact stays in soil history, unlinked (the
+  `superseded_by IS NULL` live filter obstructs fact retirement, not
+  relation removal). Post-completion the note is part of the immutable
+  Event record — edits supersede per the P1 chain; clearing isn't offered.
+- **P7 ACCEPTED** with operator framing: two-device same-head edits are not
+  an expected operator workflow; if hit, that workflow is the operator's to
+  debug.
+- **Owed implementation follow-up:** the appkit clearing path
+  (`store.ts`/`drain.ts`) still implements supersede+empty-successor —
+  switch to relation-removal (owner: next tada session, before tada#8
+  desktop parity).
+
 Recon of record: `scratch/reports/notes-carrier-recon-tada.md` (tada side)
 and §1–§2 below (platform side, read from prod soil.db read-only and from
 memogarden-api @ `f6a5ec1`).
@@ -62,9 +79,8 @@ memogarden-api @ `f6a5ec1`).
   version: v1 `<uid>::note`, vN `<uid>::note::v<N>` (N ≥ 2). Each version
   is a distinct fact (the server keys idempotency on the internal uuid);
   chain semantics ride `supersedes`, never the uuid.
-- **P2 [pin] clearing a note** = supersede + mint an EMPTY successor
-  (`data.description = ""`); the read treats a blank head as "no notes".
-  Forced by the `superseded_by IS NULL` live filter.
+- **P2 [pin] clearing a note — AMENDED 2026-12-30, see header** = relation
+  removal (edge delete), not supersede + empty successor.
 - **P3 [pin] edge targets per phase**: live phase → the Task **entity**
   (item→entity); done phase → the Event **fact** (item→item). Each phase
   mirrors the grammar already live for it, so the done read
