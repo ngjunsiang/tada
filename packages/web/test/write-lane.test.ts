@@ -24,6 +24,7 @@ import {
   sessionLane,
   sessionPull,
   snapshotsFromFacts,
+  taskPayload,
   translateMutation,
 } from '../src/lib/session-lane.js'
 import { queryLocal, queueMutation, ReadOnlyViewerError, resetSyncEngine, triggerFlush } from '../src/lib/sync-engine.js'
@@ -31,7 +32,9 @@ import { pullCompanion } from '../src/lib/companion.js'
 import { localStore } from '../src/lib/sync-store.js'
 import { freshReplica, makeItem, pinClock } from './replica.js'
 import { deleteSessionDatabase, resetSessionDbConnection } from '../src/lib/session-idb.js'
+import { buildCreateEffect, OutboxClient } from '@memogarden/appkit/session'
 import type { ReplicaRecord } from '@memogarden/appkit/session'
+import type { Item } from '@tada/core'
 
 function jsonResponse(status: number, body: unknown): Response {
   const text = JSON.stringify(body)
@@ -366,8 +369,20 @@ describe('translateMutation — the drain-wire shapes', () => {
       { uid: item.uid, kind: 'task', title: item.title, outcome: 'done', at: '2026-12-15T10:00', tags: [], start: '2026-12-15T09:00', duration: 'PT1H', notes: 'shaped notes' },
     ], 'Asia/Singapore')
     const effects = await translateMutation('done', { ref: item.uid }, [], result)
-    expect(effects.length).toBe(2)
-    const [pair, retire] = effects
+    // the fixture models the unflushed window (no drained replica row, no
+    // journal create) → the tada#10 prepend legitimately fires ahead of the
+    // conversion records
+    expect(effects.map((e) => e.kind)).toEqual(['entity-create', 'fact-pair', 'entity-retire'])
+    const [create, pair, retire] = effects
+    // the prepended create: the minted branch's builder — op=create, the
+    // Task type, the item's uid identity, the full-mirror payload (source_id
+    // = the uid), the item's own client timestamps
+    expect(create.records[0].op).toBe('create')
+    expect(create.records[0].type).toBe('Task')
+    expect(create.records[0].internal_uuid).toBe(item.uid)
+    expect((create.records[0].payload as Record<string, unknown>)['source_id']).toBe(item.uid)
+    expect(typeof create.records[0].client_created_at).toBe('string')
+    expect(typeof create.records[0].client_updated_at).toBe('string')
     // the conversion ordering contract: the Event fact is yielded BEFORE
     // the retire (task.yaml:153–156 — a retired Task with no Event record
     // is the unrecoverable direction); the retire is the entity grammar
@@ -380,7 +395,9 @@ describe('translateMutation — the drain-wire shapes', () => {
     expect(retire.records[0].payload).toEqual({})
     // the retire's client_created_at stamp is what keeps the batch
     // fact-first through the flush's topo tie-break (the unstamped facts
-    // sort on the '' key, ahead of any stamp)
+    // sort on the '' key, ahead of any stamp; the prepended create now also
+    // carries a stamp — the item's own — so it precedes the stamped retire
+    // on the wire too)
     expect(typeof retire.records[0].client_created_at).toBe('string')
     const event = pair.records[0]
     expect(event.type).toBe('Event')
@@ -445,15 +462,19 @@ describe('translateMutation — the drain-wire shapes', () => {
       [],
       { type: 'item', item: cancelledItem, snapshotDate: '2026-12-15' },
     )
-    expect(effects.length).toBe(2)
+    // the unflushed-window fixture → the tada#10 prepend legitimately fires
+    // ahead of the conversion records (create first, then pair, then retire)
+    expect(effects.map((e) => e.kind)).toEqual(['entity-create', 'fact-pair', 'entity-retire'])
+    expect(effects[0].records[0].op).toBe('create')
+    expect(effects[0].records[0].internal_uuid).toBe(item.uid)
     // conversion, not a status amend — the Task schema enum admits only
     // confirmed|tentative ("no completed/cancelled here: those are
-    // conversions"); the fact pair leads, the retire is last
-    expect(effects[0].kind).toBe('fact-pair')
-    expect(effects[1].kind).toBe('entity-retire')
-    expect(effects[1].records[0].op).toBe('retire')
-    expect(effects[1].records[0].internal_uuid).toBe(item.uid)
-    expect((effects[0].records[0].payload as Record<string, unknown>)['metadata']).toMatchObject({
+    // conversions"); the fact pair leads the retire, the retire is last
+    expect(effects[1].kind).toBe('fact-pair')
+    expect(effects[2].kind).toBe('entity-retire')
+    expect(effects[2].records[0].op).toBe('retire')
+    expect(effects[2].records[0].internal_uuid).toBe(item.uid)
+    expect((effects[1].records[0].payload as Record<string, unknown>)['metadata']).toMatchObject({
       source: 'tada',
       day: '2026-12-15',
       status: 'cancelled',
@@ -522,7 +543,7 @@ describe('translateMutation — the drain-wire shapes', () => {
     expect((pair.records[1].payload as Record<string, unknown>)['metadata']).not.toHaveProperty('recurrence_of')
   })
 
-  it('the done batch drains fact-first on the WIRE: [Event, Note, retire] per done', async () => {
+  it('the done batch drains fact-first on the WIRE: [Event, Note, create, retire] per done', async () => {
     const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
     vi.stubGlobal('fetch', fetchMock)
     setWriteLaneForTests(true)
@@ -544,11 +565,23 @@ describe('translateMutation — the drain-wire shapes', () => {
     // its Note rides second, the retire is LAST. The flush's tie-break
     // would sort the bare-uid retire first on the internal-uuid key —
     // the retire's client_created_at stamp (the facts stay unstamped, ''
-    // keys) is what keeps the facts ahead of it.
-    expect(records.map((r) => `${r.type}:${r.op}`)).toEqual(['Event:create', 'Note:create', 'Task:retire'])
+    // keys) is what keeps the facts ahead of it. tada#10: this fixture is
+    // the unflushed window, so the prepend legitimately fires — the create
+    // joins the batch carrying the item's own (earlier) stamp, and the
+    // actual wire order reads facts → create → retire (create precedes
+    // retire; the #10 heal).
+    expect(records.map((r) => `${r.type}:${r.op}`)).toEqual([
+      'Event:create',
+      'Note:create',
+      'Task:create',
+      'Task:retire',
+    ])
     expect(records[0]!.internal_uuid).toBe(`${item.uid}::2026-12-15`)
+    expect(records[2]!.op).toBe('create')
     expect(records[2]!.internal_uuid).toBe(item.uid)
     expect(typeof records[2]!.client_created_at).toBe('string')
+    expect(records[3]!.internal_uuid).toBe(item.uid)
+    expect(typeof records[3]!.client_created_at).toBe('string')
     expect(records[0]!.client_created_at).toBeUndefined()
   })
 
@@ -661,6 +694,226 @@ describe('translateMutation — the drain-wire shapes', () => {
       { type: 'done', item: makeItem({ uid: pendingUid }), snapshotDate: '2026-12-15', alreadyDone: false, materialized: false },
     )
     expect(pendingEffects[0].records[0].internal_uuid).toBe(pendingUid)
+  })
+})
+
+// ============================================================================
+// tada#10 — the done-window prepend: a done/cancel conversion must never
+// emit a retire whose target would drain unmapped. The composer's
+// unflushed window can leave a locally-created item with NO create in the
+// journal (the 12-30 incident: the create surfaced ~28s AFTER the done's
+// [pair, retire] batch — the retire, addressed by the bare uid, missed
+// find_by_ref and terminal-rejected unmapped → conversion half-applied,
+// re-done threw effect_already_settled). The conversion PREPENDS the
+// entity create — exactly the minted branch's builder, WITHOUT the note
+// half (the fact pair owns the note at done time, contract §7) — when the
+// target has NO drained replica row AND the journal holds NO create for
+// the uid in ANY state (pending → same-batch topo resolves; applied → the
+// server mapping exists, find_by_ref answers on the wire; rejected/
+// discarded → the settled dead letter is the truth of record — prepending
+// would retry or resurrect it).
+// ============================================================================
+
+describe('tada#10 — the done-window prepend', () => {
+  /** The #10 wire shape: quick-create + done inside one unflushed window —
+   *  the item exists in the TADA replica only (never drained: no session
+   *  replica row, no refs) with an empty journal. Mirrors the dispatcher:
+   *  done writes the snapshot entry the pair is built from. */
+  async function seedUnflushedWindow(over: Partial<Item> = {}): Promise<Item> {
+    setWriteLaneForTests(true)
+    const item = makeItem(over)
+    await freshReplica({ items: [item] })
+    pinClock('2026-12-15T10:00')
+    await localStore.memory.appendSnapshotEntries('2026-12-15', [
+      {
+        uid: item.uid,
+        kind: 'task',
+        title: item.title,
+        outcome: 'done',
+        at: '2026-12-15T10:00',
+        tags: [],
+        ...(item.notes ? { notes: item.notes } : {}),
+      },
+    ], 'Asia/Singapore')
+    return item
+  }
+
+  /** Seed one entity-create effect for `uid` straight into the journal, then
+   *  delete its optimistic replica row — isolating the JOURNAL branch of the
+   *  prepend detection from the replica-row branch (the #10 ghost window:
+   *  journal says create, replica says never-drained). */
+  async function seedJournalCreate(uid: string): Promise<void> {
+    const item = (await localStore.memory.getItem(uid))!
+    await sessionLane().outbox.enqueue(
+      buildCreateEffect('tada', { internalUuid: uid, type: 'Task', data: taskPayload(item) }),
+    )
+    const { outbox } = sessionLane()
+    const storage = (outbox as unknown as { storage: import('@memogarden/appkit').SessionStorageAdapter }).storage
+    await storage.deleteReplicaRecord(uid)
+  }
+
+  /** Force a journal entry's state post-enqueue (applied/rejected/discarded
+   *  shapes for the matrix). */
+  async function forceEntryState(uid: string, state: 'applied' | 'rejected' | 'discarded'): Promise<void> {
+    const { outbox } = sessionLane()
+    const storage = (outbox as unknown as { storage: import('@memogarden/appkit').SessionStorageAdapter }).storage
+    const entry = await storage.getOutboxEntry(`entity-create:${uid}`)
+    expect(entry).not.toBeNull()
+    await storage.putOutboxEntry({
+      ...entry!,
+      state,
+      settled_at: new Date().toISOString(),
+      ...(state === 'rejected' ? { last_error: 'schema validation: forced' } : {}),
+    })
+  }
+
+  it('done inside the unflushed window: no replica row + journal-less create → the conversion PREPENDS the create ([create, pair, retire])', async () => {
+    const item = await seedUnflushedWindow({ notes: 'captured prose' })
+    const effects = await translateMutation('done', { ref: item.uid }, [], {
+      type: 'done',
+      item,
+      snapshotDate: '2026-12-15',
+      alreadyDone: false,
+      materialized: false,
+    })
+    // the #10 wire shape healed: create FIRST (the retire's target resolves
+    // in the same batch), the pair leading the retire (conversion ordering
+    // contract), and NO note effect on the create — the pair owns the note
+    // half (contract §7)
+    expect(effects.map((e) => e.kind)).toEqual(['entity-create', 'fact-pair', 'entity-retire'])
+    const create = effects[0]!
+    expect(create.records.length).toBe(1)
+    expect(create.records[0]!.op).toBe('create')
+    expect(create.records[0]!.type).toBe('Task')
+    expect(create.records[0]!.internal_uuid).toBe(item.uid)
+    // the create carries the item's own client timestamps (the retire's
+    // conversion-moment stamp sorts last — create precedes retire on the wire)
+    expect(typeof create.records[0]!.client_created_at).toBe('string')
+    expect(typeof create.records[0]!.client_updated_at).toBe('string')
+    expect((create.records[0]!.payload as Record<string, unknown>)['source_id']).toBe(item.uid)
+    // BARE: the note half rides the pair only — no fact-op mint
+    expect(effects.some((e) => e.kind === 'fact-op')).toBe(false)
+    const pair = effects[1]!
+    expect(pair.records.map((r) => r.type)).toEqual(['Event', 'Note'])
+    expect(((pair.records[1]!.payload as Record<string, unknown>)['data'] as Record<string, unknown>)['description']).toBe(
+      'captured prose',
+    )
+    const retire = effects[2]!
+    expect(retire.records[0]!.op).toBe('retire')
+    // the retire is addressed by the clientRef uid — the identity the
+    // prepended create carries, so the same-batch topo resolves it
+    expect(retire.records[0]!.internal_uuid).toBe(item.uid)
+    expect(retire.records[0]!.payload).toEqual({})
+  })
+
+  it('journal holds a PENDING create → no prepend ([pair, retire]; the same-batch topo resolves the retire)', async () => {
+    const item = await seedUnflushedWindow()
+    await seedJournalCreate(item.uid)
+    const effects = await translateMutation('done', { ref: item.uid }, [], {
+      type: 'done',
+      item,
+      snapshotDate: '2026-12-15',
+      alreadyDone: false,
+      materialized: false,
+    })
+    expect(effects.map((e) => e.kind)).toEqual(['fact-pair', 'entity-retire'])
+    expect(effects[1]!.records[0]!.internal_uuid).toBe(item.uid)
+  })
+
+  it('journal holds an APPLIED create → no prepend (the server mapping exists; find_by_ref answers the retire)', async () => {
+    const item = await seedUnflushedWindow()
+    await seedJournalCreate(item.uid)
+    await forceEntryState(item.uid, 'applied')
+    const effects = await translateMutation('done', { ref: item.uid }, [], {
+      type: 'done',
+      item,
+      snapshotDate: '2026-12-15',
+      alreadyDone: false,
+      materialized: false,
+    })
+    expect(effects.map((e) => e.kind)).toEqual(['fact-pair', 'entity-retire'])
+  })
+
+  it('journal holds a REJECTED then DISCARDED create → no prepend (the dead letter is the truth of record)', async () => {
+    const item = await seedUnflushedWindow()
+    await seedJournalCreate(item.uid)
+    await forceEntryState(item.uid, 'rejected')
+    const rejected = await translateMutation('done', { ref: item.uid }, [], {
+      type: 'done',
+      item,
+      snapshotDate: '2026-12-15',
+      alreadyDone: false,
+      materialized: false,
+    })
+    expect(rejected.map((e) => e.kind)).toEqual(['fact-pair', 'entity-retire'])
+    await forceEntryState(item.uid, 'discarded')
+    const discarded = await translateMutation('done', { ref: item.uid }, [], {
+      type: 'done',
+      item,
+      snapshotDate: '2026-12-15',
+      alreadyDone: false,
+      materialized: false,
+    })
+    expect(discarded.map((e) => e.kind)).toEqual(['fact-pair', 'entity-retire'])
+  })
+
+  it('cancel inside the unflushed window: no replica row + journal-less create → the conversion PREPENDS the create', async () => {
+    const item = await seedUnflushedWindow({ notes: 'why not' })
+    // mirror the dispatcher: cancel wrote the cancelled item + the entry
+    await localStore.memory.putItem({ ...item, status: 'cancelled' as const, updatedAt: '2026-12-15T10:00' })
+    const effects = await translateMutation(
+      'cancel',
+      { ref: item.uid },
+      [],
+      { type: 'item', item: { ...item, status: 'cancelled' as const }, snapshotDate: '2026-12-15' },
+    )
+    expect(effects.map((e) => e.kind)).toEqual(['entity-create', 'fact-pair', 'entity-retire'])
+    expect(effects[0]!.records[0]!.internal_uuid).toBe(item.uid)
+    expect(effects[0]!.records[0]!.op).toBe('create')
+    // the pair leads the retire, both conversion records addressed by the uid
+    expect(effects[1]!.kind).toBe('fact-pair')
+    expect(effects[2]!.records[0]!.internal_uuid).toBe(item.uid)
+    // no note effect on the create (the pair owns the note half)
+    expect(effects.some((e) => e.kind === 'fact-op')).toBe(false)
+  })
+
+  it('cancel with a PENDING journal create → no prepend', async () => {
+    const item = await seedUnflushedWindow()
+    await localStore.memory.putItem({ ...item, status: 'cancelled' as const, updatedAt: '2026-12-15T10:00' })
+    await seedJournalCreate(item.uid)
+    const effects = await translateMutation(
+      'cancel',
+      { ref: item.uid },
+      [],
+      { type: 'item', item: { ...item, status: 'cancelled' as const }, snapshotDate: '2026-12-15' },
+    )
+    expect(effects.map((e) => e.kind)).toEqual(['fact-pair', 'entity-retire'])
+  })
+
+  it('enqueue-side failures surface client-side: console.error names op + minted uids, the rejection still propagates', async () => {
+    const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
+    wire.queryAnswers.push({ ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })
+    vi.stubGlobal('fetch', fetchMock)
+    setWriteLaneForTests(true)
+    pinClock('2026-12-15T10:00')
+    const failure = new Error('idb write failed')
+    const enqueueSpy = vi.spyOn(OutboxClient.prototype, 'enqueue').mockRejectedValue(failure)
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    // the mutation still throws (behavior preserved — the hooks' onError
+    // toast lane stays wired); the console now names the op + minted uids
+    await expect(queueMutation({ op: 'add', args: { title: 'doomed capture' } })).rejects.toThrow('idb write failed')
+    expect(consoleSpy).toHaveBeenCalledTimes(1)
+    // the minted uid rides the effect the failing enqueue was handed
+    const mintedUid = (enqueueSpy.mock.calls[0]?.[0] as { records: Array<{ internal_uuid: string }> }).records[0]!
+      .internal_uuid
+    expect(typeof mintedUid).toBe('string')
+    const named = consoleSpy.mock.calls[0]!.map((a) => String(a)).join(' ')
+    expect(named).toContain('op=add')
+    expect(named).toContain(mintedUid)
+    enqueueSpy.mockRestore()
+    consoleSpy.mockRestore()
+    // nothing was durably enqueued behind the failure (the journal stays clean)
+    expect((await sessionLane().outbox.pending()).length).toBe(0)
   })
 })
 
@@ -797,9 +1050,12 @@ describe('the live-note carrier — translation (tada#7)', () => {
       alreadyDone: false,
       materialized: false,
     })
-    expect(effects.map((e) => e.kind)).toEqual(['fact-pair', 'fact-op', 'entity-retire'])
-    expect(effects[0]!.records.length).toBe(1) // the Note half is SHED — the head holds the prose
-    const retarget = effects[1]!.records[0]!
+    // the unflushed-window fixture → the tada#10 prepend legitimately fires
+    // ahead of the conversion records; the retarget rides as a fact-op
+    // (buildRetargetEffect — a fact-lane record)
+    expect(effects.map((e) => e.kind)).toEqual(['entity-create', 'fact-pair', 'fact-op', 'entity-retire'])
+    expect(effects[1]!.records.length).toBe(1) // the Note half is SHED — the head holds the prose
+    const retarget = effects[2]!.records[0]!
     expect(retarget.type).toBe('Relation')
     expect(retarget.op).toBe('retarget')
     expect(retarget.internal_uuid).toBe(`${item.uid}::2026-12-15::note::retarget`)
@@ -830,9 +1086,12 @@ describe('the live-note carrier — translation (tada#7)', () => {
       alreadyDone: false,
       materialized: false,
     })
-    expect(effects.map((e) => e.kind)).toEqual(['fact-pair', 'entity-retire'])
-    expect(effects[0]!.records.length).toBe(2) // Event + Note, byte-identical behavior
-    expect((effects[0]!.records[1]!.payload as Record<string, unknown>)['data']).toEqual({
+    // the unflushed-window fixture → the tada#10 prepend legitimately fires;
+    // P2 keeps the pair's Note half (blank head → today's pair carries the
+    // local notes)
+    expect(effects.map((e) => e.kind)).toEqual(['entity-create', 'fact-pair', 'entity-retire'])
+    expect(effects[1]!.records.length).toBe(2) // Event + Note, byte-identical behavior
+    expect((effects[1]!.records[1]!.payload as Record<string, unknown>)['data']).toEqual({
       description: 'snapshot notes',
     })
     expect(effects.some((e) => e.records.some((r) => r.type === 'Relation'))).toBe(false)
@@ -861,12 +1120,17 @@ describe('the live-note carrier — translation (tada#7)', () => {
       payload?: Record<string, unknown>
     }>
     // the effects-array order holds in the journal (the note mint's entry
-    // precedes the pair's), and the wire topo-orders Event → note →
-    // retarget with the stamped retire LAST
+    // precedes the pair's; the tada#10 prepended create sits between the
+    // mint and the pair — the done's effects array leads with it), and the
+    // wire topo-orders the unstamped facts first (Event → note → retarget
+    // by the dependency edges), then the stamped records by their
+    // client_created_at: the create's item stamp precedes the retire's
+    // conversion-moment stamp — the retire stays LAST
     const journal = await sessionLane().outbox.entries()
     expect(journal.map((e) => e.records[0]!.internal_uuid)).toEqual([
       item.uid, // the amend
       `${item.uid}::note`, // the pending note mint
+      item.uid, // the tada#10 prepended create (the unflushed window)
       `${item.uid}::2026-12-15`, // the Event
       `${item.uid}::2026-12-15::note::retarget`,
       item.uid, // the retire
@@ -876,6 +1140,7 @@ describe('the live-note carrier — translation (tada#7)', () => {
       'Event:create',
       'Note:create',
       'Relation:retarget',
+      'Task:create',
       'Task:retire',
     ])
     const retarget = records[3]!

@@ -290,8 +290,22 @@ async function runWebappLaneMutation(op: string, args: Record<string, unknown>):
   const mintedUids =
     typeof finalArgs['uid'] === 'string' && lane.args['uid'] === undefined ? [finalArgs['uid'] as string] : []
   const result = await localStore.dispatchLocal({ op: lane.op as never, args: finalArgs } as never)
-  const effects = await translateMutation(lane.op, finalArgs, mintedUids, result)
-  if (effects.length > 0) await enqueueEffects(effects)
+  // tada#10 instrumentation: an enqueue-side failure used to be
+  // device-journal-only — the 12-30 create-lag family (the create surfaced
+  // in the journal ~28s AFTER its capture with no client-side trace). Name
+  // the op + the minted uids + the error on the console (the device-visible
+  // diagnostic surface), then rethrow — behavior preserved: the mutation
+  // hooks' onError still routes the rejection to the toast lane.
+  try {
+    const effects = await translateMutation(lane.op, finalArgs, mintedUids, result)
+    if (effects.length > 0) await enqueueEffects(effects)
+  } catch (err) {
+    console.error(
+      `[write-lane] translate/enqueue failed: op=${lane.op} mintedUids=${JSON.stringify(mintedUids)}`,
+      err,
+    )
+    throw err
+  }
   // The notify → Trigger coupling (Slice B half 2): the op's notify /
   // terminal-state implications ride the trigger queue beside the outbox
   // (replayed after the flush + refresh, when the targets exist in Core).
