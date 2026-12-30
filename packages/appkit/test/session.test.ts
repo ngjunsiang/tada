@@ -1952,3 +1952,53 @@ test('a discarded entry never replays and is untouched by later flushes; re-enqu
     (err: AppkitError) => err.code === 'effect_already_settled' && err.message.includes('discarded'),
   )
 })
+
+// ============================================================================
+// hasCreateRecord (tada#10 — the host conversion-prepend discriminator):
+// does the journal hold ANY create record for an internal uuid, in ANY
+// state? Amend/retire records and suffixed fact-create uuids never count.
+// ============================================================================
+
+test('hasCreateRecord: true only for create records, in every journal state; exact uuid match', async () => {
+  const platform = mockPlatform(undefined)
+  const { outbox } = makeOutboxHarness(platform, new InMemorySessionStorage())
+
+  // empty journal → false
+  assert.equal(await outbox.hasCreateRecord('mint-h'), false)
+
+  // pending create → true
+  await outbox.enqueue(buildCreateEffect('tada', { internalUuid: 'mint-h', type: 'Task', data: {} }))
+  assert.equal(await outbox.hasCreateRecord('mint-h'), true)
+  assert.equal(await outbox.hasCreateRecord('mint-other'), false)
+
+  // applied create → still true (the settled history counts)
+  await outbox.flush()
+  assert.equal(await outbox.hasCreateRecord('mint-h'), true)
+
+  // amend + retire records for the same uuid are NOT creates → false
+  await outbox.enqueue(
+    buildEditEffect('tada', { type: 'Task', set: { title: 'renamed' }, clientRef: 'mint-amend' }),
+  )
+  await outbox.enqueue(buildRetireEffect('tada', { type: 'Task', clientRef: 'mint-retire' }))
+  assert.equal(await outbox.hasCreateRecord('mint-amend'), false)
+  assert.equal(await outbox.hasCreateRecord('mint-retire'), false)
+
+  // a fact-pair's Event create carries the suffixed uuid — the bare uid
+  // does not match, the suffixed uuid does
+  await outbox.enqueue(
+    buildFactPairEffect('tada', { uid: 'mint-h', day: '2026-12-15', event: { data: { source_id: 'mint-h' } } }),
+  )
+  assert.equal(await outbox.hasCreateRecord('mint-h'), true) // its own create stands
+  assert.equal(await outbox.hasCreateRecord(eventInternalUuid('mint-h', '2026-12-15')), true)
+})
+
+test('hasCreateRecord: rejected and discarded create letters are the truth of record → true', async () => {
+  const platform = mockPlatform(undefined)
+  const { outbox } = makeOutboxHarness(platform, new InMemorySessionStorage())
+  platform.state.forceResults.set('mint-hr', 'rejected')
+  await outbox.enqueue(buildCreateEffect('tada', { internalUuid: 'mint-hr', type: 'Task', data: {} }))
+  await outbox.flush()
+  assert.equal(await outbox.hasCreateRecord('mint-hr'), true) // rejected counts
+  await outbox.discardRejected()
+  assert.equal(await outbox.hasCreateRecord('mint-hr'), true) // discarded counts too
+})

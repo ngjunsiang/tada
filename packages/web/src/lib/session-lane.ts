@@ -193,6 +193,27 @@ function relationsOf(item: Item): Array<{ relation_type: string; target: string 
   return relations
 }
 
+/** The entity-create effect EXACTLY as translateMutation's minted branch
+ *  builds it: the full-mirror taskPayload/recurrencePayload, the payload
+ *  relations, and the item's own client timestamps. NO note half — the note
+ *  effects are the CALLER's decision (the create/edit path appends
+ *  noteEffectsFor; the tada#10 conversion prepend omits them: the fact pair
+ *  owns the note half at done time, notes-carrier contract §7 — a duplicate
+ *  note effect risks a payload collision and a double Note fact). */
+function createEffectFor(item: Item, template: boolean): OutboxEffect {
+  const type = template ? 'Recurrence' : 'Task'
+  const payload = template ? recurrencePayload(item) : taskPayload(item)
+  const relations = relationsOf(item)
+  return buildCreateEffect(APP_ID, {
+    internalUuid: item.uid,
+    type,
+    data: payload,
+    relations: relations.length > 0 ? relations : undefined,
+    clientCreatedAt: naiveToUtcIso(item.createdAt, itemZone(item)) ?? undefined,
+    clientUpdatedAt: naiveToUtcIso(item.updatedAt, itemZone(item)) ?? undefined,
+  })
+}
+
 // ============================================================================
 // Op → effects translation (runs AFTER the local apply, so the resolved
 // final items and the done/cancel results are the translation's inputs)
@@ -254,6 +275,11 @@ async function isTemplateRow(uid: string): Promise<boolean> {
  *    its Note half (the head's fact holds the prose) and a RETARGET moves
  *    the head's edge onto the Event fact; no head → today's pair,
  *    byte-identical (Note half iff local notes are non-blank).
+ *    TADA#10 (the done-window prepend): a conversion whose target has no
+ *    drained replica row AND whose create is absent from the outbox journal
+ *    in EVERY state PREPENDS the entity create ([create, pair, retarget?,
+ *    retire]) — the composer's unflushed window can otherwise retire a uid
+ *    no create ever mapped (terminal-rejected unmapped, 2026-12-30).
  *  - `cancel` on a plain item → the cancelled FACT PAIR first, then the
  *    RETIRE (same conversion; the Task schema enum admits no 'cancelled').
  *  - `cancel` on a TEMPLATE → the full-mirror Recurrence amend, whose
@@ -279,7 +305,12 @@ export async function translateMutation(
   // Core holds WITHOUT a ref (importer-era) is addressed by its global
   // uuid (C2 amend-by-global contract); neither → the record is an
   // offline create still pending in the outbox — address by the pending
-  // internal uuid, whose create the same flush topo-orders first.
+  // internal uid. tada#10: that create's PRESENCE in the journal is not
+  // guaranteed (the composer's unflushed window can lose it — the 12-30
+  // incident drained the done's [pair, retire] against a create that only
+  // surfaced ~28s later), so a conversion whose target lands in this third
+  // branch PREPENDS the create when the journal holds none for the uid —
+  // see conversionCreatePrependNeeded below.
   const addressOf = async (
     uid: string,
     type: string,
@@ -302,18 +333,8 @@ export async function translateMutation(
     const template = await isTemplateRow(uid)
     const type = template ? 'Recurrence' : 'Task'
     const payload = template ? recurrencePayload(item) : taskPayload(item)
-    const relations = relationsOf(item)
     if (mintedUids.includes(uid)) {
-      effects.push(
-        buildCreateEffect(APP_ID, {
-          internalUuid: uid,
-          type,
-          data: payload,
-          relations: relations.length > 0 ? relations : undefined,
-          clientCreatedAt: naiveToUtcIso(item.createdAt, itemZone(item)) ?? undefined,
-          clientUpdatedAt: naiveToUtcIso(item.updatedAt, itemZone(item)) ?? undefined,
-        }),
-      )
+      effects.push(createEffectFor(item, template))
     } else {
       effects.push(
         buildEditEffect(APP_ID, { type, set: payload, ...(await addressOf(uid, type)) }),
@@ -343,6 +364,47 @@ export async function translateMutation(
         ...(await addressOf(uid, type)),
       }),
     )
+  }
+
+  // tada#10 — the done-window prepend. A done/cancel conversion must never
+  // emit a retire whose target would drain unmapped. The composer's
+  // unflushed window can leave a locally-created item with NO create in the
+  // journal (the 12-30 incident: the done's [pair, retire] batch drained
+  // against a create that only surfaced ~28s later — the retire, addressed
+  // by the bare uid, missed find_by_ref and terminal-rejected unmapped →
+  // conversion half-applied; re-done threw effect_already_settled). The
+  // conversion PREPENDS the entity create when BOTH hold:
+  //   1. The retire's target has no drained replica row (addressOf's third
+  //      branch: no refs-replay hit, no importer-era global-uuid row), AND
+  //   2. The outbox journal holds NO create effect for the uid in ANY state:
+  //      pending → the same-batch (or earlier-seq) topo resolves the retire
+  //      — no prepend; applied → the server mapping exists, the retire
+  //      resolves via find_by_ref on the wire — no prepend; rejected/
+  //      discarded → the dead letter is the truth of record, prepending
+  //      would retry or resurrect a settled change — no prepend.
+  // mintedUids is NOT the discriminator (per-call, empty for done/cancel
+  // ops) — the journal check is. Prepending only when no create exists at
+  // all also keeps the outbox's `effect_already_settled` guard
+  // (outbox.ts) unreachable from this path — guard semantics preserved.
+  const conversionCreatePrependNeeded = async (uid: string): Promise<boolean> => {
+    const template = await isTemplateRow(uid)
+    const address = await addressOf(uid, template ? 'Recurrence' : 'Task')
+    if (address.replicaUuid !== undefined || address.targetGlobalUuid !== undefined) return false
+    return !(await sessionLane().outbox.hasCreateRecord(uid))
+  }
+  // The prepended create: EXACTLY the minted branch's builder, WITHOUT the
+  // noteEffectsFor call — the fact pair owns the note half at done time
+  // (notes-carrier contract §7). Effects order: create first, then the
+  // fact pair, then the retarget (if a live head — pushFactPair), then the
+  // retire: pair leads retire (the conversion ordering contract,
+  // task.yaml:153–156 / event.yaml:395–398) and create precedes retire on
+  // the wire (the create carries the item's own client timestamps; the
+  // retire carries the conversion-moment stamp which sorts last — the
+  // flush's topo tie-break, see pushRetireEffect below).
+  const pushConversionCreate = async (uid: string): Promise<void> => {
+    const item = await itemOf(uid)
+    if (!item) return // degrade-not-fabricate: no row to build the payload from
+    effects.push(createEffectFor(item, await isTemplateRow(uid)))
   }
 
   // Fact pair for completed / cancelled occurrences (R1): the snapshot entry
@@ -384,6 +446,10 @@ export async function translateMutation(
 
   if (op === 'done') {
     if (result.item && !result.alreadyDone) {
+      // tada#10: heal the unflushed window BEFORE the conversion records —
+      // the prepend fires only for a never-drained target with no create
+      // in the journal at all (see conversionCreatePrependNeeded).
+      if (await conversionCreatePrependNeeded(result.item.uid)) await pushConversionCreate(result.item.uid)
       await pushFactPair()
       await pushRetireEffect(result.item.uid)
     }
@@ -397,6 +463,9 @@ export async function translateMutation(
       } else if (op === 'cancel') {
         // A plain item's cancellation is a conversion, not a status (A):
         // fact pair FIRST, retire LAST (the conversion ordering contract).
+        // tada#10: the done-window prepend applies identically (same
+        // conversion wire shape — create first when unmapped + journal-less).
+        if (await conversionCreatePrependNeeded(uid)) await pushConversionCreate(uid)
         await pushFactPair()
         await pushRetireEffect(uid)
       } else {

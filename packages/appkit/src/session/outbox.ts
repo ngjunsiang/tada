@@ -1064,6 +1064,28 @@ export class OutboxClient {
     const all = await this.storage.listOutboxEntries()
     return all.filter((e) => e.state === 'pending' || e.state === 'sent')
   }
+
+  /**
+   * Whether ANY journal entry — in ANY state (`pending` / `sent` /
+   * `applied` / `rejected` / `discarded`) — carries a create record for
+   * `internalUuid` (exact uuid match; fact creates carry suffixed uuids like
+   * `<uid>::<day>` / `<uid>::note`, so they never collide with the bare
+   * entity uid). The host's conversion-prepend discriminator (tada#10):
+   * a done/cancel conversion may only prepend the entity create when the
+   * journal holds NO create for the uid at all — a pending create
+   * topo-resolves the same-batch retire, an applied create means the server
+   * mapping exists (the retire resolves via find_by_ref on the wire), and a
+   * rejected/discarded create is the settled dead letter (the truth of
+   * record — prepending would retry or resurrect it).
+   */
+  async hasCreateRecord(internalUuid: string): Promise<boolean> {
+    for (const entry of await this.storage.listOutboxEntries()) {
+      for (const record of entry.records) {
+        if (record.op === 'create' && record.internal_uuid === internalUuid) return true
+      }
+    }
+    return false
+  }
 }
 
 // ============================================================================
