@@ -511,14 +511,21 @@ describe('PlatformPanel — connection, enrollment, drain, mismatch', () => {
     installBridge({ pendingCount: 4, drainedCount: 12 })
     render(createElement(PlatformPanel, { onClose: () => {} }))
 
-    const panel = await screen.findByTestId('platform-panel')
-    expect(panel.textContent).toContain('Electron 41.10.7')
-    expect(panel.textContent).toContain('app://tada')
-    expect(panel.textContent).toContain('kwallet')
-    expect((screen.getByTestId('platform-url-input') as HTMLInputElement).value).toBe('https://mg.example')
-    expect(screen.getByTestId('platform-pending-count').textContent).toBe('4')
-    expect(screen.getByTestId('platform-drained-count').textContent).toBe('12')
-    expect(screen.getByTestId('platform-agent-id').textContent).toBe('agent-1')
+    await screen.findByTestId('platform-panel')
+    // The panel shell paints immediately, but the appkit status (keyring,
+    // URL, counters, agent chip) rides the async getStatus round-trip —
+    // settle the render before asserting the status-backed text, or the
+    // assertions race the paint (the PlatformPanel flake).
+    await vi.waitFor(() => {
+      const panel = screen.getByTestId('platform-panel')
+      expect(panel.textContent).toContain('Electron 41.10.7')
+      expect(panel.textContent).toContain('app://tada')
+      expect(panel.textContent).toContain('kwallet')
+      expect((screen.getByTestId('platform-url-input') as HTMLInputElement).value).toBe('https://mg.example')
+      expect(screen.getByTestId('platform-pending-count').textContent).toBe('4')
+      expect(screen.getByTestId('platform-drained-count').textContent).toBe('12')
+      expect(screen.getByTestId('platform-agent-id').textContent).toBe('agent-1')
+    })
     // panel closes via its own button
     fireEvent.click(screen.getByLabelText('close platform panel'))
   })

@@ -88,6 +88,45 @@ function makeClient(
   })
 }
 
+/**
+ * Settle wait for the real-timer trigger lanes: `stopPeriodic()` clears
+ * future ticks, but a run already IN FLIGHT at the stop completes
+ * afterwards — its POST and its onDrainComplete callback land after the
+ * stop, so a quiescence snapshot taken before that would race them (the
+ * drain.test.ts periodic-stop flake). Poll until the client reports no run
+ * in flight (busy is set/cleared synchronously around each run, and with
+ * the timer stopped no new run can start) AND the counters have held
+ * steady for ~2 interval periods. Throws on timeout so a hung settle fails
+ * loudly instead of leaking into the quiescence assertions.
+ */
+async function waitForDrainSettle(opts: {
+  isBusy(): boolean
+  posts(): number
+  completions(): number
+  intervalMs: number
+}): Promise<void> {
+  const stableMs = 2 * opts.intervalMs
+  const deadline = Date.now() + 5000
+  let lastPosts = -1
+  let lastCompletions = -1
+  let stableSince = -1
+  for (;;) {
+    const posts = opts.posts()
+    const completions = opts.completions()
+    if (posts !== lastPosts || completions !== lastCompletions) {
+      lastPosts = posts
+      lastCompletions = completions
+      stableSince = Date.now()
+    } else if (!opts.isBusy() && Date.now() - stableSince >= stableMs) {
+      return
+    }
+    if (Date.now() > deadline) {
+      throw new Error('drain activity did not settle (run in flight or counters still moving)')
+    }
+    await new Promise((r) => setTimeout(r, 5))
+  }
+}
+
 // ============================================================================
 // Pure helpers: strip / collision / relation rewrite / topological order
 // ============================================================================
@@ -697,6 +736,16 @@ test('periodic trigger drains on interval; registration overlap-guarded; stopPer
     client.stopPeriodic()
     client.stopPeriodic() // idempotent
     assert.ok(completions >= 2, 'periodic run(s) fired')
+    // A run already in flight at the stop completes AFTER it — wait for the
+    // settle before snapshotting the quiescence baseline, or the
+    // 'no drains after stopPeriodic' assertions race that run's own POST
+    // + completion callback (the real-timer stopPeriodic flake).
+    await waitForDrainSettle({
+      isBusy: () => client.busy,
+      posts: () => h.state.drainPostCount,
+      completions: () => completions,
+      intervalMs: 40,
+    })
     const postsAtStop = h.state.drainPostCount
     const completionsAtStop = completions
 
