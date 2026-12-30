@@ -80,6 +80,16 @@ export function isFactRecordType(type: string): boolean {
   return DRAINABLE_FACT_TYPES.has(type)
 }
 
+/** The fact lane's edge-maintenance record type (tada#7, contract §4c):
+ *  `Relation` records with `op:"retarget"` route down the fact lane
+ *  server-side (api/handlers/drain.py RELATION_RECORD_TYPE). */
+export const RELATION_RECORD_TYPE = 'Relation'
+
+/** True when `type` is the fact lane's edge-maintenance record. */
+export function isRelationRecordType(type: string): boolean {
+  return type === RELATION_RECORD_TYPE
+}
+
 /**
  * One fact record produced by a {@link DrainFactSource} (slice 5.1b,
  * decisions 2 + 11): the CLOSED payload shape the api enforces —
@@ -107,6 +117,29 @@ export interface FactDrainRecord {
     supersedes?: string
   }
 }
+
+/**
+ * One Relation retarget record produced by a {@link DrainFactSource}
+ * (tada#7 contract §4c — the desktop conversion lane mints it per live
+ * note head, tada#8): rides the FACT lane server-side — the closed
+ * four-field payload, `source` / `to_target` resolved as fact refs and
+ * `from_target` as an entity ref by the api's Relation handler.
+ */
+export interface RelationRetargetRecord {
+  internal_uuid: string
+  type: 'Relation'
+  op: 'retarget'
+  payload: {
+    relation_type: string
+    source: string
+    from_target: string
+    to_target: string
+  }
+}
+
+/** Everything a fact source may produce: immutable fact creates plus the
+ *  edge-maintenance retarget (both route down the drain's fact lane). */
+export type FactLaneRecord = FactDrainRecord | RelationRetargetRecord
 
 /** One per-record result from the drain report (§7.3). */
 export interface DrainResultStatus {

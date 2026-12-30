@@ -642,3 +642,77 @@ test('isFactRecordType mirrors the platform fact router', () => {
   assert.equal(isFactRecordType('Task'), false)
   assert.equal(isFactRecordType('event'), false, 'case-sensitive like the api router')
 })
+
+// ============================================================================
+// tada#8 — the fact lane's Relation retarget (contract §4c): a fact source
+// may emit Relation/retarget records; toDrainRecord passes the payload
+// through verbatim and keeps the record's own op; the topological order
+// puts the Event before its retarget (to_target dependency).
+// ============================================================================
+
+test('toDrainRecord: a Relation record keeps op "retarget" and its closed payload verbatim', () => {
+  const stored = {
+    internal_uuid: 'u1::2026-11-06::note::retarget',
+    type: 'Relation',
+    op: 'retarget' as const,
+    payload: {
+      relation_type: 'contained_by',
+      source: 'soil_head',
+      from_target: 'core_task',
+      to_target: 'u1::2026-11-06',
+    },
+  }
+  const record = toDrainRecord(stored, { appId: 'tada', remap: {}, knownInternal: new Set(), op: 'create' })
+  assert.equal(record.op, 'retarget')
+  assert.deepEqual(record.payload, stored.payload)
+})
+
+test('ordering: the Event precedes its retarget via the to_target reference', () => {
+  const event = makeEventFact('u1::2026-11-06')
+  const retarget = {
+    internal_uuid: 'u1::2026-11-06::note::retarget',
+    type: 'Relation' as const,
+    op: 'retarget' as const,
+    payload: {
+      relation_type: 'contained_by',
+      source: 'soil_head',
+      from_target: 'core_u1',
+      to_target: 'u1::2026-11-06',
+    },
+  }
+  const ordered = orderRecordsTopologically([retarget as unknown as DrainRecord, event as unknown as DrainRecord])
+  assert.deepEqual(ordered.map((r) => r.internal_uuid), ['u1::2026-11-06', 'u1::2026-11-06::note::retarget'])
+})
+
+test('fact lane: a source-emitted Relation retarget rides the wire after its Event', async () => {
+  const h = await makeHarness()
+  try {
+    const event = makeEventFact('u1::2026-11-06')
+    const retarget = {
+      internal_uuid: 'u1::2026-11-06::note::retarget',
+      type: 'Relation' as const,
+      op: 'retarget' as const,
+      payload: {
+        relation_type: 'contained_by',
+        source: 'soil_head',
+        from_target: 'core_u1',
+        to_target: 'u1::2026-11-06',
+      },
+    }
+    const client = makeClient(h, {
+      factSource: {
+        collect: async () => [retarget, event as unknown as typeof retarget],
+      },
+    })
+    const summary = await client.drainNow()
+    assert.equal(summary.rejected.length, 0)
+    assert.equal(summary.drained, 2)
+    const idxEvent = h.state.receivedOrder.indexOf('u1::2026-11-06')
+    const idxRetarget = h.state.receivedOrder.indexOf('u1::2026-11-06::note::retarget')
+    assert.ok(idxEvent !== -1 && idxRetarget !== -1 && idxEvent < idxRetarget, 'Event before retarget on the wire')
+    const sent = h.state.receivedPayloads.get('u1::2026-11-06::note::retarget') as Record<string, unknown>
+    assert.deepEqual(sent, retarget.payload, 'the retarget payload passes through verbatim')
+  } finally {
+    await h.cleanup()
+  }
+})

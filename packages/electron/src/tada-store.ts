@@ -76,6 +76,18 @@ export interface TadaAppkitStoreOptions {
     onPut(item: Item, isTemplate: boolean): Promise<void> | void
     onDelete(uid: string, isTemplate: boolean): Promise<void> | void
   }
+  /**
+   * The desktop notes lane (tada#8): `onPut` runs the live-note decider
+   * after every non-conversion put (mint/supersede/empty-successor enqueue
+   * + optimistic cache row), `headTextFor` overlays item reads with the
+   * fact head (a non-blank head wins over app_local.raw; a blank/absent
+   * head leaves the raw notes — pre-fact local state). A note-lane failure
+   * never fails the store write (the same swallow as the trigger hooks).
+   */
+  noteLane?: {
+    onPut(item: Item): Promise<void>
+    headTextFor(uid: string): Promise<string | undefined>
+  }
 }
 
 const TASK_TYPE = 'Task'
@@ -97,6 +109,7 @@ export class TadaAppkitStore implements Store {
   private readonly getCoreClient: () => CoreClient | null | undefined
   private readonly redrainQueue: { push(entry: PendingAmend | PendingRetire): Promise<void> } | null
   private readonly triggerDispatch: TadaAppkitStoreOptions['triggerDispatch'] | null
+  private readonly noteLane: TadaAppkitStoreOptions['noteLane'] | null
 
   constructor(opts: TadaAppkitStoreOptions) {
     this.localStore = opts.localStore
@@ -105,6 +118,7 @@ export class TadaAppkitStore implements Store {
     this.getCoreClient = opts.getCoreClient ?? (() => null)
     this.redrainQueue = opts.redrainQueue ?? null
     this.triggerDispatch = opts.triggerDispatch ?? null
+    this.noteLane = opts.noteLane ?? null
     if (this.postFlip && !this.redrainQueue) {
       throw new Error('postFlip requires a redrainQueue — drained-record edits must queue a redrain amend (or conversion retire)')
     }
@@ -127,11 +141,13 @@ export class TadaAppkitStore implements Store {
 
   async getItem(uid: string): Promise<Item | null> {
     const record = await this.localStore.getEntity(TASK_TYPE, uid)
-    return record ? entityToItem(record) : null
+    if (!record) return null
+    return this.withFactNotes(entityToItem(record), uid)
   }
 
   async listItems(): Promise<Item[]> {
-    return this.listMapped(TASK_TYPE, entityToItem)
+    const items = await this.listMapped(TASK_TYPE, entityToItem)
+    return Promise.all(items.map(async (item) => this.withFactNotes(item, item.uid)))
   }
 
   async putItem(item: Item): Promise<void> {
@@ -143,15 +159,17 @@ export class TadaAppkitStore implements Store {
     await this.deleteLocal(TASK_TYPE, uid)
   }
 
-  // -- series templates --------------------------------------------------------
+  // -- series templates -----------------------------------------------------------
 
   async getTemplate(uid: string): Promise<Item | null> {
     const record = await this.localStore.getEntity(RECURRENCE_TYPE, uid)
-    return record ? entityToTemplate(record) : null
+    if (!record) return null
+    return this.withFactNotes(entityToTemplate(record), uid)
   }
 
   async listTemplates(): Promise<Item[]> {
-    return this.listMapped(RECURRENCE_TYPE, entityToTemplate)
+    const templates = await this.listMapped(RECURRENCE_TYPE, entityToTemplate)
+    return Promise.all(templates.map(async (item) => this.withFactNotes(item, item.uid)))
   }
 
   async putTemplate(template: Item): Promise<void> {
@@ -198,6 +216,43 @@ export class TadaAppkitStore implements Store {
     return out
   }
 
+  /**
+   * The notes read overlay (tada#8, the webapp `withFactNotes` idiom): a
+   * NON-BLANK live-note head wins over `app_local.raw` (Core is the truth
+   * once the fact exists — another surface's edit converges here on the
+   * pull); a blank or absent head leaves the item untouched (the raw
+   * notes are the pre-fact local state, lossless per §6.2). Absent lane →
+   * untouched (tests, or a lane-less composition).
+   */
+  private async withFactNotes(item: Item, uid: string): Promise<Item> {
+    if (!this.noteLane) return item
+    try {
+      const notes = await this.noteLane.headTextFor(uid)
+      return notes === undefined ? item : { ...item, notes }
+    } catch {
+      /* a head-read failure degrades to the raw notes */
+      return item
+    }
+  }
+
+  /**
+   * The notes write hook (tada#8): run the live-note decider after every
+   * non-conversion put — mint/supersede/empty-successor enqueue + the
+   * optimistic cache row (see notes-lane.ts). Conversions are skipped: the
+   * fact pair owns the note half at done time (contract §7 — the webapp
+   * lane's pushFactPair polarity), and the fact-feeder's collect() owns
+   * the retarget. Never fails the store write.
+   */
+  private async runNoteLane(item: Item, conversion: boolean): Promise<void> {
+    if (!this.noteLane || conversion) return
+    try {
+      await this.noteLane.onPut(item)
+    } catch {
+      /* a note-lane failure never fails the store write; the next put of
+         the item re-runs the decider against the same head */
+    }
+  }
+
   private async putMapped(
     item: Item,
     type: string,
@@ -239,6 +294,7 @@ export class TadaAppkitStore implements Store {
           client_updated_at: ts.client_updated_at,
         })
       }
+      await this.runNoteLane(item, conversion)
       await this.dispatchPut(item, type)
       return
     }
@@ -278,6 +334,7 @@ export class TadaAppkitStore implements Store {
           client_updated_at: ts.client_updated_at,
         })
       }
+      await this.runNoteLane(item, conversion)
       await this.dispatchPut(item, type)
       return
     }
@@ -303,6 +360,7 @@ export class TadaAppkitStore implements Store {
       client_updated_at: ts.client_updated_at,
       revision: prior?.revision ?? 1,
     })
+    await this.runNoteLane(item, conversion)
     await this.dispatchPut(item, type)
   }
 
