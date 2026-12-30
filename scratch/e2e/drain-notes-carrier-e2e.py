@@ -1,9 +1,10 @@
 """Scratch-instance HTTP E2E for the tada#7 drain surface (tada notes carrier).
 
 Run with the scratch env sourced (env.sh) under the PRIMARY api venv, cwd =
-the api worktree. Talks ONLY to 127.0.0.1:7461 and reads ONLY the scratch
-DBs named by MEMOGARDEN_CORE_DB / MEMOGARDEN_SOIL_DB. Every check prints
-EXPECTED / ACTUAL and any mismatch exits non-zero.
+the api worktree. Talks ONLY to the scratch BASE (E2E_BASE, default below)
+and reads ONLY the scratch DBs named by MEMOGARDEN_CORE_DB /
+MEMOGARDEN_SOIL_DB. Every check prints EXPECTED / ACTUAL and any mismatch
+exits non-zero.
 """
 import json
 import os
@@ -13,9 +14,10 @@ import urllib.error
 import urllib.request
 import uuid
 
-BASE = "http://127.0.0.1:7461"
+BASE = os.environ.get("E2E_BASE", "http://127.0.0.1:7463")
 APP = "tada"
-SCRATCH = "/home/kureshii/.cache/memogarden-scratch/notes-carrier-e2e"
+SCRATCH = os.environ.get(
+    "E2E_SCRATCH", "/home/kureshii/ngjunsiang/scratch-e2e-20261231T014956")
 SECRET = "scratch-e2e-secret-not-prod"
 failures = []
 
@@ -46,6 +48,58 @@ def post(path, body, headers=None):
 def results(status, body):
     assert status == 200, (status, body)
     return {r["internal_uuid"]: r for r in body["results"]}
+
+
+def get_url(url, timeout=5):
+    """GET any URL. The isolation gate reads prod's health advertisement
+    over read-only HTTP — instance ids churn (2026-12-29), so the gate
+    pins the COMPARISON, never a recorded prod value."""
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read() or b"{}")
+    except OSError as exc:
+        return None, {"error": str(exc)}
+
+
+def get(path):
+    return get_url(BASE + path, timeout=15)
+
+
+def post_raw(path, body, headers=None):
+    """post() + the wire byte count of the response body (the incident
+    report's 488 B signal is a byte count, so the tada#10 scenarios
+    record one per drain)."""
+    req = urllib.request.Request(
+        BASE + path,
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", **(headers or {})},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+            return resp.status, json.loads(data), len(data)
+    except urllib.error.HTTPError as exc:
+        data = exc.read() or b"{}"
+        return exc.code, json.loads(data), len(data)
+
+
+def drain_zipped_raw(batch_id, records, key):
+    """One drain batch → ((record, result) pairs in request order, wire
+    byte count). The tada#10 batches deliberately carry a create and a
+    retire sharing ONE internal_uuid (the done window's whole point),
+    so the internal-uuid-keyed results() dict would collapse them —
+    position is the only honest index."""
+    status, body, nbytes = post_raw("/mg/drain", {
+        "app_id": APP, "device_label": "e2e",
+        "batch_id": batch_id, "records": records,
+    }, key)
+    assert status == 200, (status, body)
+    assert len(body["results"]) == len(records), (status, body)
+    return list(zip(records, body["results"])), nbytes
 
 
 def ro(env_key, query, params=()):
@@ -92,6 +146,28 @@ def sysrel_log_tail(n):
         "SELECT kind FROM change_log WHERE tbl='system_relation' ORDER BY seq DESC LIMIT ?",
         (n,))]
 
+
+# ------------------------------------------ 0. isolation gates (pre-write)
+# README recipe step 4, in-script and BEFORE ANY WRITE (the bootstrap
+# user insert below included): prove this run talks to the SCRATCH
+# instance. Prod is read read-only over its health advertisement.
+status, body = get("/-/health")
+check("gate: scratch /-/health answers 200", 200, status)
+scratch_instance_id = body.get("instance_id")
+pstatus, pbody = get_url("http://127.0.0.1:8600/-/health")
+check("gate: prod /-/health reachable (read-only comparison anchor)",
+      200, pstatus)
+prod_instance_id = pbody.get("instance_id")
+check("gate: instance_id differs from prod", True,
+      scratch_instance_id != prod_instance_id)
+print("      scratch instance_id: %s" % scratch_instance_id)
+print("      prod instance_id:    %s" % prod_instance_id)
+with open(os.environ["MEMOGARDEN_ERROR_LOG"]) as fh:
+    err_log = fh.read()
+check("gate: error log names the scratch core.db", True,
+      os.environ["MEMOGARDEN_CORE_DB"] in err_log)
+check("gate: scratch soil.db exists", True,
+      os.path.exists(os.environ["MEMOGARDEN_SOIL_DB"]))
 
 # ---------------------------------------------------------------- bootstrap
 from api.middleware.service import hash_password  # noqa: E402
@@ -272,6 +348,226 @@ rels = {r["uuid"]: [(e["relation_type"], e["target"]) for e in r.get("relations"
         for r in body["result"]["results"]}
 check("default fact read hides the superseded v1", None, rels.get(v1))
 check("v2 edge reads back soil_-prefixed (Event fact)", [("contained_by", event_uuid)], rels.get(v2))
+
+# ===========================================================================
+# tada#10 slice — capture→done inside one unflushed window (spec
+# scratch/bugfix-session-2026-12-31/spec-e2e.md, scenarios 1-4). The wire
+# shapes mirror the appkit done path for a minted-never-drained uid: the
+# completion pair (Event fact + Note fact) and the retire, all addressing
+# the same app-local uid.
+# ===========================================================================
+from api.config import settings  # noqa: E402
+
+THRESHOLD = settings.drain_defer_reject_threshold  # drain.py ledger block
+DAY = "2026-12-31"
+byte_log = []
+
+
+def t10_task_rec(uid, title):
+    return {"internal_uuid": uid, "type": "Task", "op": "create",
+            "payload": {
+                "source_id": uid, "title": title, "kind": "task",
+                "status": "confirmed", "start_at": None, "duration": None,
+                "time_zone": "Asia/Singapore", "appear_after": None,
+                "notify": None, "focus": None, "tags": [],
+                "recurrence_of": None, "follows_from": None,
+            }}
+
+
+def t10_done_recs(uid):
+    """The done op's wire shape for uid: Event fact + Note fact (the
+    pair halves) + the Task retire. The note's contained_by targets the
+    uid as an ENTITY ref — the same grammar note_rec() uses."""
+    iso = isodatetime.now()
+    event = {"internal_uuid": "%s::%s" % (uid, DAY), "type": "Event",
+             "op": "create", "payload": {
+                 "data": {"source_id": uid, "title": "one-window task",
+                          "kind": "task"},
+                 "metadata": {"source": APP, "day": DAY,
+                              "status": "completed", "resolved_at": iso},
+                 "canonical_at": iso}}
+    note = {"internal_uuid": "%s::%s::note" % (uid, DAY), "type": "Note",
+            "op": "create", "payload": {
+                "data": {"description": "completion note for " + uid},
+                "metadata": {"source": APP, "task_source_id": uid,
+                             "note_version": 1},
+                "relations": [{"relation_type": "contained_by",
+                               "target": uid, "target_type": "entity"}]}}
+    retire = {"internal_uuid": uid, "type": "Task", "op": "retire",
+              "payload": {}}
+    return event, note, retire
+
+
+def t10_soil_notes_for(uid):
+    return soil(
+        "SELECT COUNT(*) AS n FROM item WHERE _type='Note' AND "
+        "json_extract(metadata,'$.task_source_id')=?", (uid,))[0]["n"]
+
+
+def t10_soil_events_for(uid):
+    return soil(
+        "SELECT COUNT(*) AS n FROM item WHERE _type='Event' AND "
+        "json_extract(data,'$.source_id')=?", (uid,))[0]["n"]
+
+
+def t10_core_tasks_for(uid):
+    return core(
+        "SELECT uuid, superseded_by FROM entity WHERE type='Task' AND "
+        "json_extract(data,'$.source_id')=?", (uid,))
+
+
+def t10_no_rejects(label, statuses):
+    check(label + ": no terminal rejects (no dead letters)", [],
+          [s for s in statuses if s == "rejected"])
+
+
+# ------------------------------------------------- 9. happy path (healed)
+# ONE batch [create, pair, retire]: the retired buggy wire became
+# [create, pair, retire] on the tada half; the entity lane's in-batch
+# overlay resolves the retire in the SAME batch, while the fact pass —
+# which cannot see in-batch entity mints — defers the Note half ONE
+# batch (README trap). One re-flush heals the pair. Convergent
+# conversion: Event fact + Note fact applied, Task superseded, no dead
+# letter anywhere.
+UID_H = "e2e-window-1"
+event_h, note_h, retire_h = t10_done_recs(UID_H)
+create_h = t10_task_rec(UID_H, "one-window happy path")
+batch_h = [create_h, event_h, note_h, retire_h]
+z, nb = drain_zipped_raw("e2e-w1", batch_h, key)
+byte_log.append(("w1 batch [create,pair,retire]", nb))
+r_create, r_event, r_note, r_retire = [r for _, r in z]
+check("w1: create mapped", "mapped", r_create["status"])
+task_h = r_create["global_uuid"]
+task_h_plain = task_h.replace("core_", "", 1)
+check("w1: Event half applied (fact lane, no relations to resolve)",
+      "mapped", r_event["status"])
+check("w1: Note half defers ONE batch (in-batch mint invisible to "
+      "the fact pass — README trap)",
+      ("deferred", "relation target not yet drained: " + UID_H),
+      (r_note["status"], r_note["reason"]))
+check("w1: retire resolves in the SAME batch (entity lane in-batch "
+      "overlay — no unmapped window)",
+      ("mapped", task_h), (r_retire["status"], r_retire["global_uuid"]))
+h_rows = t10_core_tasks_for(UID_H)
+check("w1: exactly one Task entity in core", 1, len(h_rows))
+check("w1: Task superseded in core", True, h_rows[0]["superseded_by"] is not None)
+check("w1: Task core uuid == the create's global_uuid", task_h_plain,
+      h_rows[0]["uuid"])
+check("w1: Event fact present in soil", 1, t10_soil_events_for(UID_H))
+# the client journal replay: the pair halves re-flush alone
+z, nb = drain_zipped_raw("e2e-w1-flush2", [event_h, note_h], key)
+byte_log.append(("w1 pair re-flush", nb))
+r_event2, r_note2 = [r for _, r in z]
+check("w1 flush2: Event half duplicate", "duplicate", r_event2["status"])
+check("w1 flush2: Note half resolves (retired-target fallback)",
+      "mapped", r_note2["status"])
+note_h_uuid = r_note2["global_uuid"]
+check("w1 flush2: note edge -> retired task (item->entity, plain)",
+      [(note_h_uuid, "item", task_h_plain, "entity")], edges(note_h_uuid))
+check("w1 flush2: the retired Task did not mint a twin", 1,
+      len(t10_core_tasks_for(UID_H)))
+t10_no_rejects("w1", [r["status"] for _, r in z] +
+               [r_create["status"], r_event["status"], r_note["status"],
+                r_retire["status"]])
+
+# ---------------------------------------- 10. legacy buggy shape (incident)
+# The 12-30 incident wire: batch [pair, retire] with NO create anywhere.
+# Before the fix the retire terminal-rejected ("retire for unknown
+# internal uuid") and the conversion half-applied forever; the api half
+# of the fix DEFERS it into the #35 ledger instead.
+UID_L = "e2e-legacy-1"
+event_l, note_l, retire_l = t10_done_recs(UID_L)
+z, nb = drain_zipped_raw("e2e-l1", [event_l, note_l, retire_l], key)
+byte_log.append(("l1 incident batch [pair,retire]", nb))
+r_event, r_note, r_retire = [r for _, r in z]
+check("l1: Event half applied (incident-pinned: the fact survives)",
+      "mapped", r_event["status"])
+print("      l1 pair halves as observed: event=%s note=%s"
+      % (r_event["status"], r_note["status"]))
+check("l1: Note half non-terminal (verdict logged, not over-pinned)",
+      True, r_note["status"] in ("mapped", "deferred", "duplicate"))
+check("l1: retire DEFERS on first flush — NOT a terminal reject "
+      "(api half of the fix)",
+      ("deferred", "relation target not yet drained: " + UID_L),
+      (r_retire["status"], r_retire["reason"]))
+check("l1: no Note minted by the deferred record", 0,
+      t10_soil_notes_for(UID_L))
+check("l1: no Task entity minted", 0, len(t10_core_tasks_for(UID_L)))
+
+# ------------------------------------------------------ 11. heal (create)
+# The create lands (whenever the composer's trigger finally enqueues
+# it), then the client journal replays the SAME pair + retire records.
+UID_L_CREATE = t10_task_rec(UID_L, "one-window legacy shape")
+z, nb = drain_zipped_raw("e2e-l1-heal", [UID_L_CREATE], key)
+byte_log.append(("l1 heal batch [create]", nb))
+r_heal_create = z[0][1]
+check("l1 heal: create mapped", "mapped", r_heal_create["status"])
+task_l = r_heal_create["global_uuid"]
+task_l_plain = task_l.replace("core_", "", 1)
+z, nb = drain_zipped_raw("e2e-l1-replay", [event_l, note_l, retire_l], key)
+byte_log.append(("l1 pair+retire journal replay", nb))
+r_event3, r_note3, r_retire3 = [r for _, r in z]
+check("l1 replay: Event half duplicate (settled in the incident batch)",
+      "duplicate", r_event3["status"])
+check("l1 replay: Note half resolves now that the create drained",
+      "mapped", r_note3["status"])
+note_l_uuid = r_note3["global_uuid"]
+check("l1 replay: retire resolves as the supersede",
+      ("mapped", task_l), (r_retire3["status"], r_retire3["global_uuid"]))
+l_rows = t10_core_tasks_for(UID_L)
+check("l1 end state: exactly one Task, superseded", 1, len(l_rows))
+check("l1 end state: superseded_by set", True,
+      l_rows[0]["superseded_by"] is not None)
+check("l1 end state: Task uuid == the healing create's global_uuid",
+      task_l_plain, l_rows[0]["uuid"])
+check("l1 end state: Event fact present", 1, t10_soil_events_for(UID_L))
+check("l1 end state: Note fact present with edge -> the (retired) task",
+      [(note_l_uuid, "item", task_l_plain, "entity")], edges(note_l_uuid))
+t10_no_rejects("l1+heal", [r_event["status"], r_note["status"],
+                           r_retire["status"], r_heal_create["status"],
+                           r_event3["status"], r_note3["status"],
+                           r_retire3["status"]])
+
+# --------------------------------------- 12. ledger threshold (ghost guard)
+# A fresh uid, [pair, retire] with NO create EVER: the retire's defer is
+# correct but never resolves. The #35 ledger counts consecutive flushes
+# on the same record (app + internal_uuid + payload hash) and converts
+# to a terminal rejected past the threshold — the forever-ghost
+# protection must survive the new defer.
+UID_G = "e2e-ghost-1"
+event_g, note_g, retire_g = t10_done_recs(UID_G)
+z, nb = drain_zipped_raw("e2e-g1", [event_g, note_g, retire_g], key)
+byte_log.append(("g1 ghost batch [pair,retire] (flush 1)", nb))
+r_event, r_note, r_retire = [r for _, r in z]
+check("g1: retire defers (flush 1 of %d)" % THRESHOLD,
+      ("deferred", "relation target not yet drained: " + UID_G),
+      (r_retire["status"], r_retire["reason"]))
+ghost = [(1, r_retire["status"], r_retire["reason"], nb)]
+for i in range(2, THRESHOLD + 2):
+    z, nb = drain_zipped_raw("e2e-g%d" % i, [retire_g], key)
+    r = z[0][1]
+    ghost.append((i, r["status"], r.get("reason"), nb))
+    byte_log.append(("g1 retire re-flush %d" % i, nb))
+g_statuses = [s for _, s, _, _ in ghost]
+# Flushes 1..threshold-1 defer; flush #threshold converts (the ledger
+# counts the first flush as 1 and converts at count >= threshold); the
+# entry is deleted on conversion, so flush #threshold+1 starts a fresh
+# count and defers again (in-memory ledger reset — observed, code-pinned
+# at drain.py's ledger block).
+expected_g = ["deferred"] * (THRESHOLD - 1) + ["rejected", "deferred"]
+check("g1: verdict sequence over %d flushes (defer ×%d → terminal "
+      "reject at threshold → reset)" % (THRESHOLD + 1, THRESHOLD - 1),
+      expected_g, g_statuses)
+check("g1: terminal reason is the #35 forever-ghost string",
+      "relation target never drained after repeated flushes: " + UID_G,
+      ghost[THRESHOLD - 1][2])
+check("g1: the ghost never minted a Task", 0, len(t10_core_tasks_for(UID_G)))
+t10_no_rejects("g1 non-ledger records", [r_event["status"], r_note["status"]])
+
+print()
+print("tada#10 drain response byte counts:")
+for label, n in byte_log:
+    print("  %-42s %5d B" % (label, n))
 
 print()
 print("E2E RESULT:", "ALL PASS" if not failures else "FAILURES: %d %s" % (len(failures), failures))
