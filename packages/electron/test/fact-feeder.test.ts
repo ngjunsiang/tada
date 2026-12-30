@@ -37,10 +37,28 @@ interface FeederHarness {
   cleanup(): Promise<void>
 }
 
-async function makeFeederHarness(): Promise<FeederHarness> {
+async function makeFeederHarness(opts?: {
+  notesHead?: (uid: string) => Promise<{
+    uuid: string
+    data: Record<string, unknown>
+    metadata: Record<string, unknown> | null
+  } | null>
+  entityRefOf?: (uid: string) => Promise<string>
+  globalRefOf?: (internal: string) => Promise<string>
+}): Promise<FeederHarness> {
   const { root, cleanup } = await makeTempRoot()
   const store = await LocalStore.open({ appSlug: 'tada', rootDir: path.join(root, 'store') })
-  return { store, feeder: new SnapshotFactFeeder({ localStore: store, appId: 'tada' }), cleanup }
+  return {
+    store,
+    feeder: new SnapshotFactFeeder({
+      localStore: store,
+      appId: 'tada',
+      ...(opts?.notesHead ? { notesHead: opts.notesHead } : {}),
+      ...(opts?.entityRefOf ? { entityRefOf: opts.entityRefOf } : {}),
+      ...(opts?.globalRefOf ? { globalRefOf: opts.globalRefOf } : {}),
+    }),
+    cleanup,
+  }
 }
 
 const UID_A = '0123abcd-0000-4000-8000-00000000000a'
@@ -713,4 +731,148 @@ test('translate: links absent from the item contribute nothing (byte-shape parit
     ['day', 'resolved_at', 'source', 'status'],
     'metadata keys unchanged when no links exist',
   )
+})
+
+// ============================================================================
+// tada#8 — the conversion polarity (contract §7): a NON-BLANK live note
+// head sheds the Note half and emits the edge retarget; no head or a blank
+// head (P2's "no notes") keeps today's pair byte-identical.
+// ============================================================================
+
+function liveHeadRow(): { uuid: string; data: Record<string, unknown>; metadata: Record<string, unknown> | null } {
+  return {
+    uuid: 'soil_head-uuid',
+    data: { description: 'live prose' },
+    metadata: { source: 'tada', task_source_id: UID_A, note_version: 2 },
+  }
+}
+
+test('collect (tada#8): a non-blank live head sheds the Note half and emits the retarget', async () => {
+  const h = await makeFeederHarness({
+    notesHead: async (uid) => (uid === UID_A ? liveHeadRow() : null),
+  })
+  try {
+    await writeDay(h, '2026-11-06', 'Asia/Singapore', [
+      makeEntry({ uid: UID_A, notes: 'snapshot prose — would duplicate the head' }),
+    ])
+    const records = await h.feeder.collect()
+    assert.deepEqual(
+      records.map((r) => r.internal_uuid),
+      [`${UID_A}::2026-11-06`, `${UID_A}::2026-11-06::note::retarget`],
+      'Event first, then the retarget; NO Note half (the head owns the prose)',
+    )
+    const retarget = records[1] as {
+      type: string
+      op: string
+      payload: Record<string, unknown>
+    }
+    assert.equal(retarget.type, 'Relation')
+    assert.equal(retarget.op, 'retarget')
+    assert.deepEqual(retarget.payload, {
+      relation_type: 'contained_by',
+      source: 'soil_head-uuid',
+      from_target: UID_A,
+      to_target: `${UID_A}::2026-11-06`,
+    })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('collect (tada#8): the retarget rides the injected ref resolvers (core_ entity, soil_ source)', async () => {
+  const h = await makeFeederHarness({
+    notesHead: async (uid) => (uid === UID_A ? liveHeadRow() : null),
+    entityRefOf: async (uid) => `core_${uid}`,
+    globalRefOf: async (internal) => (internal === 'soil_head-uuid' ? 'soil_head-uuid' : internal),
+  })
+  try {
+    await writeDay(h, '2026-11-06', 'Asia/Singapore', [makeEntry({ uid: UID_A })])
+    const records = await h.feeder.collect()
+    const retarget = records[1] as { payload: Record<string, unknown> }
+    assert.equal(retarget.payload['from_target'], `core_${UID_A}`)
+    assert.equal(retarget.payload['source'], 'soil_head-uuid')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('collect (tada#8): a blank head or no head keeps today\'s pair byte-identical (no retarget)', async () => {
+  const blank = liveHeadRow()
+  blank.data = { description: '   ' }
+  for (const head of [null, blank]) {
+    const h = await makeFeederHarness({ notesHead: async () => head })
+    try {
+      await writeDay(h, '2026-11-06', 'Asia/Singapore', [makeEntry({ uid: UID_A, notes: 'body' })])
+      const records = await h.feeder.collect()
+      assert.deepEqual(
+        records.map((r) => r.internal_uuid),
+        [`${UID_A}::2026-11-06`, `${UID_A}::2026-11-06::note`],
+      )
+    } finally {
+      await h.cleanup()
+    }
+  }
+})
+
+test('collect (tada#8): translate withNoteHalf=false sheds only the Note half (exported surface)', () => {
+  const records = translateSnapshotEntry(
+    makeEntry({ uid: UID_A, notes: 'would-be duplicated' }),
+    '2026-11-06',
+    'Asia/Singapore',
+    'tada',
+    undefined,
+    { withNoteHalf: false },
+  )
+  assert.equal(records.length, 1)
+  assert.equal(records[0].type, 'Event')
+})
+
+test('cursor (tada#8): the retarget ack counts toward its uid; an un-acked retarget holds the boundary', async () => {
+  const h = await makeFeederHarness({
+    notesHead: async (uid) => (uid === UID_A ? liveHeadRow() : null),
+  })
+  try {
+    await writeDay(h, '2026-11-06', 'Asia/Singapore', [makeEntry({ uid: UID_A })])
+    // Run 1: the Event maps; the retarget defers (absent from the results)
+    const run1 = await h.feeder.collect()
+    assert.equal(run1.length, 2)
+    await h.feeder.onBatchAcked!([
+      { internal_uuid: `${UID_A}::2026-11-06`, status: 'mapped', global_uuid: 'soil_event' },
+    ])
+    const cursor1 = await h.feeder.readCursor()
+    assert.deepEqual(
+      cursor1,
+      { last_day: null, boundary: {} },
+      'zero satisfied uids (only the Event acked of two records) → the cursor is untouched and the whole day re-emits',
+    )
+    // Run 2: re-collect re-emits the whole entry; both ack this time
+    const run2 = await h.feeder.collect()
+    assert.deepEqual(
+      run2.map((r) => r.internal_uuid),
+      run1.map((r) => r.internal_uuid),
+      'deterministic re-emission while the retarget is unsettled',
+    )
+    await h.feeder.onBatchAcked!([
+      { internal_uuid: `${UID_A}::2026-11-06`, status: 'duplicate', global_uuid: 'soil_event' },
+      { internal_uuid: `${UID_A}::2026-11-06::note::retarget`, status: 'mapped', global_uuid: 'soil_head-uuid' },
+    ])
+    const cursor2 = await h.feeder.readCursor()
+    assert.ok(
+      cursor2.last_day !== null && cursor2.last_day > '2026-11-06',
+      'both records terminal → the frontier passes the day',
+    )
+    // and a third collect is a no-op
+    assert.equal((await h.feeder.collect()).length, 0)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('parse (tada#8): the retarget uuid parses to (uid, day); non-retarget 4-part ids do not', () => {
+  assert.deepEqual(parseFactInternalUuid(`${UID_A}::2026-11-06::note::retarget`), {
+    uid: UID_A,
+    day: '2026-11-06',
+  })
+  assert.equal(parseFactInternalUuid(`${UID_A}::2026-11-06::note::other`), null)
+  assert.equal(parseFactInternalUuid(`${UID_A}::2026-11-06::x::retarget`), null)
 })

@@ -37,6 +37,8 @@ export type {
   DrainLogEntry,
   DrainSummary,
   FactDrainRecord,
+  FactLaneRecord,
+  RelationRetargetRecord,
   InstanceEntry,
   InstanceRegistryFile,
   IdentityMode,
@@ -46,7 +48,12 @@ export type {
   ClaimOutcome,
   NativeEnrollmentRequest,
 } from './types.js'
-export { DRAINABLE_FACT_TYPES, isFactRecordType } from './types.js'
+export {
+  DRAINABLE_FACT_TYPES,
+  RELATION_RECORD_TYPE,
+  isFactRecordType,
+  isRelationRecordType,
+} from './types.js'
 
 // store (§6)
 export {

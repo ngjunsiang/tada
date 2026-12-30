@@ -242,3 +242,147 @@ test('snapshot appends dedupe by uid (FileStore parity)', async () => {
     await tmp.cleanup()
   }
 })
+
+// ============================================================================
+// tada#8 — the desktop notes lane through the store: the put hook runs the
+// live-note decider (mint/supersede/empty-successor, conversions skipped,
+// rollover sweeps skipped) and reads overlay item.notes with the fact head.
+// ============================================================================
+
+import { RedrainAmendQueue } from '../src/redrain.js'
+import { NOTE_FACTS_FILE, NoteLane } from '../src/notes-lane.js'
+
+async function makeNotedStore(root: string, opts: { postFlip?: boolean } = {}): Promise<{
+  store: TadaAppkitStore
+  localStore: LocalStore
+  lane: NoteLane
+  queue: RedrainAmendQueue
+}> {
+  const localStore = await LocalStore.open({ appSlug: 'tada', rootDir: root })
+  const queue = new RedrainAmendQueue({ localStore, appId: 'tada' })
+  await queue.load()
+  const lane = new NoteLane({ localStore, appId: 'tada' })
+  await lane.load()
+  const store = new TadaAppkitStore({
+    localStore,
+    zone: 'Asia/Singapore',
+    noteLane: lane,
+    ...(opts.postFlip ? { postFlip: true, redrainQueue: queue } : {}),
+  })
+  return { store, localStore, lane, queue }
+}
+
+test('tada#8: putItem with notes mints v1 through the lane; the read overlays the head', async () => {
+  const tmp = await makeTempRoot()
+  try {
+    const { store, lane } = await makeNotedStore(tmp.root)
+    const item = makeItem({ notes: '  first prose  ' })
+    await store.putItem(item)
+    assert.equal(lane.pendingCount, 1)
+    const [record] = await lane.collect()
+    assert.equal(record.internal_uuid, `${item.uid}::note`)
+
+    // the read overlays from the head (the optimistic row carries the text)
+    const fetched = await store.getItem(item.uid)
+    assert.equal(fetched?.notes, 'first prose')
+
+    // a pulled head (higher version) wins over app_local.raw
+    await lane.pullNotes(async () => ({
+      results: [
+        {
+          uuid: `soil_${item.uid}::note::v9`,
+          data: { description: 'pulled head truth' },
+          metadata: { source: 'tada', task_source_id: item.uid, note_version: 9 },
+          relations: [{ relation_type: 'contained_by', target: `core_${item.uid}` }],
+        },
+      ],
+      total: 1,
+      count: 1,
+    }))
+    const overlayed = await store.getItem(item.uid)
+    assert.equal(overlayed?.notes, 'pulled head truth')
+    const list = await store.listItems()
+    assert.equal(list.find((i) => i.uid === item.uid)?.notes, 'pulled head truth')
+  } finally {
+    await tmp.cleanup()
+  }
+})
+
+test('tada#8: unchanged notes put nothing; changed notes supersede; cleared notes mint the EMPTY successor', async () => {
+  const tmp = await makeTempRoot()
+  try {
+    const { store, lane } = await makeNotedStore(tmp.root)
+    const uid = makeUid()
+    await store.putItem(makeItem({ uid, notes: 'v1' }))
+    assert.equal(lane.pendingCount, 1)
+    await store.putItem(makeItem({ uid, notes: 'v1' }))
+    await store.putItem(makeItem({ uid, notes: ' v1 ' }))
+    assert.equal(lane.pendingCount, 1, 'same trimmed text → no new effect')
+    await store.putItem(makeItem({ uid, notes: 'v2' }))
+    const uuids = (await lane.collect()).map((r) => r.internal_uuid)
+    assert.ok(uuids.includes(`${uid}::note::v2`), 'v2 minted')
+    await store.putItem(makeItem({ uid, notes: '' }))
+    const records = await lane.collect()
+    const v3 = records.find((r) => r.internal_uuid === `${uid}::note::v3`) as {
+      payload: Record<string, unknown>
+    }
+    assert.ok(v3, 'the cleared put minted the empty successor (current P2 — tada#11 parks the switch)')
+    assert.deepEqual(v3.payload['data'], { description: '' })
+  } finally {
+    await tmp.cleanup()
+  }
+})
+
+test('tada#8: a conversion put (newly terminal) skips the decider — the fact pair owns the note half', async () => {
+  const tmp = await makeTempRoot()
+  try {
+    const { store, lane } = await makeNotedStore(tmp.root)
+    const uid = makeUid()
+    await store.putItem(makeItem({ uid, notes: 'v1' }))
+    assert.equal(lane.pendingCount, 1)
+    // the done: completedAt appears + the notes are EDITED in the same put —
+    // the conversion skip must win (the snapshot entry + retarget own it)
+    await store.putItem(makeItem({ uid, notes: 'edited at done' , completedAt: '2026-03-05T09:00' }))
+    const uuids = (await lane.collect()).map((r) => r.internal_uuid)
+    assert.ok(!uuids.includes(`${uid}::note::v2`), 'no supersede minted at the conversion')
+    assert.equal(lane.pendingCount, 1)
+  } finally {
+    await tmp.cleanup()
+  }
+})
+
+test('tada#8: a rollover-sweep put (read-only, drained record) never runs the decider', async () => {
+  const tmp = await makeTempRoot()
+  try {
+    const { store, lane, localStore } = await makeNotedStore(tmp.root, { postFlip: true })
+    const uid = makeUid()
+    await store.putItem(makeItem({ uid, notes: 'draft' }))
+    await localStore.recordRemap({ [uid]: 'core_drained' })
+    const before = lane.pendingCount
+    await store.withReadOnlyRollover(async () => {
+      await store.putItem(makeItem({ uid, notes: 'sweep write' }))
+    })
+    assert.equal(lane.pendingCount, before, 'the sweep write queues no note effect')
+  } finally {
+    await tmp.cleanup()
+  }
+})
+
+test('tada#8: absent head leaves app_local.raw notes untouched on reads', async () => {
+  const tmp = await makeTempRoot()
+  try {
+    const { store, localStore } = await makeNotedStore(tmp.root)
+    const item = makeItem({ notes: 'raw local prose' })
+    await store.putItem(item)
+    // Empty the cache (the pre-pull state on a fresh lane): the head is
+    // undefined, so the read falls back to the lossless app_local.raw.
+    await localStore.writeAppLocalJson(NOTE_FACTS_FILE, [])
+    const lane2 = new NoteLane({ localStore, appId: 'tada' })
+    await lane2.load()
+    const store2 = new TadaAppkitStore({ localStore, zone: 'Asia/Singapore', noteLane: lane2 })
+    const got = await store2.getItem(item.uid)
+    assert.equal(got?.notes, 'raw local prose')
+  } finally {
+    await tmp.cleanup()
+  }
+})

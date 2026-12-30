@@ -36,6 +36,7 @@ import type {
 } from './connection.js'
 import {
   isFactRecordType,
+  isRelationRecordType,
 } from './types.js'
 import type {
   DrainLogEntry,
@@ -43,7 +44,7 @@ import type {
   DrainResponse,
   DrainResultStatus,
   DrainSummary,
-  FactDrainRecord,
+  FactLaneRecord,
   RemapTable,
   StoredEntityRecord,
 } from './types.js'
@@ -114,8 +115,11 @@ export interface DrainNowOptions {
  * Note lands after its Event.
  *
  * Contract:
- * - `collect()` returns only fact-shaped records (`type` Event/Note,
- *   `op:"create"`); anything else fails the run loudly (app bug).
+ * - `collect()` returns fact-lane records ONLY: immutable fact creates
+ *   (`type` Event/Note, `op:"create"`) plus — tada#8 desktop lane — the
+ *   edge-maintenance retarget (`type` Relation, `op:"retarget"`, contract
+ *   §4c; the api routes Relation records down the fact lane). Anything else
+ *   fails the run loudly (app bug).
  * - Records are re-emitted every run until their containing batch is acked
  *   (the source owns its own cursor); the server dedupes via
  *   `metadata.refs.<app_id>` replay / cross-lane adopt, so crash replays
@@ -126,7 +130,7 @@ export interface DrainNowOptions {
  *   deferred/rejected records stay un-acked and will re-arrive.
  */
 export interface DrainFactSource {
-  collect(): Promise<FactDrainRecord[]>
+  collect(): Promise<FactLaneRecord[]>
   onBatchAcked?(results: DrainResultStatus[]): Promise<void>
 }
 
@@ -189,14 +193,16 @@ export function stripAppLocal(payload: Record<string, unknown>): Record<string, 
  * store are OMITTED (orphan internal refs would defer the whole record on
  * Core forever); raw payload string fields stay untouched.
  *
- * Fact records (`type` Event/Note — slice 5.1b) take the fact branch: the
- * payload is the closed `{data, metadata, canonical_at?, relations?}`
- * shape and passes through verbatim (no `app_local` to strip; unknown
- * payload keys are a server-side reject), the collision guard checks
- * `metadata.drain` / `metadata.refs.<app_id>` instead of the top-level
- * namespaces, and the relation rewrite is IDENTICAL — remap values may be
- * `soil_`-prefixed for facts and `core_`-prefixed for entities; the
- * rewrite is value-agnostic.
+ * Fact records (`type` Event/Note — slice 5.1b — plus the fact lane's
+ * Relation retarget, tada#8) take the fact branch: the payload is the
+ * closed fact shape and passes through verbatim (no `app_local` to strip;
+ * unknown payload keys are a server-side reject), the collision guard
+ * checks `metadata.drain` / `metadata.refs.<app_id>` instead of the
+ * top-level namespaces, and the relation rewrite is IDENTICAL — remap
+ * values may be `soil_`-prefixed for facts and `core_`-prefixed for
+ * entities; the rewrite is value-agnostic. A Relation record keeps its own
+ * `op:"retarget"` (the api's relation handler accepts nothing else); facts
+ * take the caller's `op` (always `create` on this lane).
  */
 export function toDrainRecord(
   stored: {
@@ -205,12 +211,13 @@ export function toDrainRecord(
     payload: Record<string, unknown>
     client_created_at?: string
     client_updated_at?: string
+    op?: DrainRecord['op']
   },
   opts: { appId: string; remap: RemapTable; knownInternal: Set<string>; op: 'create' | 'amend' },
 ): DrainRecord {
-  const isFact = isFactRecordType(stored.type)
-  const payload = isFact ? { ...stored.payload } : stripAppLocal(stored.payload)
-  if (isFact) {
+  const isFactLane = isFactRecordType(stored.type) || isRelationRecordType(stored.type)
+  const payload = isFactLane ? { ...stored.payload } : stripAppLocal(stored.payload)
+  if (isFactLane) {
     assertNoFactPayloadCollision(stored.internal_uuid, payload, opts.appId)
   } else {
     assertNoPayloadCollision(stored.internal_uuid, payload, opts.appId)
@@ -244,7 +251,7 @@ export function toDrainRecord(
   const record: DrainRecord = {
     internal_uuid: stored.internal_uuid,
     type: stored.type,
-    op: opts.op,
+    op: isRelationRecordType(stored.type) ? 'retarget' : opts.op,
     payload,
   }
   if (stored.client_created_at !== undefined) record.client_created_at = stored.client_created_at
@@ -405,10 +412,13 @@ export class DrainClient {
     if (this.factSource) {
       const collected = await this.factSource.collect()
       for (const fact of collected) {
-        if (!isFactRecordType(fact.type) || fact.op !== 'create') {
+        const shaped =
+          (isFactRecordType(fact.type) && fact.op === 'create') ||
+          (isRelationRecordType(fact.type) && fact.op === 'retarget')
+        if (!shaped) {
           throw new AppkitError(
-            `fact source produced a non-fact record (${fact.type} op ${String(fact.op)}) — ` +
-              `the fact lane carries immutable Event/Note creates only`,
+            `fact source produced a non-fact-lane record (${fact.type} op ${String(fact.op)}) — ` +
+              `the fact lane carries immutable Event/Note creates and Relation retargets only`,
             'invalid_fact_record',
           )
         }

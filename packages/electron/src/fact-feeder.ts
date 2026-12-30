@@ -14,7 +14,11 @@
  *                    METADATA; read from the stored Task record's
  *                    lossless app_local.raw, absent stays absent)}
  *          canonical_at resolved_at (completed) else (start_at else resolved_at)
- *   Note   internal uuid `<uid>::<day>::note`   (only when notes non-blank)
+ *   Note   internal uuid `<uid>::<day>::note`   (only when notes non-blank
+ *          AND no non-blank live note head — tada#8's §7 polarity: with a
+ *          live head the prose already lives in the head's fact, so the
+ *          pair sheds its Note half and a Relation/retarget record moves
+ *          the head's edge onto this Event instead)
  *          data     {description: <raw notes>}
  *          metadata {source: <appId>, day, task_source_id: <raw uid>}
  *          relations [{relation_type: "contained_by", target: <Event internal uuid>}]
@@ -48,12 +52,15 @@ import { DateTime } from 'luxon'
 import { SnapshotSchema, type Snapshot, type SnapshotEntry } from '@tada/core'
 import {
   AppkitError,
+  buildRetargetEffect,
   type DrainFactSource,
   type DrainResultStatus,
   type FactDrainRecord,
+  type FactLaneRecord,
   type LocalStore,
 } from '@memogarden/appkit'
 
+import { noteTextOf, type CachedNoteRow } from './notes-lane.js'
 import { rawItemOfPayload } from './mapping.js'
 
 // ============================================================================
@@ -103,11 +110,16 @@ export function noteInternalUuid(uid: string, day: string): string {
   return `${uid}::${day}::note`
 }
 
-/** Parse a deterministic fact uuid back to (uid, day); null for non-fact ids. */
+/** Parse a deterministic fact uuid back to (uid, day); null for non-fact ids.
+ *  The conversion retarget (`<uid>::<day>::note::retarget`, tada#8) parses
+ *  too — its ack must count toward its uid so the cursor's boundary holds
+ *  until the edge move lands (an un-acked retarget re-emits its whole
+ *  entry; the Event re-answers `duplicate`). */
 export function parseFactInternalUuid(internal: string): { uid: string; day: string } | null {
   const parts = internal.split('::')
-  if (parts.length !== 2 && parts.length !== 3) return null
+  if (parts.length !== 2 && parts.length !== 3 && parts.length !== 4) return null
   if (parts.length === 3 && parts[2] !== 'note') return null
+  if (parts.length === 4 && (parts[2] !== 'note' || parts[3] !== 'retarget')) return null
   const [uid, day] = parts
   if (!UID_RE.test(uid) || !DAY_RE.test(day)) return null
   return { uid, day }
@@ -182,6 +194,13 @@ const STATUS_BY_OUTCOME: Record<string, string> = {
  * (recurrenceOf/followedFrom) — R3: they ride into memory at conversion
  * (event.yaml METADATA; the importer lane carries them, translate.py).
  * Absent links stay absent (degrade, never fabricate).
+ *
+ * `opts.withNoteHalf` (tada#8, contract §7's polarity — the webapp lane's
+ * 0338789 fix): false sheds the Note half for a conversion whose NON-BLANK
+ * live note head already holds the prose (the caller emits the retarget
+ * that moves the head's edge onto this Event). Default true — today's
+ * pair, byte-identical (no live-head knowledge wired, or a blank/absent
+ * head).
  */
 export function translateSnapshotEntry(
   entry: SnapshotEntry,
@@ -189,7 +208,9 @@ export function translateSnapshotEntry(
   timeZone: string,
   appId: string,
   links?: { recurrenceOf?: string; followedFrom?: string },
+  opts?: { withNoteHalf?: boolean },
 ): FactDrainRecord[] {
+  const withNoteHalf = opts?.withNoteHalf ?? true
   const status = STATUS_BY_OUTCOME[entry.outcome]
   if (status === undefined) return []
 
@@ -228,7 +249,7 @@ export function translateSnapshotEntry(
   }
 
   const notes = entry.notes ?? ''
-  if (!notes.trim()) return [event]
+  if (!withNoteHalf || !notes.trim()) return [event]
 
   const note: FactDrainRecord = {
     internal_uuid: noteInternalUuid(entry.uid, day),
@@ -252,15 +273,40 @@ export interface SnapshotFactFeederOptions {
   localStore: LocalStore
   /** The drain app_id — also `metadata.source` on every payload (server: MUST equal app_id). */
   appId: string
+  /**
+   * The live-note head lookup (tada#8, contract §7's polarity): the note
+   * lane's cached head row for an entry uid, or null when none. Absent =
+   * no live-head knowledge — every entry keeps today's Note half (the
+   * pre-#7 shape).
+   */
+  notesHead?: (uid: string) => Promise<CachedNoteRow | null>
+  /** The entity ref note edges name (`core_<uid>` when drained, else the
+   *  internal uid — the retarget's `from_target`, contract §4a/P6). */
+  entityRefOf?: (uid: string) => Promise<string>
+  /** Read-through-remap ref for the retarget's `source` (the head row's
+   *  uuid may still be the pending internal uuid after a drain acked). */
+  globalRefOf?: (internal: string) => Promise<string>
 }
 
 export class SnapshotFactFeeder implements DrainFactSource {
   private readonly localStore: LocalStore
   readonly appId: string
+  private readonly notesHead?: (uid: string) => Promise<CachedNoteRow | null>
+  private readonly entityRefOf?: (uid: string) => Promise<string>
+  private readonly globalRefOf?: (internal: string) => Promise<string>
+  /** The current emission's fact uuids → (uid, day), rebuilt per collect() —
+   *  the satisfaction input for onBatchAcked (see its docstring). */
+  private lastEmission = new Map<string, { uid: string; day: string }>()
+  /** Terminal acks accumulated across the current run's batches (reset by
+   *  collect(); a run's batches are settled sequentially). */
+  private runAcks = new Set<string>()
 
   constructor(opts: SnapshotFactFeederOptions) {
     this.localStore = opts.localStore
     this.appId = opts.appId
+    this.notesHead = opts.notesHead
+    this.entityRefOf = opts.entityRefOf
+    this.globalRefOf = opts.globalRefOf
   }
 
   // -- cursor -----------------------------------------------------------------
@@ -318,15 +364,26 @@ export class SnapshotFactFeeder implements DrainFactSource {
 
   /**
    * Fact records for every not-yet-cursor-covered day, ascending by day;
-   * entries within a day sorted by uid; Event before its Note. Deterministic:
-   * identical snapshot + cursor + item-record state rebuild identical record
-   * streams (kill-9 replay safety) — the link lookup reads frozen records:
-   * a done/cancelled item is core-frozen, so its chain links cannot change
-   * under a re-emitted entry.
+   * entries within a day sorted by uid; Event before its Note, and the
+   * conversion retarget after both (tada#8, contract §4d's wire order).
+   * Deterministic: identical snapshot + cursor + item-record + note-cache
+   * state rebuild identical record streams (kill-9 replay safety) — the
+   * link lookup reads frozen records (a done/cancelled item is core-frozen,
+   * so its chain links cannot change under a re-emitted entry) and the head
+   * lookup rides the note cache, whose pulled rows converge toward the same
+   * server truth the re-emitted records drain against.
+   *
+   * The conversion polarity (contract §7): an entry whose uid carries a
+   * NON-BLANK live head yields the Event WITHOUT a Note half plus a
+   * retarget record (the head's edge moves onto this Event; its ack counts
+   * toward the uid, so the cursor holds until it lands); no head or a blank
+   * head (P2's "no notes") yields today's pair byte-identically.
    */
-  async collect(): Promise<FactDrainRecord[]> {
+  async collect(): Promise<FactLaneRecord[]> {
     const cursor = await this.readCursor()
-    const out: FactDrainRecord[] = []
+    const out: FactLaneRecord[] = []
+    this.lastEmission = new Map()
+    this.runAcks = new Set()
     for (const day of await this.snapshotDates()) {
       if (cursor.last_day !== null && day < cursor.last_day) continue
       const done =
@@ -340,18 +397,44 @@ export class SnapshotFactFeeder implements DrainFactSource {
       const entries = [...snap.entries].sort((a, b) => (a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0))
       for (const entry of entries) {
         if (done.has(entry.uid)) continue
-        out.push(
-          ...translateSnapshotEntry(
-            entry,
-            day,
-            snap.timeZone,
-            this.appId,
-            await this.linksOf(entry.uid),
-          ),
+        const head = this.notesHead ? await this.notesHead(entry.uid) : null
+        const headText = head === null ? undefined : noteTextOf(head)
+        const emitted = translateSnapshotEntry(
+          entry,
+          day,
+          snap.timeZone,
+          this.appId,
+          await this.linksOf(entry.uid),
+          { withNoteHalf: headText === undefined },
         )
+        if (head !== null && headText !== undefined) {
+          emitted.push(await this.retargetFor(entry.uid, day, head))
+        }
+        for (const record of emitted) {
+          this.lastEmission.set(record.internal_uuid, { uid: entry.uid, day })
+        }
+        out.push(...emitted)
       }
     }
     return out
+  }
+
+  /** The conversion retarget record (contract §4c): the note head's
+   *  `contained_by` edge moves from the Task entity onto this entry's Event
+   *  fact in one server-side soil txn. Deterministic internal uuid
+   *  `<uid>::<day>::note::retarget` — replay-safe; `source` is the head's
+   *  read-through-remap ref, `from_target` the entity ref (P6: deleted
+   *  best-effort server-side), `to_target` the same-batch Event's internal
+   *  uuid (the fact overlay resolves it). */
+  private async retargetFor(uid: string, day: string, head: CachedNoteRow): Promise<FactLaneRecord> {
+    const record = buildRetargetEffect(this.appId, {
+      uid,
+      day,
+      source: this.globalRefOf ? await this.globalRefOf(head.uuid) : head.uuid,
+      fromTarget: this.entityRefOf ? await this.entityRefOf(uid) : uid,
+      toTarget: eventInternalUuid(uid, day),
+    }).records[0]!
+    return record as unknown as FactLaneRecord
   }
 
   /**
@@ -372,8 +455,16 @@ export class SnapshotFactFeeder implements DrainFactSource {
 
   /**
    * Write-after-ack cursor advance (decision 14): walk candidate days
-   * ascending; a day is covered when every drainable uid of that day has a
-   * terminal-success result (this run's acks ∪ the existing boundary).
+   * ascending; a day is covered when every drainable uid of that day is
+   * SATISFIED — tada#8: a uid is satisfied only when every record uuid the
+   * current emission carries for it came back terminal (mapped/duplicate),
+   * accumulated across the run's batches and reset by the next collect()
+   * — an Event acking while its conversion retarget defers must NOT pass
+   * the frontier (the edge move would be lost; the next run re-emits the
+   * whole entry and the Event re-answers `duplicate`). Acked uuids outside
+   * the current emission (crash-replay batches predating this collect)
+   * satisfy their parsed (uid, day) as before — a replayed batch carries
+   * its complete original record set, so its answers are complete too.
    * Covered days move the frontier; the first day with remaining uids
    * becomes last_day with the covered uids as its boundary; a day with NO
    * progress stops the walk WITHOUT moving the frontier past undrained
@@ -383,17 +474,52 @@ export class SnapshotFactFeeder implements DrainFactSource {
    * of re-emitting the final day as duplicates on every future run.
    */
   async onBatchAcked(results: DrainResultStatus[]): Promise<void> {
-    const ackedByDay = new Map<string, Set<string>>()
+    const terminal = new Set<string>()
     for (const result of results) {
-      if (result.status !== 'mapped' && result.status !== 'duplicate') continue
-      const parsed = parseFactInternalUuid(result.internal_uuid)
-      if (!parsed) continue // entity result, or a fact uuid this feeder did not mint
-      let set = ackedByDay.get(parsed.day)
-      if (!set) {
-        set = new Set<string>()
-        ackedByDay.set(parsed.day, set)
+      if (result.status === 'mapped' || result.status === 'duplicate') {
+        terminal.add(result.internal_uuid)
+        this.runAcks.add(result.internal_uuid)
       }
-      set.add(parsed.uid)
+    }
+    // Satisfaction over the current emission: group emitted uuids by
+    // (day, uid); a group whose members are ALL terminal satisfies its uid.
+    const emittedByGroup = new Map<string, { day: string; uid: string; uuids: Set<string> }>()
+    for (const [uuid, ref] of this.lastEmission) {
+      const key = `${ref.day}::${ref.uid}`
+      let group = emittedByGroup.get(key)
+      if (!group) {
+        group = { day: ref.day, uid: ref.uid, uuids: new Set() }
+        emittedByGroup.set(key, group)
+      }
+      group.uuids.add(uuid)
+    }
+    const ackedByDay = new Map<string, Set<string>>()
+    const satisfied = (day: string, uid: string): void => {
+      let set = ackedByDay.get(day)
+      if (!set) {
+        set = new Set()
+        ackedByDay.set(day, set)
+      }
+      set.add(uid)
+    }
+    for (const group of emittedByGroup.values()) {
+      let all = true
+      for (const uuid of group.uuids) {
+        if (!this.runAcks.has(uuid)) {
+          all = false
+          break
+        }
+      }
+      if (all) satisfied(group.day, group.uid)
+    }
+    // Unknown acks (not in the current emission — replay batches): parse
+    // and satisfy, but never override an unsettled emission group (its
+    // uuids ARE in lastEmission, so the group rule above already declined).
+    for (const uuid of terminal) {
+      if (this.lastEmission.has(uuid)) continue
+      const parsed = parseFactInternalUuid(uuid)
+      if (!parsed) continue // entity result, or a fact uuid this feeder did not mint
+      satisfied(parsed.day, parsed.uid)
     }
     if (ackedByDay.size === 0) return
 

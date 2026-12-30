@@ -67,6 +67,7 @@ import { CachedStore } from '@tada/adapters'
 import { TadaAppkitStore } from './tada-store.js'
 import { TadaElectronController } from './controller.js'
 import { SnapshotFactFeeder } from './fact-feeder.js'
+import { CompositeFactSource, NoteLane } from './notes-lane.js'
 import { readFlipState } from './flip-state.js'
 import { RedrainAmendQueue } from './redrain.js'
 import { CacheRefresher } from './cache-refresh.js'
@@ -185,11 +186,21 @@ async function boot(): Promise<void> {
   const flipState = await readFlipState(localStore)
   const postFlip = flipState !== null
   const redrainQueue = new RedrainAmendQueue({ localStore, appId: 'tada' })
+  // The desktop notes lane (tada#8): the note-fact cache + the live-note
+  // effect queue + the webapp-decider translation. Loads its persisted
+  // state at boot; drains ride the fact lane with the feeder below.
+  const noteLane = new NoteLane({
+    localStore,
+    appId: 'tada',
+    log: (message) => process.stderr.write(`[tada-electron] ${message}\n`),
+  })
+  await noteLane.load()
   if (postFlip) {
     const queued = await redrainQueue.load()
     process.stdout.write(
       `[tada-electron] POST-FLIP MODE (flipped_at ${flipState.flipped_at}) — §6 demoted to cache + outbox` +
-        (queued > 0 ? `, ${queued} redrain amend(s) queued\n` : '\n'),
+        (queued > 0 ? `, ${queued} redrain amend(s) queued` : '') +
+        (noteLane.pendingCount > 0 ? `, ${noteLane.pendingCount} note effect(s) queued\n` : '\n'),
     )
   }
 
@@ -209,6 +220,7 @@ async function boot(): Promise<void> {
     zone: DEFAULT_ZONE,
     getCoreClient,
     triggerDispatch: triggerDispatcher,
+    noteLane,
     ...(postFlip ? { postFlip: true, redrainQueue } : {}),
   })
   const cachedStore = CachedStore.over(tadaStore)
@@ -291,11 +303,23 @@ async function boot(): Promise<void> {
   // Snapshot fact feeder (slice 5.1b): feeds app_local/snapshots into the
   // drain as Event/Note facts through the DrainClient's fact-source hook;
   // every trigger (launch / periodic / manual) picks it up unchanged.
-  const factFeeder = new SnapshotFactFeeder({ localStore, appId: 'tada' })
+  // tada#8: the conversion polarity rides the note lane's cached head — a
+  // NON-BLANK live head sheds the Note half and emits the retarget that
+  // moves the head's edge onto the conversion's Event fact (contract §7).
+  const factFeeder = new SnapshotFactFeeder({
+    localStore,
+    appId: 'tada',
+    notesHead: (uid) => Promise.resolve(noteLane.headRowFor(uid)),
+    entityRefOf: (uid) => noteLane.entityRefOf(uid),
+    globalRefOf: (internal) => noteLane.globalRefOf(internal),
+  })
 
   // Drain client (§7.2–§7.5); background/periodic outcomes ride the
   // controller's recording lane, which pushes the FULL AppkitStatus on
   // 'drain-status' (matching PlatformPanel's direct-payload consumption).
+  // The fact source is the feeder (done snapshots) COMPOSITED with the note
+  // lane (live-note mints/supersedes — tada#8): records merge into one
+  // pending set before topological ordering; acks fan back to each source.
   const drainClient = new DrainClient({
     store: localStore,
     appId: 'tada',
@@ -304,7 +328,7 @@ async function boot(): Promise<void> {
     getApiKey: async () => (await credentials.getSecret(CREDENTIAL_KEY)) ?? '',
     registry,
     slug: 'tada',
-    factSource: factFeeder,
+    factSource: new CompositeFactSource([factFeeder, noteLane]),
     // DrainClientOptions.core declares the loose query shape; CoreClient's
     // target_type is the strict literal union — adapt explicitly. The
     // §7.4 reconciliation also queries FACTS (target_type "fact" +
@@ -345,22 +369,57 @@ async function boot(): Promise<void> {
     ...(postFlip
       ? {
           redrainQueue,
-          cacheRefresh: new CacheRefresher({
-            localStore,
-            appId: 'tada',
-            entityTypes: ['Task', 'Recurrence'],
-            core: {
-              query: async (opts) =>
-                coreClient.query({
-                  target_type: (opts.target_type as 'entity' | 'fact' | undefined) ?? 'entity',
-                  ...(opts.type !== undefined && opts.type !== null ? { type: opts.type } : {}),
-                  ...(opts.filters ? { filters: opts.filters } : {}),
-                  ...(opts.count !== undefined ? { count: opts.count } : {}),
-                  ...(opts.start_index !== undefined ? { start_index: opts.start_index } : {}),
-                }),
-            },
-            log: (message) => process.stderr.write(`[tada-electron] ${message}\n`),
-          }),
+          cacheRefresh: (() => {
+            const refresher = new CacheRefresher({
+              localStore,
+              appId: 'tada',
+              entityTypes: ['Task', 'Recurrence'],
+              core: {
+                query: async (opts) =>
+                  coreClient.query({
+                    target_type: (opts.target_type as 'entity' | 'fact' | undefined) ?? 'entity',
+                    ...(opts.type !== undefined && opts.type !== null ? { type: opts.type } : {}),
+                    ...(opts.filters ? { filters: opts.filters } : {}),
+                    ...(opts.count !== undefined ? { count: opts.count } : {}),
+                    ...(opts.start_index !== undefined ? { start_index: opts.start_index } : {}),
+                  }),
+              },
+              log: (message) => process.stderr.write(`[tada-electron] ${message}\n`),
+            })
+            // tada#8: the note-fact pull rides the same refresh cadence
+            // (launch + post-drain). A pull that changed cached rows
+            // invalidates the CachedStore so the renderer's next read
+            // projects the fresh head (the pull writes behind the store's
+            // back, exactly like the entity refresh's refreshDrainedCache).
+            const coreQuery = async (opts: {
+              target_type?: string
+              type?: string | null
+              filters?: Record<string, unknown> | null
+              count?: number
+              start_index?: number
+            }) =>
+              coreClient.query({
+                target_type: (opts.target_type as 'entity' | 'fact' | undefined) ?? 'entity',
+                ...(opts.type !== undefined && opts.type !== null ? { type: opts.type } : {}),
+                ...(opts.filters ? { filters: opts.filters } : {}),
+                ...(opts.count !== undefined ? { count: opts.count } : {}),
+                ...(opts.start_index !== undefined ? { start_index: opts.start_index } : {}),
+              })
+            return {
+              refresh: async () => {
+                const summary = await refresher.refresh()
+                const pulled = await noteLane.pullNotes(coreQuery)
+                if (pulled.updated) {
+                  cachedStore.invalidateAll()
+                  controllerRef?.emit('store-changed', {
+                    rev: cachedStore.writes,
+                    source: 'note-pull',
+                  })
+                }
+                return summary
+              },
+            }
+          })(),
         }
       : {}),
   })
