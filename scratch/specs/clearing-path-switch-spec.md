@@ -170,3 +170,68 @@ the filtering). The leg needs the api#119 op deployed — the parent
 runs the E2E after the api restart; the agent only writes + commits
 the extension (it may syntax-check the file, not execute it against
 any server).
+
+## 01-01 amendments (pre-merge fixes)
+
+Spec of record: `scratch/specs/clearing-path-switch-premerge-fixes-spec.md`
+(operator ruling 01-01 "keep ruling — fix + ship"). The amended P2 and
+every section above stand; where the two blocks below differ from the
+as-built wording of "The §6 edge gate" / A4 and W2 / E2, THESE govern.
+Implementation record:
+`scratch/reports/clearing-path-switch-report.md` §"Pre-merge fixes
+(2027-01-01)".
+
+### M1. The §6 edge gate — only SERVER-READ relations count
+
+A candidate row is DISQUALIFIED when ALL of, in this order:
+1. its uuid is drained (`soil_` prefix),
+2. its `relations` IS an array — read from the server (a replica row
+   carries the field only when a server answer did),
+3. its `note_version` ≥ 1,
+4. its `relations` array lacks `contained_by → core_<uid>`.
+
+`relations` undefined — an optimistic row, or one merely re-keyed by
+drain feedback — means "not read yet", NEVER "no edge": never
+edge-disqualified. The walked server-cleared shape is `relations: []`.
+Optimistic internal-uuid rows and v0 rows stay never-disqualified, as
+before.
+
+### M2. The re-add version floor — independent of the cleared-list
+
+A4 gains `latestNoteRow(rows, uid) → NoteClearRow | null`
+(note-clear.ts): among the rows matching the §6 idioms
+(`contained_by → core_<uid>` OR `metadata.task_source_id === uid`), the
+highest `note_version`, ties on the larger `${updated_at ?? ''}${uuid}` —
+IGNORING both disqualifiers (a cleared row stays live and pulled, so it
+is still in the replica). `NoteClearRow` gains
+`updated_at?: string | null`.
+
+W2 / E2, the no-head + non-blank-notes branch, on both surfaces:
+- read the rows ONCE (web: `replica.all()`; electron: `this.rows`) and
+  resolve the head from that same snapshot;
+- `version = Math.max(postClearVersion(...) ?? 1, latest + 1)` when a
+  latest row exists, else `postClearVersion(...) ?? 1` — the re-add mints
+  past EVERY version the uid ever had, whether or not the cleared-list
+  survived (list lost → as built it minted v1, colliding with the live,
+  unlinked v1 — a silent mis-save);
+- `supersedes` = the cleared-list entry's `headRef` when an entry stands,
+  else the latest row's ref (web: its replica uuid — the ref idiom;
+  electron: `globalRefOf(latest.uuid)`).
+
+### M3. Tests + gates (amends T1–T3, G3–G4)
+
+- appkit: the gate regression pin (`relations` undefined → false, even
+  for a `soil_` v3 row; walked `[]` → true; with the edge → false; walked
+  v0 with `[]` → false) + `latestNoteRow` (highest version incl. an
+  edge-less row; ignores non-matching rows; null when none; the tie
+  rule).
+- web: a feedback-only row (`soil_` uuid, v1, no `relations` key) is
+  still the head; re-add with an EMPTY cleared-list after a server-side
+  clear (walked `relations: []`, v2) mints v3 with `supersedes` = that
+  row's uuid. electron: the same two shapes, `supersedes` = the
+  read-through-remap ref.
+- Reconcile rule: a test modelling a server-cleared row carries
+  `relations: []` (the walked shape) — never an absent `relations` key.
+- Counts after the fixes: core 90 / adapters 48 / appkit 191 /
+  shell-template 44 + 2 skips / electron 154 / web 594; dist-webapp
+  entry `index-D-TxRFTS.js`.
