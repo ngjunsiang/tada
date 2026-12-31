@@ -564,6 +564,111 @@ check("g1: terminal reason is the #35 forever-ghost string",
 check("g1: the ghost never minted a Task", 0, len(t10_core_tasks_for(UID_G)))
 t10_no_rejects("g1 non-ledger records", [r_event["status"], r_note["status"]])
 
+# ===========================================================================
+# tada#11 clearing leg — the relation-removal clear (the api#119 wire op;
+# amended P2: clearing = delete the note→task edge, NO empty successor).
+# REQUIRES the api#119 op DEPLOYED — the parent runs this leg after the api
+# restart; the tada slice only writes + commits the extension. Fresh uid
+# throughout: edit → drain → the head resolves; clear → drain → the note
+# FACT stays live but its edge is gone (the scoped /mg fact read echoes it
+# edge-less — exactly what the client's §6 edge gate + cleared registry
+# filter on, so the item's notes read blank); replay → duplicate, no
+# write; re-add → a FRESH version uuid (the deterministic-uuid guard: a
+# blind v1 re-mint would be answered duplicate forever); a second clear
+# rides the new N.
+# ===========================================================================
+UID_CL = "e2e-clear-1"
+res = drain("e2e-cl0", [t10_task_rec(UID_CL, "clearing task")])
+check("cl: task create mapped", "mapped", res[UID_CL]["status"])
+task_cl = res[UID_CL]["global_uuid"]
+task_cl_plain = task_cl.replace("core_", "", 1)
+
+
+def cl_note_rec(version, text, target, supersedes=None):
+    iuid = UID_CL + "::note" if version == 1 else "%s::note::v%d" % (UID_CL, version)
+    payload = {
+        "data": {"description": text},
+        "metadata": {"source": APP, "task_source_id": UID_CL,
+                     "note_version": version},
+        "relations": [{"relation_type": "contained_by", "target": target,
+                       "target_type": "entity"}],
+    }
+    if supersedes:
+        payload["supersedes"] = supersedes
+    return {"internal_uuid": iuid, "type": "Note", "op": "create",
+            "payload": payload}
+
+
+# the edit: the v1 head resolves with the live-phase edge grammar
+res = drain("e2e-cl1", [cl_note_rec(1, "the clear me note", UID_CL)])
+check("cl: note v1 mapped", "mapped", res[UID_CL + "::note"]["status"])
+note_cl = res[UID_CL + "::note"]["global_uuid"]
+check("cl: v1 edge item->entity",
+      [(note_cl, "item", task_cl_plain, "entity")], edges(note_cl))
+
+# THE CLEAR: the Relation/remove record exactly as the client lane emits it
+# (source = the cleared head's read-through-remap ref = its drained soil_
+# global; from_target = the entity's core_ ref)
+remove_rec = {"internal_uuid": UID_CL + "::note::v1::remove",
+              "type": "Relation", "op": "remove", "payload": {
+                  "relation_type": "contained_by",
+                  "source": note_cl,
+                  "from_target": task_cl}}
+res = drain("e2e-cl2", [remove_rec])
+cl_remove = res[UID_CL + "::note::v1::remove"]
+print("      cl remove verdict: %s (global_uuid=%r)"
+      % (cl_remove["status"], cl_remove.get("global_uuid")))
+check("cl: remove mapped (the api#119 op answers)", "mapped",
+      cl_remove["status"])
+check("cl: the edge is GONE", [], edges(note_cl))
+check("cl: the note fact is STILL LIVE (unlinked, not retired — "
+      "superseded_by IS NULL, text + version intact)",
+      [(None, "the clear me note", 1, UID_CL)],
+      [(n["superseded_by"], n["text"], n["ver"], n["tsi"])
+       for n in notes() if n["tsi"] == UID_CL])
+
+# the scoped /mg fact read — the client §6 read's input: the cleared note
+# still surfaces (live) but echoes NO contained_by edge, so the client's
+# edge gate + registry read the item's notes BLANK
+status, body = post("/mg", {"op": "query", "target_type": "fact",
+                            "type": "Note", "count": 50}, auth)
+check("cl: fact query 200", 200, status)
+cl_rows = [r for r in body["result"]["results"] if r["uuid"] == note_cl]
+check("cl: the cleared note still surfaces in the scoped live answer "
+      "(the fact is live)", 1, len(cl_rows))
+cl_rels = []
+if cl_rows:
+    cl_rels = [(e["relation_type"], e["target"])
+               for e in (cl_rows[0].get("relations") or [])]
+check("cl: the scoped read echoes NO contained_by edge (the §6 gate "
+      "reads the item's notes blank)", [], cl_rels)
+
+# replay: existence-based idempotency — duplicate, and still no write
+res = drain("e2e-cl2", [remove_rec])
+check("cl replay: remove duplicate (no write)", "duplicate",
+      res[UID_CL + "::note::v1::remove"]["status"])
+check("cl replay: still no edge", [], edges(note_cl))
+
+# the re-add: a FRESH version uuid (the deterministic-uuid corruption
+# guard), then a second clear at the NEW N
+res = drain("e2e-cl3", [cl_note_rec(2, "the note returns", task_cl,
+                                    supersedes=note_cl)])
+check("cl re-add: v2 minted fresh (a blind v1 re-mint would be answered "
+      "duplicate forever)", "mapped", res[UID_CL + "::note::v2"]["status"])
+note_cl2 = res[UID_CL + "::note::v2"]["global_uuid"]
+check("cl re-add: edge restored",
+      [(note_cl2, "item", task_cl_plain, "entity")], edges(note_cl2))
+remove2 = {"internal_uuid": UID_CL + "::note::v2::remove",
+           "type": "Relation", "op": "remove", "payload": {
+               "relation_type": "contained_by",
+               "source": note_cl2,
+               "from_target": task_cl}}
+res = drain("e2e-cl4", [remove2])
+check("cl clear-2: mapped at the NEW N (clear→re-add→clear gets a fresh "
+      "identity each time)", "mapped",
+      res[UID_CL + "::note::v2::remove"]["status"])
+check("cl clear-2: edge gone again", [], edges(note_cl2))
+
 print()
 print("tada#10 drain response byte counts:")
 for label, n in byte_log:
