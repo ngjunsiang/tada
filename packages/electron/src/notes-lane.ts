@@ -56,9 +56,14 @@
  *
  * **The decider** (`onPut`) — the webapp `noteEffectsFor` translation:
  * no head + non-blank notes → mint v1 — or, post-clear, the re-add version
- * rule (`postClearVersion(...) ?? 1`, `supersedes` = the cleared entry's
- * headRef — a blind v1 re-mint would reuse the deterministic uuid and the
- * server would answer duplicate forever); head text equals the trimmed
+ * rule: the HIGHER of `postClearVersion(...) ?? 1` and one past the LATEST
+ * row the cache still holds for the uid (`latestNoteRow` — cleared rows
+ * included, both disqualifiers ignored), with `supersedes` = the cleared
+ * entry's headRef when an entry stands, else that latest row's
+ * read-through-remap ref (a blind v1 re-mint would reuse the deterministic
+ * uuid and the server would answer duplicate forever — and the floor no
+ * longer depends on the cleared-list surviving; pre-merge fix 2027-01-01);
+ * head text equals the trimmed
  * notes → NO effect; head differs and notes stay non-blank → supersede +
  * mint v(N+1) carrying `supersedes` = the head's ref (read-through-remap:
  * the `soil_` global when drained, else the pending internal uuid); notes
@@ -80,7 +85,9 @@ import {
   buildRetargetEffect,
   edgeGateDisqualifies,
   findNoteClearEntry,
+  latestNoteRow,
   noteCleared,
+  noteVersionOfRow,
   postClearVersion,
   type DrainFactSource,
   type DrainRecord,
@@ -332,11 +339,20 @@ export class NoteLane implements DrainFactSource {
       if (notes === '') return
       // Re-add version rule (the deterministic-uuid corruption guard): a
       // blind v1 re-mint would collide with the original v1's internal
-      // uuid → the server answers duplicate forever. One past the cleared
-      // version, superseding the cleared head's ref.
+      // uuid → the server answers duplicate forever. The HIGHER of the
+      // cleared-list's one-past-the-cleared-version and one past the LATEST
+      // row the cache holds for the uid (`latestNoteRow` over the SAME rows
+      // the head resolved against — cleared rows included, so the floor
+      // holds even when the list itself is gone). supersedes: the cleared
+      // entry's headRef when an entry stands, else the latest row's
+      // read-through-remap ref.
       const cleared = postClearVersion(this.noteClears, item.uid)
-      version = cleared ?? 1
-      if (cleared !== null) supersedes = findNoteClearEntry(this.noteClears, item.uid)?.headRef
+      const entry = findNoteClearEntry(this.noteClears, item.uid)
+      const latest = latestNoteRow(this.rows, item.uid)
+      version =
+        latest === null ? (cleared ?? 1) : Math.max(cleared ?? 1, noteVersionOfRow(latest) + 1)
+      supersedes =
+        entry?.headRef ?? (latest === null ? undefined : await this.globalRefOf(latest.uuid))
     } else {
       if (noteTextOf(head) === notes) return
       version = noteVersionOf(head) + 1

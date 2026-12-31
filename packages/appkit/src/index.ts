@@ -160,6 +160,7 @@ export {
   edgeGateDisqualifies,
   eventInternalUuid,
   findNoteClearEntry,
+  latestNoteRow,
   liveNoteInternalUuid,
   noteCleared,
   noteInternalUuid,

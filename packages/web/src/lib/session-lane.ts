@@ -38,7 +38,9 @@ import {
   edgeGateDisqualifies,
   eventInternalUuid,
   findNoteClearEntry,
+  latestNoteRow,
   noteCleared,
+  noteVersionOfRow,
   postClearVersion,
   type NoteClearEntry,
   type OutboxEffect,
@@ -683,11 +685,18 @@ export async function notesHeadFor(uid: string): Promise<string | undefined> {
  * The note-effect decider (tada#7, contract §6/§7 — spec B6; tada#11
  * clearing switch): one live-note effect (or none) for an entity whose
  * notes may have changed. Generic over Task and Recurrence — both drain as
- * entities. No head + non-blank notes → mint v1 — or, post-clear, the
- * re-add version rule: `postClearVersion(...) ?? 1` with `supersedes` =
- * the cleared entry's headRef (a blind v1 re-mint would reuse the
+ * entities. The replica rows are read ONCE per decision — the head
+ * resolution and the re-add version floor below see one snapshot. No head
+ * + non-blank notes → mint v1 — or, post-clear, the re-add version rule:
+ * the HIGHER of `postClearVersion(...) ?? 1` and one past the LATEST row
+ * the replica still holds for the uid (`latestNoteRow` — cleared rows
+ * included, both disqualifiers ignored), with `supersedes` = the cleared
+ * entry's headRef when an entry stands, else that latest row's uuid (the
+ * replica uuid IS the ref idiom). A blind v1 re-mint would reuse the
  * deterministic uuid `<uid>::note` and the server would answer duplicate
- * forever). Head text equals the trimmed notes → NO effect. Head differs
+ * forever — and the floor no longer depends on the cleared-list surviving
+ * (pre-merge fix 2027-01-01: list lost → v1 → collision with the live,
+ * unlinked v1). Head text equals the trimmed notes → NO effect. Head differs
  * and notes stay non-blank → supersede + mint v(N+1) carrying `supersedes`
  * = the head's ref (its replica uuid — the `soil_` global when drained,
  * else the pending internal uuid). Notes CLEARED (head non-blank + trimmed
@@ -701,17 +710,30 @@ export async function notesHeadFor(uid: string): Promise<string | undefined> {
 async function noteEffectsFor(item: Item, entityRef: string): Promise<OutboxEffect[]> {
   await noteClearsReady()
   const notes = (item.notes ?? '').trim()
-  const head = await noteHeadRowFor(item.uid)
+  // ONE replica read: the head resolution and the re-add floor share it.
+  const rows = await sessionLane().replica.all()
+  const head = noteHeadRowFromRows(rows, item.uid)
   if (head === null) {
     if (notes === '') return []
+    // Re-add version rule (the deterministic-uuid corruption guard): the
+    // cleared-list's one-past-the-cleared-version, floored on one past the
+    // LATEST row the replica holds for the uid — cleared rows included (a
+    // cleared row stays live and pulled, so it still counts even when the
+    // list itself is gone). supersedes: the cleared entry's headRef when an
+    // entry stands, else the latest row's uuid.
     const cleared = postClearVersion(noteClears, item.uid)
+    const entry = findNoteClearEntry(noteClears, item.uid)
+    const latest = latestNoteRow(rows, item.uid)
+    const version =
+      latest === null ? (cleared ?? 1) : Math.max(cleared ?? 1, noteVersionOfRow(latest) + 1)
+    const supersedes = entry?.headRef ?? latest?.uuid
     return [
       buildLiveNoteEffect(APP_ID, {
         uid: item.uid,
-        version: cleared ?? 1,
+        version,
         description: notes,
         target: entityRef,
-        ...(cleared !== null ? { supersedes: findNoteClearEntry(noteClears, item.uid)?.headRef } : {}),
+        ...(supersedes !== undefined ? { supersedes } : {}),
       }),
     ]
   }

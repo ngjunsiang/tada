@@ -115,13 +115,25 @@ test('noteHeadRowFromRows: equal versions break deterministically on (updated_at
 // ============================================================================
 
 test('§6 edge gate: a drained v>=1 row without the contained_by edge is NOT a candidate', () => {
-  const cleared = row({ uuid: 'soil_v2', taskSourceId: 'u1', version: 2 }) // relations omitted — the edge was removed
+  // the WALKED cleared shape: the edge was removed and the answer echoes an
+  // EMPTY relations array (a row with NO relations key is "not read yet" —
+  // never gated; see the feedback-only test below)
+  const cleared = { ...row({ uuid: 'soil_v2', taskSourceId: 'u1', version: 2 }), relations: [] }
   const rows = [cleared, row({ uuid: 'soil_v1', taskSourceId: 'u1', version: 1, target: 'core_u1' })]
   const head = noteHeadRowFromRows(rows, 'u1')
   assert.ok(head, 'the lower edged version still resolves')
   assert.equal(head.uuid, 'soil_v1', 'the edge-less v2 is skipped, v1 wins')
   // and when the cleared row is the ONLY candidate, there is no head at all
   assert.equal(noteHeadRowFromRows([cleared], 'u1'), null)
+})
+
+test('§6 edge gate: a feedback-only row (soil_ uuid, no relations key) is STILL the head — only server-read relations count (pre-merge fix 2027-01-01)', () => {
+  // a cached soil_ row whose relations were never read: undefined = "not
+  // read yet", NOT "no edge". As built the gate read that as edge-absent
+  // and hid the just-synced note until the next pull.
+  const synced = row({ uuid: 'soil_synced', taskSourceId: 'u1', version: 1 })
+  assert.equal(synced.relations, undefined) // the fixture IS the feedback-only shape
+  assert.equal(noteHeadRowFromRows([synced], 'u1', [])?.uuid, 'soil_synced')
 })
 
 test('§6 edge gate: optimistic internal-uuid rows and v0 rows still resolve (never edge-gated)', () => {
@@ -371,6 +383,44 @@ test('re-add after a clear: version = cleared + 1 with supersedes = the cleared 
   }
 })
 
+test('re-add with an EMPTY cleared-list after a server-side clear: the walked row (relations: [], v2) floors the version — v3, supersedes = the read-through-remap ref (pre-merge fix 2027-01-01)', async () => {
+  const h = await makeLane()
+  try {
+    const uid = makeUid()
+    // the server removed v2's edge (walked: the answer echoes relations:
+    // []) and NO registry entry stands — note-clears.json was wiped. As
+    // built the rule minted v1 → `<uid>::note`, colliding with the live,
+    // unlinked v1 (a silent mis-save).
+    await h.lane.pullNotes(async () => ({
+      results: [
+        {
+          uuid: 'soil_cleared_v2',
+          data: { description: 'gone' },
+          metadata: { source: 'tada', task_source_id: uid, note_version: 2 },
+          relations: [],
+        },
+      ],
+      total: 1,
+      count: 1,
+    }))
+    assert.deepEqual(h.lane.allNoteClears(), [])
+    assert.equal(await h.lane.headTextFor(uid), undefined, 'the gate hides the walked cleared row → no head')
+    await h.lane.onPut(makeItem({ uid, notes: 'back again' }))
+    const queued = await h.lane.collect()
+    assert.ok(!queued.some((r) => r.internal_uuid === `${uid}::note`), 'NO colliding v1 mint')
+    const readd = queued.find((r) => r.internal_uuid === `${uid}::note::v3`)!
+    assert.ok(readd, 'the re-add rides one past the LATEST row')
+    const payload = readd.payload as Record<string, any>
+    assert.equal(payload['metadata']['note_version'], 3)
+    // supersedes = the latest row's ref through globalRefOf: a drained
+    // soil_ uuid has no remap entry → passes through as-is
+    assert.equal(payload['supersedes'], 'soil_cleared_v2')
+    assert.equal(await h.lane.headTextFor(uid), 'back again') // the optimistic v3 row resolves
+  } finally {
+    await h.cleanup()
+  }
+})
+
 test('registry persistence: note-clears.json survives a lane reload (the same store family as the cache)', async () => {
   const h = await makeLane()
   try {
@@ -421,7 +471,11 @@ test('pull convergence with cleared rows: the gate filters the edge-less pulled 
     // now WITHOUT any registry entry for the uid (as on the OTHER surface):
     // the §6 gate is the only filter standing
     const otherUid = makeUid()
-    const gateOnly = row({ uuid: 'soil_gateonly', taskSourceId: otherUid, version: 2, target: null })
+    // walked: the edge removed, an EMPTY relations array echoed
+    const gateOnly = {
+      ...row({ uuid: 'soil_gateonly', taskSourceId: otherUid, version: 2, target: null }),
+      relations: [],
+    }
     assert.equal(
       noteHeadRowFromRows([gateOnly], otherUid, []),
       null,

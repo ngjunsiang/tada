@@ -1065,6 +1065,33 @@ describe('the live-note carrier — translation (tada#7)', () => {
     expect(payload['data']).toEqual({ description: 'back again' })
   })
 
+  it('re-add with an EMPTY cleared-list after a server-side clear: the walked row (relations: [], v2) floors the version — v3, supersedes = that row (pre-merge fix 2027-01-01)', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem({ notes: 'back again' })
+    await freshReplica({ items: [item] })
+    // the server removed v2's edge (walked: the row echoes relations: [])
+    // and NO registry entry stands — the cleared-list was wiped with the
+    // site data. As built the rule minted v1 → `<uid>::note`, colliding
+    // with the live, unlinked v1 (a silent mis-save).
+    await seedNoteHead({
+      uuid: 'soil_cleared_v2',
+      relations: [],
+      metadata: { source: 'tada', task_source_id: NUID, note_version: 2 },
+    })
+    expect(await sessionLane().storage.getNoteClears()).toEqual([])
+    const effects = await translateMutation('edit', { ref: item.uid, notes: 'back again' }, [], {
+      type: 'item',
+      item,
+    })
+    expect(effects.length).toBe(2) // the amend + the mint (no remove: the decider sees no head)
+    const record = effects[1]!.records[0]!
+    expect(record.internal_uuid).toBe(`${item.uid}::note::v3`) // one past the LATEST row, never a colliding v1
+    const payload = record.payload as Record<string, unknown>
+    expect(payload['supersedes']).toBe('soil_cleared_v2') // no entry → the latest row's uuid (the ref idiom)
+    expect(payload['metadata']).toMatchObject({ task_source_id: item.uid, note_version: 3 })
+    expect(payload['data']).toEqual({ description: 'back again' })
+  })
+
   it('create with notes: entity create + v1 mint naming the pending internal uid', async () => {
     const { wire, fetchMock } = makePlatformWire({ health: { apps: { tada: { write_lane: true } } } })
     wire.queryAnswers.push({ ok: true, result: { results: [], total: 0, start_index: 0, count: 0 } })

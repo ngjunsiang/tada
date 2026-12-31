@@ -65,6 +65,7 @@ export type {
 export {
   edgeGateDisqualifies,
   findNoteClearEntry,
+  latestNoteRow,
   noteCleared,
   noteVersionOfRow,
   postClearVersion,

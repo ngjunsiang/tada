@@ -362,8 +362,13 @@ describe('the tada#11 clearing switch — the §6 edge gate + the cleared regist
 
   it('noteHeadRowFromRows: a drained v>=1 row without the contained_by edge is NOT a candidate; optimistic + v0 rows still resolve', () => {
     const itemUid = uid(60)
-    // the cleared shape: the server removed the edge, the pulled row echoes no relations
-    const cleared = noteRow({ uuid: 'soil_cleared', sourceId: itemUid, description: 'cleared head', version: 2 })
+    // the cleared shape: the server removed the edge; the WALKED row echoes
+    // an EMPTY relations array (a row with NO relations key is "not read
+    // yet" — never gated; see the feedback-only test below)
+    const cleared: ReplicaRecord = {
+      ...noteRow({ uuid: 'soil_cleared', sourceId: itemUid, description: 'cleared head', version: 2 }),
+      relations: [],
+    }
     expect(noteHeadRowFromRows([cleared], itemUid)).toBeNull()
     // a lower edged version below it still resolves (the gate skips, not dies)
     const v1 = noteRow({ uuid: 'soil_v1', sourceId: itemUid, description: 'older', version: 1, withEdge: true })
@@ -374,6 +379,16 @@ describe('the tada#11 clearing switch — the §6 edge gate + the cleared regist
     // v0 rows (import-era + done-phase) are NEVER edge-disqualified
     const v0 = noteRow({ uuid: 'soil_import', sourceId: itemUid, description: 'import era', version: 0 })
     expect(noteHeadRowFromRows([v0], itemUid)?.uuid).toBe('soil_import')
+  })
+
+  it('noteHeadRowFromRows: a feedback-only row (soil_ uuid, no relations key) is STILL the head — the gate trusts only server-read relations (pre-merge fix 2027-01-01)', () => {
+    const itemUid = uid(62)
+    // re-keyed by drain feedback, never walked: `relations` is undefined —
+    // "not read yet", NOT "no edge". As built the gate read that as
+    // edge-absent and hid the just-synced note until the next pull.
+    const synced = noteRow({ uuid: 'soil_synced', sourceId: itemUid, description: 'just synced', version: 1 })
+    expect(synced.relations).toBeUndefined() // the fixture IS the feedback-only shape
+    expect(noteHeadRowFromRows([synced], itemUid)?.uuid).toBe('soil_synced')
   })
 
   it('a cleared item stops resolving on the CLEARING surface (the registry, idb-backed across lane resets)', async () => {
