@@ -6,7 +6,6 @@ import { ErrorBoundary } from './components/ErrorBoundary.js'
 import { LoginPanel } from './components/LoginPanel.js'
 import { MenuButton } from './components/MenuButton.js'
 import { PlatformPanel, PlatformStatus } from './components/PlatformPanel.js'
-import { PushButton } from './components/PushButton.js'
 import { ReviewView } from './components/ReviewView.js'
 import { SearchBar } from './components/SearchBar.js'
 import { SyncButton } from './components/SyncButton.js'
@@ -295,7 +294,6 @@ function Shell({ initialLaunch }: { initialLaunch: LaunchAction | null }) {
           <SyncStatusChip />
           {/* the companion viewer has no push subscription and no TickTick
               lane (§5.3): those affordances exist only in PWA/Electron */}
-          {!webapp && <PushButton onToast={showToast} />}
           {!webapp && <SyncButton onToast={showToast} />}
           <ThemeToggle />
         </div>
