@@ -634,12 +634,14 @@ function noteTextOf(row: ReplicaRecord): string | undefined {
  *  break deterministically on (updated_at, uuid).
  *
  *  tada#11 disqualifiers, applied to every candidate AFTER the idiom match:
- *  the §6 edge gate (a drained `soil_` v≥1 row whose relations lack the
- *  `contained_by → core_<uid>` edge the server deleted — optimistic
- *  internal-uuid rows and v0 rows never edge-disqualified) and the
- *  cleared-registry predicate (version ≤ the cleared entry's version — the
- *  clearing surface's immediate convergence; the edge gate alone lags until
- *  the row's relations refresh on a full walk). */
+ *  the §6 edge gate (a drained `soil_` v≥1 row whose SERVER-READ relations
+ *  lack the `contained_by → core_<uid>` edge the server deleted — the gate
+ *  applies ONLY to rows whose `relations` are an array read from the
+ *  server; a row with no `relations` key, optimistic or re-keyed by drain
+ *  feedback only, is never edge-disqualified, and neither are v0 rows) and
+ *  the cleared-registry predicate (version ≤ the cleared entry's version —
+ *  the clearing surface's immediate convergence; the edge gate alone lags
+ *  until the row's relations refresh on a full walk). */
 export function noteHeadRowFromRows(rows: ReplicaRecord[], uid: string): ReplicaRecord | null {
   const entityRef = `core_${uid}`
   let head: ReplicaRecord | null = null

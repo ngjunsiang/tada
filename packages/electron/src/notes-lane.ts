@@ -20,9 +20,12 @@
  * head = highest `metadata.note_version` (absent = 0 — done-phase notes
  * lose to any live version), equal versions break deterministically on
  * `(updated_at, uuid)`. tada#11 disqualifiers apply to every idiom match:
- * the §6 edge gate (a drained `soil_` v≥1 row lacking the
- * `contained_by → core_<uid>` edge is not a candidate — optimistic
- * internal-uuid rows and v0 rows never edge-disqualified) and the
+ * the §6 edge gate (a drained `soil_` v≥1 row whose SERVER-READ relations
+ * lack the `contained_by → core_<uid>` edge is not a candidate — the gate
+ * applies ONLY to rows whose `relations` are an array read from the
+ * server; a cached row with no `relations` key, an optimistic row or a
+ * pulled row whose answer carried no `relations` field, is never
+ * edge-disqualified, and neither are v0 rows) and the
  * cleared-registry predicate (version ≤ the cleared entry's version). The
  * cache converges from two directions: optimistic rows written at enqueue
  * time (the mint is the local truth before the api echoes anything — same
@@ -151,9 +154,13 @@ export function noteTextOf(row: CachedNoteRow): string | undefined {
  * `(updated_at, uuid)`.
  *
  * tada#11 disqualifiers, applied to every idiom match: the §6 edge gate
- * (a drained `soil_` v≥1 row lacking the `contained_by → core_<uid>` edge
- * — optimistic internal-uuid rows and v0 rows never edge-disqualified) and
- * the cleared-registry predicate (version ≤ the cleared entry's version).
+ * (a drained `soil_` v≥1 row whose SERVER-READ relations lack the
+ * `contained_by → core_<uid>` edge — the gate applies ONLY to rows whose
+ * `relations` are an array read from the server; a cached row with no
+ * `relations` key, an optimistic row or a pulled row whose answer carried
+ * no `relations` field, is never edge-disqualified, and neither are v0
+ * rows) and the cleared-registry predicate (version ≤ the cleared entry's
+ * version).
  * `noteClears` is the surface's registry copy (the lane passes its own;
  * bare calls see no entries).
  */

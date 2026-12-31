@@ -1,8 +1,9 @@
 /**
  * Notes-lane tests (tada#8 desktop parity + the tada#11 clearing switch):
  * the contract §6 head idioms over the cached rows, the §6 edge gate + the
- * cleared-registry disqualifiers (drained v>=1 without the edge → not a
- * candidate; optimistic + v0 rows always resolve), the webapp-decider
+ * cleared-registry disqualifiers (drained v>=1 whose SERVER-READ relations
+ * lack the edge → not a candidate — a row with no relations key is never
+ * edge-gated; optimistic + v0 rows always resolve), the webapp-decider
  * translation (mint v1 / no-op on same text / supersede v(N+1) with the
  * read-through-remap ref / the Relation-remove clear + registry entry on
  * cleared notes — the amended P2, NO empty successor; the re-add version

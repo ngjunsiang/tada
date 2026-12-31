@@ -248,9 +248,10 @@ describe('live-note read seam (tada#7, contract §6)', () => {
     const itemUid = uid(4)
     const state: MgState = { tasks: [], recurrences: [], facts: [] }
     putTask(state, entityRow('core_item4', itemUid, 'metadata idiom'))
-    // A DRAINED v>=1 row without relations is edge-gated now (the cleared
-    // shape — see the tada#11 leg below); the metadata idiom's surviving
-    // form for relation-less pulls is the version-less chain: v0.
+    // A DRAINED v>=1 row whose SERVER-READ relations lack the edge is
+    // edge-gated (the cleared shape — see the tada#11 leg below; a row with
+    // NO relations key is never gated); the metadata idiom's surviving form
+    // for relation-less pulls is the version-less chain: v0.
     putFact(
       state,
       liveNoteRow({ soilUuid: 'soil_note_m1', sourceId: itemUid, description: 'via task_source_id', version: 0 }),
