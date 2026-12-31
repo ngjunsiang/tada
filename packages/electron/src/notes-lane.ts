@@ -1,14 +1,17 @@
 /**
- * The desktop notes lane (tada#8 — the P9 follow-up): task notes as soil
- * Note facts on the ELECTRON lane, riding the exact wire shapes and decider
- * semantics the webapp's session lane produces today (contract of record:
- * `scratch/specs/notes-carrier-contract.md`, pins P1–P10; the desktop is
- * P9's "own translation"). The P2 clearing switch is PARKED as tada#11 —
- * this lane intentionally implements the CURRENT ratified semantics,
- * clearing included (an edit that blanks the notes supersedes the head with
- * an EMPTY successor), so every surface moves together when #11 lands.
+ * The desktop notes lane (tada#8 — the P9 follow-up; tada#11 clearing
+ * switch): task notes as soil Note facts on the ELECTRON lane, riding the
+ * exact wire shapes and decider semantics the webapp's session lane
+ * produces (contract of record: `scratch/specs/notes-carrier-contract.md`,
+ * pins P1–P10 with the AMENDED P2; the desktop is P9's "own translation").
+ * Clearing rides the amended P2 (tada#11): an edit that blanks the notes
+ * on a head-bearing item enqueues the Relation/remove edge op (the api#119
+ * grammar) + upserts the cleared-registry entry — NO empty successor, NO
+ * optimistic Note row. The registry converges THIS surface immediately
+ * (the relation lane is delta-silent); the OTHER surface converges via the
+ * §6 edge gate.
  *
- * Three pieces, one class:
+ * Four pieces, one class:
  *
  * **The note-fact cache** (`app_local/note-facts.json`) — the desktop's
  * read view of its Note facts, contract §6's candidate idioms over cached
@@ -16,16 +19,28 @@
  * echoed form) OR the metadata idiom (`metadata.task_source_id === uid`),
  * head = highest `metadata.note_version` (absent = 0 — done-phase notes
  * lose to any live version), equal versions break deterministically on
- * `(updated_at, uuid)`. The cache converges from two directions: optimistic
- * rows written at enqueue time (the mint is the local truth before the api
- * echoes anything — same posture as the webapp's optimistic apply), and the
- * post-flip pull (`pullNotes`, scoped `target_type:"fact"`, `type:"Note"`,
+ * `(updated_at, uuid)`. tada#11 disqualifiers apply to every idiom match:
+ * the §6 edge gate (a drained `soil_` v≥1 row lacking the
+ * `contained_by → core_<uid>` edge is not a candidate — optimistic
+ * internal-uuid rows and v0 rows never edge-disqualified) and the
+ * cleared-registry predicate (version ≤ the cleared entry's version). The
+ * cache converges from two directions: optimistic rows written at enqueue
+ * time (the mint is the local truth before the api echoes anything — same
+ * posture as the webapp's optimistic apply), and the post-flip pull
+ * (`pullNotes`, scoped `target_type:"fact"`, `type:"Note"`,
  * `filters.metadata.source = appId`) merged on the drained cadence. A
  * pulled row replaces its optimistic twin through the remap
  * (`remap[internal]` → the `soil_` global), and soil-uuid rows the fresh
  * answer omits are pruned (the live filter's deletion reconciliation,
  * scoped to this pull); optimistic rows — internal uuids, never in walk
  * answers — survive every pull.
+ *
+ * **The cleared-registry** (`app_local/note-clears.json`, `provisional
+ * (2026-12-31)`) — `{uid, version, headRef}` entries upserted at clear
+ * time; the predicate + re-add version rule live in appkit's
+ * session/note-clear.ts (shared with the webapp; each surface owns its
+ * store). Self-expiring: a re-add mints a HIGHER version the predicate
+ * never disqualifies.
  *
  * **The effect queue** (`app_local/note-effects.json`) — a DrainFactSource
  * whose records merge into every drain run's pending set BEFORE topological
@@ -37,16 +52,21 @@
  * server-side; the verdict rides the DrainSummary the controller already
  * surfaces — mirroring the redrain queue's reject posture). Entries are
  * the exact drain records from appkit's builders (`buildLiveNoteEffect`,
- * `buildRetargetEffect`).
+ * `buildRetargetEffect`, `buildRelationRemoveEffect`).
  *
  * **The decider** (`onPut`) — the webapp `noteEffectsFor` translation:
- * no head + non-blank notes → mint v1; head text equals the trimmed notes
- * → NO effect; head differs → supersede + mint v(N+1) carrying `supersedes`
- * = the head's ref (read-through-remap: the `soil_` global when drained,
- * else the pending internal uuid); notes cleared → supersede + mint an
- * EMPTY successor (current P2 — see the park note above). The mint's
- * `contained_by` targets the entity ref (`core_<uid>` via the remap when
- * drained, else the internal uid — contract §4a) with
+ * no head + non-blank notes → mint v1 — or, post-clear, the re-add version
+ * rule (`postClearVersion(...) ?? 1`, `supersedes` = the cleared entry's
+ * headRef — a blind v1 re-mint would reuse the deterministic uuid and the
+ * server would answer duplicate forever); head text equals the trimmed
+ * notes → NO effect; head differs and notes stay non-blank → supersede +
+ * mint v(N+1) carrying `supersedes` = the head's ref (read-through-remap:
+ * the `soil_` global when drained, else the pending internal uuid); notes
+ * CLEARED on a head-bearing item → the Relation/remove edge op (enqueued
+ * FIRST, registry entry upserted SECOND — a queue failure must leave the
+ * registry clean so the clear retries) with NO optimistic Note row. The
+ * mint's `contained_by` targets the entity ref (`core_<uid>` via the remap
+ * when drained, else the internal uid — contract §4a) with
  * `target_type: 'entity'`, and `metadata.task_source_id` +
  * `metadata.note_version` ride for the read idioms. Conversion writes skip
  * the decider entirely (the caller passes the conversion flag): the fact
@@ -56,17 +76,24 @@
 import type { Item } from '@tada/core'
 import {
   buildLiveNoteEffect,
+  buildRelationRemoveEffect,
   buildRetargetEffect,
+  edgeGateDisqualifies,
+  findNoteClearEntry,
+  noteCleared,
+  postClearVersion,
   type DrainFactSource,
   type DrainRecord,
   type DrainResultStatus,
   type FactLaneRecord,
   type LocalStore,
+  type NoteClearEntry,
 } from '@memogarden/appkit'
 
 /** The queue/cache file names — inside the §6 store root's app_local/. */
 export const NOTE_FACTS_FILE = 'note-facts.json'
 export const NOTE_EFFECTS_FILE = 'note-effects.json'
+export const NOTE_CLEARS_FILE = 'note-clears.json'
 
 /** One cached Note-fact row — the subset of the api's fact query row the
  *  head idioms read (uuid is the `soil_` global for pulled rows, the
@@ -115,8 +142,19 @@ export function noteTextOf(row: CachedNoteRow): string | undefined {
  * hold a superseded lower version (optimistic window, pre-prune) — never
  * assume a single candidate; equal versions break deterministically on
  * `(updated_at, uuid)`.
+ *
+ * tada#11 disqualifiers, applied to every idiom match: the §6 edge gate
+ * (a drained `soil_` v≥1 row lacking the `contained_by → core_<uid>` edge
+ * — optimistic internal-uuid rows and v0 rows never edge-disqualified) and
+ * the cleared-registry predicate (version ≤ the cleared entry's version).
+ * `noteClears` is the surface's registry copy (the lane passes its own;
+ * bare calls see no entries).
  */
-export function noteHeadRowFromRows(rows: CachedNoteRow[], uid: string): CachedNoteRow | null {
+export function noteHeadRowFromRows(
+  rows: CachedNoteRow[],
+  uid: string,
+  noteClears: readonly NoteClearEntry[] = [],
+): CachedNoteRow | null {
   const entityRef = `core_${uid}`
   let head: CachedNoteRow | null = null
   for (const row of rows) {
@@ -124,6 +162,8 @@ export function noteHeadRowFromRows(rows: CachedNoteRow[], uid: string): CachedN
       row.relations?.some((e) => e.relation_type === 'contained_by' && e.target === entityRef) ?? false
     const byMeta = row.metadata?.['task_source_id'] === uid
     if (!byEdge && !byMeta) continue
+    if (edgeGateDisqualifies(row, uid)) continue
+    if (noteCleared(noteClears, uid, noteVersionOf(row))) continue
     if (
       head === null ||
       noteVersionOf(row) > noteVersionOf(head) ||
@@ -182,6 +222,8 @@ export class NoteLane implements DrainFactSource {
   private rows: CachedNoteRow[] = []
   /** Queued live-note effects (the write lane's durability set). */
   private effects: QueuedEffect[] = []
+  /** Cleared-notes registry entries (tada#11 — the local convergence). */
+  private noteClears: NoteClearEntry[] = []
 
   constructor(opts: NoteLaneOptions) {
     this.localStore = opts.localStore
@@ -189,12 +231,23 @@ export class NoteLane implements DrainFactSource {
     this.log = opts.log ?? (() => {})
   }
 
-  /** Load cache + queue from app_local (idempotent; called at boot). */
+  /** Load cache + queue + registry from app_local (idempotent; called at boot). */
   async load(): Promise<void> {
     const rawRows = await this.localStore.readAppLocalJson<unknown>(NOTE_FACTS_FILE)
     this.rows = Array.isArray(rawRows) ? rawRows.filter(isCachedNoteRow) : []
     const rawEffects = await this.localStore.readAppLocalJson<unknown>(NOTE_EFFECTS_FILE)
     this.effects = Array.isArray(rawEffects) ? rawEffects.filter(isQueuedEffect) : []
+    const rawClears = await this.localStore.readAppLocalJson<unknown>(NOTE_CLEARS_FILE)
+    this.noteClears = Array.isArray(rawClears)
+      ? rawClears.filter(
+          (e): e is NoteClearEntry =>
+            e !== null &&
+            typeof e === 'object' &&
+            typeof (e as Record<string, unknown>)['uid'] === 'string' &&
+            typeof (e as Record<string, unknown>)['version'] === 'number' &&
+            typeof (e as Record<string, unknown>)['headRef'] === 'string',
+        )
+      : []
   }
 
   // -- the read side -----------------------------------------------------------
@@ -204,9 +257,15 @@ export class NoteLane implements DrainFactSource {
     return [...this.rows]
   }
 
-  /** The head ROW under `uid` from the cache (contract §6), or null. */
+  /** The cleared-registry copy (tests / diagnostics). */
+  allNoteClears(): NoteClearEntry[] {
+    return [...this.noteClears]
+  }
+
+  /** The head ROW under `uid` from the cache (contract §6 + the tada#11
+   *  disqualifiers), or null. */
   headRowFor(uid: string): CachedNoteRow | null {
-    return noteHeadRowFromRows(this.rows, uid)
+    return noteHeadRowFromRows(this.rows, uid, this.noteClears)
   }
 
   /** The head's text under `uid`, or undefined when there is none. */
@@ -233,19 +292,51 @@ export class NoteLane implements DrainFactSource {
 
   /**
    * The note-effect decision for one item put (the webapp
-   * `noteEffectsFor` translation): enqueue the mint/supersede/empty-
-   * successor effect and write its optimistic cache row. The caller owns
-   * the conversion skip (the fact pair owns the note half at done time)
-   * and the swallow (a note-lane failure never fails the store write).
+   * `noteEffectsFor` translation): enqueue the mint/supersede effect and
+   * write its optimistic cache row; CLEARED notes on a head-bearing item
+   * enqueue the Relation/remove edge op + upsert the cleared-registry
+   * entry (the queue write lands FIRST — a failure leaves the registry
+   * clean so the clear retries). The caller owns the conversion skip (the
+   * fact pair owns the note half at done time) and the swallow (a
+   * note-lane failure never fails the store write).
    */
   async onPut(item: Item): Promise<void> {
     const notes = (item.notes ?? '').trim()
     const head = this.headRowFor(item.uid)
+    if (head !== null && notes === '') {
+      // THE CLEAR (amended P2, tada#11): delete the head→entity edge —
+      // NO supersede, NO empty successor, NO optimistic Note row (an edge
+      // op has no view of its own — the retarget precedent). `source` =
+      // the head's read-through-remap ref; `from_target` = the entity
+      // ref; the deterministic uuid rides the head's version (v0 for an
+      // import-era version-less head).
+      const version = noteVersionOf(head)
+      const source = await this.globalRefOf(head.uuid)
+      const effect = buildRelationRemoveEffect(this.appId, {
+        uid: item.uid,
+        version,
+        source,
+        fromTarget: await this.entityRefOf(item.uid),
+      })
+      await this.pushEffect(effect.records[0]!)
+      // The registry entry rides AFTER the queue write (crash order: an
+      // enqueued clear without its entry re-decides idempotently on the
+      // next put; an entry without its enqueue would silence the head AND
+      // the retry forever).
+      await this.upsertNoteClear({ uid: item.uid, version, headRef: source })
+      return
+    }
     let version: number
     let supersedes: string | undefined
     if (head === null) {
       if (notes === '') return
-      version = 1
+      // Re-add version rule (the deterministic-uuid corruption guard): a
+      // blind v1 re-mint would collide with the original v1's internal
+      // uuid → the server answers duplicate forever. One past the cleared
+      // version, superseding the cleared head's ref.
+      const cleared = postClearVersion(this.noteClears, item.uid)
+      version = cleared ?? 1
+      if (cleared !== null) supersedes = findNoteClearEntry(this.noteClears, item.uid)?.headRef
     } else {
       if (noteTextOf(head) === notes) return
       version = noteVersionOf(head) + 1
@@ -271,6 +362,12 @@ export class NoteLane implements DrainFactSource {
       metadata: { source: this.appId, task_source_id: item.uid, note_version: version },
       updated_at: new Date().toISOString(),
     })
+  }
+
+  /** Upsert the cleared-registry entry (persisted to app_local). */
+  private async upsertNoteClear(entry: NoteClearEntry): Promise<void> {
+    this.noteClears = [...this.noteClears.filter((e) => e.uid !== entry.uid), entry]
+    await this.localStore.writeAppLocalJson(NOTE_CLEARS_FILE, this.noteClears)
   }
 
   // -- the queue (DrainFactSource) ------------------------------------------------

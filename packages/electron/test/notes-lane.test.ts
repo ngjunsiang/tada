@@ -1,11 +1,14 @@
 /**
- * Notes-lane tests (tada#8 desktop parity): the contract §6 head idioms
- * over the cached rows, the webapp-decider translation (mint v1 / no-op on
- * same text / supersede v(N+1) with the read-through-remap ref / EMPTY
- * successor on clear — the current ratified semantics, tada#11 parks the
- * relation-removal switch), the queue's re-emit-until-acked settle
- * (mapped/duplicate prune, deferred keep, rejected drop), the pull's
- * converge-and-prune, and the composite fact source.
+ * Notes-lane tests (tada#8 desktop parity + the tada#11 clearing switch):
+ * the contract §6 head idioms over the cached rows, the §6 edge gate + the
+ * cleared-registry disqualifiers (drained v>=1 without the edge → not a
+ * candidate; optimistic + v0 rows always resolve), the webapp-decider
+ * translation (mint v1 / no-op on same text / supersede v(N+1) with the
+ * read-through-remap ref / the Relation-remove clear + registry entry on
+ * cleared notes — the amended P2, NO empty successor; the re-add version
+ * rule), the registry's persistence, the queue's re-emit-until-acked
+ * settle (mapped/duplicate prune, deferred keep, rejected drop), the
+ * pull's converge-and-prune, and the composite fact source.
  */
 
 import assert from 'node:assert/strict'
@@ -81,9 +84,9 @@ test('noteTextOf: trims; a blank description reads as no notes', () => {
 
 test('noteHeadRowFromRows: edge idiom and metadata idiom both match; head = max version', () => {
   const rows = [
-    row({ uuid: 'soil_done', taskSourceId: 'u1', version: null }), // done-phase, v0
-    row({ uuid: 'soil_v2', taskSourceId: 'u1', version: 2 }),
-    row({ uuid: 'soil_v1', taskSourceId: 'u1', version: 1 }),
+    row({ uuid: 'soil_done', taskSourceId: 'u1', version: null }), // done-phase, v0 — never edge-gated
+    row({ uuid: 'soil_v2', taskSourceId: 'u1', version: 2, target: 'core_u1' }), // tada-minted: edge-bearing
+    row({ uuid: 'soil_v1', taskSourceId: 'u1', version: 1, target: 'core_u1' }),
     row({ uuid: 'other', taskSourceId: 'u2', version: 9 }), // foreign uid
   ]
   const head = noteHeadRowFromRows(rows, 'u1')
@@ -101,10 +104,53 @@ test('noteHeadRowFromRows: edge idiom matches a core_-target edge even without m
 
 test('noteHeadRowFromRows: equal versions break deterministically on (updated_at, uuid)', () => {
   const rows = [
-    row({ uuid: 'soil_b', version: 2, updatedAt: '2026-01-01T00:00:00Z' }),
-    row({ uuid: 'soil_a', version: 2, updatedAt: '2026-01-02T00:00:00Z' }),
+    row({ uuid: 'soil_b', version: 2, target: 'core_u1', updatedAt: '2026-01-01T00:00:00Z' }),
+    row({ uuid: 'soil_a', version: 2, target: 'core_u1', updatedAt: '2026-01-02T00:00:00Z' }),
   ]
   assert.equal(noteHeadRowFromRows(rows, 'u1')?.uuid, 'soil_a')
+})
+
+// ============================================================================
+// tada#11 — the §6 edge gate + the cleared registry (the read refinement)
+// ============================================================================
+
+test('§6 edge gate: a drained v>=1 row without the contained_by edge is NOT a candidate', () => {
+  const cleared = row({ uuid: 'soil_v2', taskSourceId: 'u1', version: 2 }) // relations omitted — the edge was removed
+  const rows = [cleared, row({ uuid: 'soil_v1', taskSourceId: 'u1', version: 1, target: 'core_u1' })]
+  const head = noteHeadRowFromRows(rows, 'u1')
+  assert.ok(head, 'the lower edged version still resolves')
+  assert.equal(head.uuid, 'soil_v1', 'the edge-less v2 is skipped, v1 wins')
+  // and when the cleared row is the ONLY candidate, there is no head at all
+  assert.equal(noteHeadRowFromRows([cleared], 'u1'), null)
+})
+
+test('§6 edge gate: optimistic internal-uuid rows and v0 rows still resolve (never edge-gated)', () => {
+  // the optimistic mint→read window: internal uuid, metadata idioms only, no relations
+  const optimistic = row({ uuid: 'u1::note::v3', taskSourceId: 'u1', version: 3 })
+  assert.equal(noteHeadRowFromRows([optimistic], 'u1')?.uuid, 'u1::note::v3')
+  // import-era + done-phase v0 rows keep resolving via metadata alone
+  const importEra = row({ uuid: 'soil_import', taskSourceId: 'u1', version: null })
+  const donePhase = row({ uuid: 'soil_done', taskSourceId: 'u1', version: 0 })
+  assert.equal(noteHeadRowFromRows([importEra], 'u1')?.uuid, 'soil_import')
+  assert.equal(noteHeadRowFromRows([donePhase], 'u1')?.uuid, 'soil_done')
+})
+
+test('cleared registry: version <= entry.version is filtered; a re-add above it resolves', () => {
+  const registry = [{ uid: 'u1', version: 2, headRef: 'soil_v2' }]
+  const rows = [
+    row({ uuid: 'soil_v2', taskSourceId: 'u1', version: 2, target: 'core_u1' }), // edge still echoed (stale)
+    row({ uuid: 'soil_v1', taskSourceId: 'u1', version: 1, target: 'core_u1' }),
+  ]
+  // no registry → v2 wins as before
+  assert.equal(noteHeadRowFromRows(rows, 'u1')?.uuid, 'soil_v2')
+  // the registry disqualifies v2 AND v1 (the clearing surface's immediate convergence)
+  const gated = noteHeadRowFromRows(rows, 'u1', registry)
+  assert.equal(gated, null)
+  // a re-add at v3 resolves even with the entry standing (self-expiring)
+  const rows3 = [...rows, row({ uuid: 'u1::note::v3', taskSourceId: 'u1', version: 3 })]
+  assert.equal(noteHeadRowFromRows(rows3, 'u1', registry)?.uuid, 'u1::note::v3')
+  // a foreign uid's entry gates nothing
+  assert.equal(noteHeadRowFromRows(rows, 'u1', [{ uid: 'other', version: 9, headRef: 'x' }])?.uuid, 'soil_v2')
 })
 
 // ============================================================================
@@ -184,21 +230,89 @@ test('decider: changed text → supersede + mint v(N+1) naming the head ref', as
   }
 })
 
-test('decider: cleared notes → supersede + mint an EMPTY successor (current P2)', async () => {
+test('decider: cleared notes → the Relation/remove edge op + registry entry (amended P2 — NO empty successor)', async () => {
   const h = await makeLane()
   try {
     const item = makeItem({ notes: 'to be cleared' })
     await h.lane.onPut(item)
     await h.lane.onPut(makeItem({ uid: item.uid, notes: '' }))
-    const v2 = (await h.lane.collect()).find((r) => r.internal_uuid === `${item.uid}::note::v2`)!
-    assert.ok(v2, 'the empty successor is minted (no relation-removal — parked as tada#11)')
-    assert.deepEqual((v2.payload as Record<string, any>)['data'], { description: '' })
-    assert.equal(
-      ((v2.payload as Record<string, any>)['supersedes']),
-      `${item.uid}::note`,
+    const records = await h.lane.collect()
+    // the remove record rides the queue; NO empty Note successor anywhere
+    const remove = records.find((r) => r.internal_uuid === `${item.uid}::note::v1::remove`)!
+    assert.ok(remove, 'the edge-removal record is enqueued (tada#11)')
+    assert.equal(remove.type, 'Relation')
+    assert.equal(remove.op, 'remove')
+    assert.deepEqual(remove.payload as Record<string, any>, {
+      relation_type: 'contained_by',
+      source: `${item.uid}::note`, // pending head → internal ref (read-through-remap)
+      from_target: item.uid, // entity ref, pending → internal uid
+    })
+    assert.ok(
+      !records.some((r) => r.type === 'Note' && (r.payload as Record<string, any>)['data']?.['description'] === ''),
+      'NO empty successor mint (the amended P2)',
     )
-    // the blank head reads as "no notes"
+    // the registry entry landed (uid, version, read-through-remap headRef)
+    assert.deepEqual(h.lane.allNoteClears(), [
+      { uid: item.uid, version: 1, headRef: `${item.uid}::note` },
+    ])
+    // the head reads blank IMMEDIATELY (the registry converges this surface)
     assert.equal(await h.lane.headTextFor(item.uid), undefined)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('decider: the clear of a DRAINED edge-bearing head uses the soil_ ref and v0 clears import-era heads', async () => {
+  const h = await makeLane()
+  try {
+    // a drained head: the clear sources the soil_ global through the remap
+    const item = makeItem({ notes: 'drained' })
+    await h.lane.onPut(item)
+    await h.localStore.recordRemap({ [`${item.uid}::note`]: 'soil_note-global' })
+    // simulate the pulled row (the optimistic twin was replaced by Core truth)
+    await h.lane.pullNotes(async () => ({
+      results: [
+        {
+          uuid: 'soil_note-global',
+          data: { description: 'drained' },
+          metadata: { source: 'tada', task_source_id: item.uid, note_version: 1 },
+          relations: [{ relation_type: 'contained_by', target: `core_${item.uid}` }],
+        },
+      ],
+      total: 1,
+      count: 1,
+    }))
+    await h.lane.onPut(makeItem({ uid: item.uid, notes: '' }))
+    const remove = (await h.lane.collect()).find((r) => r.internal_uuid === `${item.uid}::note::v1::remove`)!
+    assert.ok(remove)
+    assert.equal((remove.payload as Record<string, any>)['source'], 'soil_note-global')
+    assert.equal((remove.payload as Record<string, any>)['from_target'], item.uid)
+    assert.deepEqual(h.lane.allNoteClears(), [
+      { uid: item.uid, version: 1, headRef: 'soil_note-global' },
+    ])
+
+    // an import-era v0 head (a pulled row with no note_version) clears at v0
+    const uid2 = makeUid()
+    await h.lane.pullNotes(async () => ({
+      results: [
+        {
+          uuid: 'soil_import-era',
+          data: { description: 'import era' },
+          metadata: { source: 'tada', task_source_id: uid2 },
+          relations: [{ relation_type: 'contained_by', target: `core_${uid2}` }],
+        },
+      ],
+      total: 1,
+      count: 1,
+    }))
+    await h.lane.onPut(makeItem({ uid: uid2, notes: '' }))
+    const remove0 = (await h.lane.collect()).find((r) => r.internal_uuid === `${uid2}::note::v0::remove`)!
+    assert.ok(remove0, 'the version-less head clears at v0')
+    assert.deepEqual(h.lane.allNoteClears().find((e) => e.uid === uid2), {
+      uid: uid2,
+      version: 0,
+      headRef: 'soil_import-era',
+    })
   } finally {
     await h.cleanup()
   }
@@ -219,6 +333,100 @@ test('decider: a drained item targets core_<uid> and supersedes via the soil_ gl
       { relation_type: 'contained_by', target: 'core_task-global', target_type: 'entity' },
     ])
     assert.equal(payload['supersedes'], 'soil_note-global')
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('re-add after a clear: version = cleared + 1 with supersedes = the cleared headRef (the deterministic-uuid guard)', async () => {
+  const h = await makeLane()
+  try {
+    const item = makeItem({ notes: 'v1' })
+    await h.lane.onPut(item)
+    await h.lane.onPut(makeItem({ uid: item.uid, notes: '' })) // the clear
+    assert.deepEqual(h.lane.allNoteClears().length, 1)
+    // re-add: a blind v1 mint would collide with `${uid}::note` server-side forever
+    await h.lane.onPut(makeItem({ uid: item.uid, notes: 'back again' }))
+    const records = await h.lane.collect()
+    const readd = records.find((r) => r.internal_uuid === `${item.uid}::note::v2`)!
+    assert.ok(readd, 'the re-add rides ONE PAST the cleared version')
+    assert.equal((readd.payload as Record<string, any>)['supersedes'], `${item.uid}::note`)
+    assert.equal((readd.payload as Record<string, any>)['metadata']['note_version'], 2)
+    // the optimistic row resolves; the registry entry stays (self-expiring)
+    assert.equal(await h.lane.headTextFor(item.uid), 'back again')
+    assert.deepEqual(h.lane.allNoteClears().length, 1)
+    // and a second clear gets a FRESH deterministic identity (v2::remove)
+    await h.lane.onPut(makeItem({ uid: item.uid, notes: '' }))
+    assert.ok(
+      (await h.lane.collect()).find((r) => r.internal_uuid === `${item.uid}::note::v2::remove`),
+      'clear→re-add→clear gets a new N each time',
+    )
+    assert.deepEqual(h.lane.allNoteClears().find((e) => e.uid === item.uid), {
+      uid: item.uid,
+      version: 2,
+      headRef: `${item.uid}::note::v2`,
+    })
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('registry persistence: note-clears.json survives a lane reload (the same store family as the cache)', async () => {
+  const h = await makeLane()
+  try {
+    const item = makeItem({ notes: 'clear me' })
+    await h.lane.onPut(item)
+    await h.lane.onPut(makeItem({ uid: item.uid, notes: '' }))
+    // a FRESH lane over the same app_local restores the registry + cache + queue
+    const fresh = new NoteLane({ localStore: h.localStore, appId: 'tada' })
+    await fresh.load()
+    assert.deepEqual(fresh.allNoteClears(), [{ uid: item.uid, version: 1, headRef: `${item.uid}::note` }])
+    // the restored registry converges the read immediately after a reload
+    assert.equal(await fresh.headTextFor(item.uid), undefined)
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('pull convergence with cleared rows: the gate filters the edge-less pulled head; the registry filters a stale-edged one', async () => {
+  const h = await makeLane()
+  try {
+    const item = makeItem({ notes: 'pulled head' })
+    await h.lane.onPut(item)
+    await h.localStore.recordRemap({ [`${item.uid}::note`]: 'soil_pulled' })
+    // THE CLEAR, then the acks (the v1 mint + the remove both drain; the
+    // edge is gone server-side)
+    await h.lane.onPut(makeItem({ uid: item.uid, notes: '' }))
+    await h.lane.onBatchAcked([
+      { internal_uuid: `${item.uid}::note`, status: 'mapped', global_uuid: 'soil_pulled' },
+      { internal_uuid: `${item.uid}::note::v1::remove`, status: 'mapped', global_uuid: 'soil_removed' },
+    ])
+    assert.equal(h.lane.pendingCount, 0)
+    // the server answer comes back WITHOUT the edge (the removal echoed) —
+    // the §6 edge gate alone disqualifies the row (the cross-surface path)
+    await h.lane.pullNotes(async () => ({
+      results: [
+        {
+          uuid: 'soil_pulled',
+          data: { description: 'pulled head' },
+          metadata: { source: 'tada', task_source_id: item.uid, note_version: 1 },
+          relations: [],
+        },
+      ],
+      total: 1,
+      count: 1,
+    }))
+    assert.equal(await h.lane.headTextFor(item.uid), undefined, 'edge-less drained v>=1 → not a candidate')
+
+    // now WITHOUT any registry entry for the uid (as on the OTHER surface):
+    // the §6 gate is the only filter standing
+    const otherUid = makeUid()
+    const gateOnly = row({ uuid: 'soil_gateonly', taskSourceId: otherUid, version: 2, target: null })
+    assert.equal(
+      noteHeadRowFromRows([gateOnly], otherUid, []),
+      null,
+      'drained v>=1 + no edge → not a candidate with NO registry entry',
+    )
   } finally {
     await h.cleanup()
   }
