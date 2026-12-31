@@ -169,3 +169,44 @@ Deletions exactly the 9 spec files via `git rm`; no rm -rf; `git add`
 explicit paths only; commits on `feat/server-code-strip` only (f9d87ff +
 this report commit); no push/merge/branch switch/worktree ops. node_modules
 repair used npm's own `npm ci` (no hand-recursive deletes).
+
+## Pre-merge fixes (`6a2f6cf`, 2026-12-31)
+
+Both pre-merge blockers from G2 above, resolved in one commit (2 files,
++1/−40), explicit-path add, nothing else touched:
+
+- **fact-feeder emission widened** —
+  `packages/electron/src/fact-feeder.ts` `collect()`: `const emitted =
+  translateSnapshotEntry(` → `const emitted: FactLaneRecord[] =
+  translateSnapshotEntry(`. Fixes the pre-existing TS2345 (exists at base
+  `713811b`, stale-dist-masked in the primary checkout; `FactLaneRecord`
+  was already imported at line 59 — no import change). This unblocks the
+  electron build in the chain pretest, which in turn unblocks
+  `test/migrate.test.ts` (it spawns the migrate script that imports
+  `packages/electron/dist/index.js`).
+- **electron-bridge push describe trimmed** —
+  `packages/web/test/electron-bridge.test.ts`: removed line 28 (import of
+  the deleted `../src/lib/push.js`) and the entire `push — native
+  notifications instead of VAPID web-push` describe (3 tests, lines
+  413–449 pre-edit). Pre-checked: all four imported symbols
+  (`enablePush`/`disablePush`/`heartbeatPush`/`pushState`) were used only
+  inside that describe — no other use in the file, so no further edits
+  needed.
+
+### Gate outcomes (all PASS)
+
+- `npm run build` (root): **exit 0** — electron tsc clean; all six
+  package builds succeed.
+- Full `npm test`: **exit 0**. Counts vs expected — core **90**/90,
+  adapters **48**/48, appkit **174**/174, shell-template **44 pass + 2
+  pre-existing skips** (46 total), electron **145**/145, web **588
+  passed** (46 files, 0 fail). All match the pinned targets; the 3
+  removed push tests account for 593−588 (blocked 26 unblocked minus 3).
+- `npm run typecheck -w @tada/web`: **exit 0**.
+- `npm run build:webapp`: **exit 0**; entry hash unchanged from G5
+  (`dist-webapp/assets/index-brj3RBEy.js` — both fixes are
+  electron-side/test-side, so webapp bytes are identical to the pre-fix
+  same-mode build).
+
+No deviations from the pinned scope. Worktree left clean on
+`feat/server-code-strip` at `6a2f6cf`; no push, no merge, no deletions.
