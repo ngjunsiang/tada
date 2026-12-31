@@ -27,12 +27,15 @@
  *   closed payload `{data, metadata?, canonical_at?, relations?}`,
  *   deterministic internal uuids `<uid>::<day>` / `<uid>::<day>::note`, the
  *   Note's `contained_by` relation targeting the Event's internal uuid.
- * - fact op (tada#7 notes carrier, contract §4a–§4c): ONE fact-lane record —
- *   a standalone LIVE-note mint (`Note`/create at `<uid>::note[::v<N>]`, P1;
- *   the `contained_by` edge targets the parent ENTITY with
- *   `target_type: 'entity'`, and `supersedes` names the previous head) or a
- *   note-edge retarget (`Relation`/retarget at `<uid>::<day>::note::retarget`,
- *   moving the head's edge onto the conversion's Event fact).
+ * - fact op (tada#7 notes carrier, contract §4a–§4c + tada#11 clear): ONE
+ *   fact-lane record — a standalone LIVE-note mint (`Note`/create at
+ *   `<uid>::note[::v<N>]`, P1; the `contained_by` edge targets the parent
+ *   ENTITY with `target_type: 'entity'`, and `supersedes` names the
+ *   previous head), a note-edge retarget (`Relation`/retarget at
+ *   `<uid>::<day>::note::retarget`, moving the head's edge onto the
+ *   conversion's Event fact), or the CLEAR's edge removal
+ *   (`Relation`/remove at `<uid>::note::v<N>::remove`, deleting the
+ *   head→entity edge — the amended P2, no empty successor).
  *
  * Replay rides the SESSION lane: `POST /mg/drain` with the cookie jar's
  * session (transport injected — appkit sets only `content-type` +
@@ -394,7 +397,9 @@ export interface LiveNoteEffectInput {
   uid: string
   /** 1-based version: v1 → `<uid>::note`, vN → `<uid>::note::v<N>` (P1). */
   version: number
-  /** The trimmed description; `''` is the cleared-notes EMPTY successor (P2). */
+  /** The trimmed description; `''` is a valid empty mint (legacy wire
+   *  shape) — the CLEAR path no longer routes here (tada#11: the clear is
+   *  a Relation/remove edge op, buildRelationRemoveEffect). */
   description: string
   /** The parent entity ref: `core_<uid>` when known, else the internal uid (§4a). */
   target: string
@@ -421,7 +426,7 @@ export function buildLiveNoteEffect(appId: string, input: LiveNoteEffectInput): 
   }
   if (typeof input.description !== 'string') {
     throw new AppkitError(
-      'live-note description must be a string ("" = the cleared successor, P2)',
+      'live-note description must be a string (the clear path uses buildRelationRemoveEffect — tada#11)',
       'invalid_effect',
     )
   }
@@ -489,6 +494,68 @@ export function buildRetargetEffect(appId: string, input: RetargetNoteEffectInpu
   }
   // No replicaKeys: the edge move rides server-side; the note head's own
   // replica row (re-keyed by its mint's feedback) is the view.
+  return { kind: 'fact-op', idempotencyKeys: [uuid], records: [record] }
+}
+
+export interface RelationRemoveEffectInput {
+  /** Raw task uid — the deterministic remove identity rides it (§4 remove). */
+  uid: string
+  /** The cleared head's `note_version` (0 for an import-era version-less head). */
+  version: number
+  /** The cleared head's read-through-remap ref (`soil_` global when drained, else the pending internal uuid). */
+  source: string
+  /** The entity ref the deleted edge named (`core_<uid>` via remap, else internal). */
+  fromTarget: string
+}
+
+/**
+ * Relation-remove effect (tada#11 clearing switch — the amended P2): ONE
+ * `Relation` record with `op:"remove"` — delete the note head's
+ * `contained_by` edge (`source → from_target`) server-side in one soil
+ * txn (existence-based idempotency — a replay answers `duplicate` with no
+ * write, per the retarget precedent). Deterministic internal uuid
+ * `<uid>::note::v<N>::remove` (N = the cleared head's version; `v0` for an
+ * import-era version-less head), so clear replays are idempotent and a
+ * clear→re-add→clear cycle gets a fresh N each time. NO Note fact is
+ * minted — an edge op has no view of its own (the retarget precedent), so
+ * no replicaKeys either; the caller's cleared-registry entry + the §6 edge
+ * gate converge the reads (session/note-clear.ts).
+ */
+export function buildRelationRemoveEffect(
+  appId: string,
+  input: RelationRemoveEffectInput,
+): OutboxEffect {
+  if (typeof input.uid !== 'string' || !input.uid) {
+    throw new AppkitError('relation-remove uid must be a non-empty string', 'invalid_effect')
+  }
+  if (!Number.isInteger(input.version) || input.version < 0) {
+    throw new AppkitError(
+      `relation-remove version must be an integer ≥ 0 (the cleared head's note_version; 0 = version-less), got ${String(input.version)}`,
+      'invalid_effect',
+    )
+  }
+  for (const [what, value] of [
+    ['source', input.source],
+    ['fromTarget', input.fromTarget],
+  ] as const) {
+    if (typeof value !== 'string' || !value) {
+      throw new AppkitError(`relation-remove ${what} must be a non-empty string`, 'invalid_effect')
+    }
+  }
+  const uuid = `${input.uid}::note::v${input.version}::remove`
+  const record: DrainRecord = {
+    internal_uuid: uuid,
+    type: 'Relation',
+    op: 'remove',
+    payload: {
+      relation_type: 'contained_by',
+      source: input.source,
+      from_target: input.fromTarget,
+    },
+  }
+  // No replicaKeys: the edge deletion rides server-side; the cleared head's
+  // replica row stays the (now-gated) view until the registry + the §6 gate
+  // disqualify it.
   return { kind: 'fact-op', idempotencyKeys: [uuid], records: [record] }
 }
 
@@ -1139,9 +1206,15 @@ function validateEffectShape(effect: OutboxEffect): void {
     if (typeof record.internal_uuid !== 'string' || !record.internal_uuid) {
       throw new AppkitError('outbox effect record requires internal_uuid', 'invalid_effect')
     }
-    if (record.op !== 'create' && record.op !== 'amend' && record.op !== 'retire' && record.op !== 'retarget') {
+    if (
+      record.op !== 'create' &&
+      record.op !== 'amend' &&
+      record.op !== 'retire' &&
+      record.op !== 'retarget' &&
+      record.op !== 'remove'
+    ) {
       throw new AppkitError(
-        `outbox effect record op must be create|amend|retire|retarget, got ${String(record.op)}`,
+        `outbox effect record op must be create|amend|retire|retarget|remove, got ${String(record.op)}`,
         'invalid_effect',
       )
     }
@@ -1172,15 +1245,17 @@ function validateEffectShape(effect: OutboxEffect): void {
     }
   }
   if (effect.kind === 'fact-op') {
-    // tada#7 notes carrier: exactly the two contract §4 shapes — a live-note
-    // mint (Note/create) or an edge retarget (Relation/retarget), one record.
+    // tada#7 notes carrier + tada#11 clear: exactly the contract §4 shapes —
+    // a live-note mint (Note/create), an edge retarget (Relation/retarget),
+    // or the clear's edge removal (Relation/remove), one record.
     const shaped =
       effect.records.length === 1 &&
       ((effect.records[0]!.op === 'create' && effect.records[0]!.type === 'Note') ||
-        (effect.records[0]!.op === 'retarget' && effect.records[0]!.type === 'Relation'))
+        (effect.records[0]!.op === 'retarget' && effect.records[0]!.type === 'Relation') ||
+        (effect.records[0]!.op === 'remove' && effect.records[0]!.type === 'Relation'))
     if (!shaped) {
       throw new AppkitError(
-        'fact-op effect must carry exactly one Note create or Relation retarget record',
+        'fact-op effect must carry exactly one Note create or Relation retarget/remove record',
         'invalid_effect',
       )
     }

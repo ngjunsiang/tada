@@ -38,6 +38,7 @@ export {
   buildEditEffect,
   buildFactPairEffect,
   buildLiveNoteEffect,
+  buildRelationRemoveEffect,
   buildRetargetEffect,
   buildRetireEffect,
   eventInternalUuid,
@@ -50,9 +51,25 @@ export type {
   FactPairEffectInput,
   LiveNoteEffectInput,
   OutboxClientOptions,
+  RelationRemoveEffectInput,
   RetireEffectInput,
   RetargetNoteEffectInput,
 } from './outbox.js'
+
+/**
+ * The cleared-notes registry + §6 edge gate semantics (tada#11 clearing
+ * switch, `provisional(2026-12-31)`): the entry shape, the predicate, the
+ * re-add version rule, and the edge gate — shared by both surfaces; each
+ * surface owns its own persistence store.
+ */
+export {
+  edgeGateDisqualifies,
+  findNoteClearEntry,
+  noteCleared,
+  noteVersionOfRow,
+  postClearVersion,
+} from './note-clear.js'
+export type { NoteClearEntry, NoteClearRow } from './note-clear.js'
 
 export { InMemorySessionStorage } from './storage-memory.js'
 export { MAX_QUERY_PAGE_RECORDS } from './limits.js'

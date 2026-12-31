@@ -37,10 +37,12 @@ function relationTargets(payload: Record<string, unknown>): string[] {
  * Every uuid a record REFERENCES (must drain first): the relation targets,
  * plus the notes-carrier references (tada#7, contract §4d) — a live-note
  * mint's `supersedes` (the previous head must resolve first: unmapped-old →
- * server `deferred`) and a retarget's `source` / `to_target` (the moved edge's
- * endpoints — never its `from_target`, which is only deleted). A reference
- * outside the batch is NO edge (the server resolver answers deferred or
- * rejected on its own) — it must not block the sort.
+ * server `deferred`), a retarget's `source` / `to_target` (the moved edge's
+ * endpoints — never its `from_target`, which is only deleted), and a
+ * remove's `source` (the cleared head must resolve first when still
+ * pending — same resolver; never its `from_target`, also only deleted).
+ * A reference outside the batch is NO edge (the server resolver answers
+ * deferred or rejected on its own) — it must not block the sort.
  */
 function referenceTargets(rec: DrainRecord): string[] {
   const refs = relationTargets(rec.payload)
@@ -51,6 +53,10 @@ function referenceTargets(rec: DrainRecord): string[] {
       const value = rec.payload[key]
       if (typeof value === 'string' && value) refs.push(value)
     }
+  }
+  if (rec.op === 'remove') {
+    const value = rec.payload['source']
+    if (typeof value === 'string' && value) refs.push(value)
   }
   return refs
 }

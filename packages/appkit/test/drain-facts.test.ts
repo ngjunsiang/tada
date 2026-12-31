@@ -716,3 +716,100 @@ test('fact lane: a source-emitted Relation retarget rides the wire after its Eve
     await h.cleanup()
   }
 })
+
+// ============================================================================
+// tada#11 — the fact lane's Relation REMOVE (the clear): a fact source may
+// emit Relation/remove records; toDrainRecord keeps op "remove" and the
+// closed three-field payload verbatim; the topological order puts a
+// PENDING head's mint before its remove (the source reference — the same
+// resolver contract as the retarget).
+// ============================================================================
+
+test('toDrainRecord: a Relation record keeps op "remove" and its closed payload verbatim', () => {
+  const stored = {
+    internal_uuid: 'u1::note::v1::remove',
+    type: 'Relation',
+    op: 'remove' as const,
+    payload: {
+      relation_type: 'contained_by',
+      source: 'soil_head',
+      from_target: 'core_task',
+    },
+  }
+  const record = toDrainRecord(stored, { appId: 'tada', remap: {}, knownInternal: new Set(), op: 'create' })
+  assert.equal(record.op, 'remove')
+  assert.deepEqual(record.payload, stored.payload)
+})
+
+test('fact lane: a source-emitted Relation remove rides the wire (tada#11 clear)', async () => {
+  const h = await makeHarness()
+  try {
+    const remove = {
+      internal_uuid: 'u1::note::v1::remove',
+      type: 'Relation' as const,
+      op: 'remove' as const,
+      payload: {
+        relation_type: 'contained_by',
+        source: 'soil_head',
+        from_target: 'core_u1',
+      },
+    }
+    const client = makeClient(h, {
+      factSource: {
+        collect: async () => [remove],
+      },
+    })
+    const summary = await client.drainNow()
+    assert.equal(summary.rejected.length, 0)
+    assert.equal(summary.drained, 1)
+    const sent = h.state.receivedPayloads.get('u1::note::v1::remove') as Record<string, unknown>
+    assert.deepEqual(sent, remove.payload, 'the remove payload passes through verbatim')
+    assert.deepEqual(h.state.receivedOrder, ['u1::note::v1::remove'])
+  } finally {
+    await h.cleanup()
+  }
+})
+
+test('ordering: a pending head mint precedes its remove via the source reference', () => {
+  const mint = makeNoteFact('u1::note', 'u1::2026-11-06') // the head's fact, still pending
+  const remove = {
+    internal_uuid: 'u1::note::v1::remove',
+    type: 'Relation' as const,
+    op: 'remove' as const,
+    payload: {
+      relation_type: 'contained_by',
+      source: 'u1::note', // the PENDING internal uuid — must drain first
+      from_target: 'core_u1',
+    },
+  }
+  const ordered = orderRecordsTopologically([remove as unknown as DrainRecord, mint as unknown as DrainRecord])
+  assert.deepEqual(ordered.map((r) => r.internal_uuid), ['u1::note', 'u1::note::v1::remove'])
+  // a drained (soil_) source is a global ref — NO in-batch edge is added;
+  // the deterministic tie-break alone decides (mint uuid sorts first here)
+  const removeDrained = {
+    ...remove,
+    payload: { ...remove.payload, source: 'soil_head-global' },
+  }
+  const ordered2 = orderRecordsTopologically([removeDrained as unknown as DrainRecord, mint as unknown as DrainRecord])
+  assert.deepEqual(ordered2.map((r) => r.internal_uuid), ['u1::note', 'u1::note::v1::remove'])
+})
+
+test('fact lane: a source-emitted Relation op outside retarget/remove fails the run loudly', async () => {
+  const h = await makeHarness()
+  try {
+    const bogus = {
+      internal_uuid: 'u1::note::bogus',
+      type: 'Relation' as const,
+      op: 'create' as unknown as 'retarget',
+      payload: { relation_type: 'contained_by', source: 'soil_head', from_target: 'core_u1' },
+    }
+    const client = makeClient(h, {
+      factSource: {
+        collect: async () => [bogus],
+      },
+    })
+    await assert.rejects(client.drainNow(), (err: AppkitError) => err.code === 'invalid_fact_record')
+  } finally {
+    await h.cleanup()
+  }
+})

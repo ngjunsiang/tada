@@ -116,10 +116,10 @@ export interface DrainNowOptions {
  *
  * Contract:
  * - `collect()` returns fact-lane records ONLY: immutable fact creates
- *   (`type` Event/Note, `op:"create"`) plus — tada#8 desktop lane — the
- *   edge-maintenance retarget (`type` Relation, `op:"retarget"`, contract
- *   §4c; the api routes Relation records down the fact lane). Anything else
- *   fails the run loudly (app bug).
+ *   (`type` Event/Note, `op:"create"`) plus the edge-maintenance records
+ *   (`type` Relation with `op:"retarget"` — contract §4c, tada#8 — or
+ *   `op:"remove"` — the tada#11 clear; the api routes Relation records down
+ *   the fact lane). Anything else fails the run loudly (app bug).
  * - Records are re-emitted every run until their containing batch is acked
  *   (the source owns its own cursor); the server dedupes via
  *   `metadata.refs.<app_id>` replay / cross-lane adopt, so crash replays
@@ -201,8 +201,9 @@ export function stripAppLocal(payload: Record<string, unknown>): Record<string, 
  * top-level namespaces, and the relation rewrite is IDENTICAL — remap
  * values may be `soil_`-prefixed for facts and `core_`-prefixed for
  * entities; the rewrite is value-agnostic. A Relation record keeps its own
- * `op:"retarget"` (the api's relation handler accepts nothing else); facts
- * take the caller's `op` (always `create` on this lane).
+ * op — `retarget` (tada#8) or `remove` (tada#11; the api's relation
+ * handler accepts nothing else); facts take the caller's `op` (always
+ * `create` on this lane).
  */
 export function toDrainRecord(
   stored: {
@@ -251,7 +252,10 @@ export function toDrainRecord(
   const record: DrainRecord = {
     internal_uuid: stored.internal_uuid,
     type: stored.type,
-    op: isRelationRecordType(stored.type) ? 'retarget' : opts.op,
+    // A Relation record keeps its OWN op — `retarget` (tada#8) or `remove`
+    // (tada#11 clear; the api's relation handler accepts these two only);
+    // facts take the caller's `op` (always `create` on this lane).
+    op: isRelationRecordType(stored.type) ? (stored.op ?? 'retarget') : opts.op,
     payload,
   }
   if (stored.client_created_at !== undefined) record.client_created_at = stored.client_created_at
@@ -414,11 +418,11 @@ export class DrainClient {
       for (const fact of collected) {
         const shaped =
           (isFactRecordType(fact.type) && fact.op === 'create') ||
-          (isRelationRecordType(fact.type) && fact.op === 'retarget')
+          (isRelationRecordType(fact.type) && (fact.op === 'retarget' || fact.op === 'remove'))
         if (!shaped) {
           throw new AppkitError(
             `fact source produced a non-fact-lane record (${fact.type} op ${String(fact.op)}) — ` +
-              `the fact lane carries immutable Event/Note creates and Relation retargets only`,
+              `the fact lane carries immutable Event/Note creates and Relation retargets/removes only`,
             'invalid_fact_record',
           )
         }
