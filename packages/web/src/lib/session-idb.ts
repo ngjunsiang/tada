@@ -2,12 +2,14 @@
  * The webapp write lane's IndexedDB binding of appkit's
  * `SessionStorageAdapter` (slice 5.1c C4; spec §5.2 — appkit ships the
  * logic, the browser driver lives with the app). One database,
- * `tada-session`, three stores:
+ * `tada-session`, four stores:
  *
  *   replica — ReplicaRecord rows (keyPath uuid; global uuids from birth,
  *             optimistic pending rows keyed on their client-minted id)
  *   outbox  — OutboxJournalEntry rows (keyPath effect_id; seq-ordered reads)
  *   meta    — small k/v (the seq counter, the last-refresh stamp)
+ *   note-clears — the cleared-notes registry entries (tada#11, keyPath uid;
+ *             keyed by the cleared head's task uid, survives reload)
  *
  * Modeled on the companion read cache (offline-db.ts): plain native
  * IndexedDB, promise-based single-transaction helpers, `structuredClone`
@@ -15,6 +17,7 @@
  * mutation-aliasing hazard the appkit storage-swap test pins).
  */
 
+import type { NoteClearEntry } from '@memogarden/appkit/session'
 import type {
   OutboxJournalEntry,
   ReplicaRecord,
@@ -22,7 +25,7 @@ import type {
 } from '@memogarden/appkit/session'
 
 export const SESSION_DB_NAME = 'tada-session'
-export const SESSION_DB_VERSION = 1
+export const SESSION_DB_VERSION = 2
 
 let dbPromise: Promise<IDBDatabase> | null = null
 
@@ -34,6 +37,9 @@ function openOnce(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('replica')) db.createObjectStore('replica', { keyPath: 'uuid' })
       if (!db.objectStoreNames.contains('outbox')) db.createObjectStore('outbox', { keyPath: 'effect_id' })
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' })
+      if (!db.objectStoreNames.contains('note-clears')) {
+        db.createObjectStore('note-clears', { keyPath: 'uid' })
+      }
     }
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => reject(req.error ?? new Error('failed to open tada-session db'))
@@ -56,7 +62,8 @@ async function openDatabase(): Promise<IDBDatabase> {
   if (
     db.objectStoreNames.contains('replica') &&
     db.objectStoreNames.contains('outbox') &&
-    db.objectStoreNames.contains('meta')
+    db.objectStoreNames.contains('meta') &&
+    db.objectStoreNames.contains('note-clears')
   ) {
     return db
   }
@@ -198,6 +205,25 @@ export class IdbSessionStorage implements SessionStorageAdapter {
     const db = await getDb()
     const tx = db.transaction('meta', 'readwrite')
     tx.objectStore('meta').put({ key, value })
+    await txDone(tx)
+  }
+
+  // -- cleared-notes registry (tada#11; NOT part of the appkit adapter) -----
+
+  /** Every registry entry (the cleared-uuid set the head reads gate on). */
+  async getNoteClears(): Promise<NoteClearEntry[]> {
+    const db = await getDb()
+    const rows = await reqAs(db.transaction('note-clears').objectStore('note-clears').getAll())
+    return (rows as NoteClearEntry[]).filter(
+      (e) => e !== null && typeof e === 'object' && typeof e.uid === 'string' && typeof e.headRef === 'string',
+    )
+  }
+
+  /** Upsert one entry at clear time (keyed by uid). */
+  async putNoteClear(entry: NoteClearEntry): Promise<void> {
+    const db = await getDb()
+    const tx = db.transaction('note-clears', 'readwrite')
+    tx.objectStore('note-clears').put(entry)
     await txDone(tx)
   }
 }

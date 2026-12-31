@@ -18,6 +18,7 @@ import {
 } from '../src/lib/write-lane.js'
 import {
   discardDeadLetters,
+  enqueueEffects,
   flushSessionLane,
   naiveToUtcIso,
   resetSessionLane,
@@ -998,7 +999,7 @@ describe('the live-note carrier — translation (tada#7)', () => {
     expect(payload['data']).toEqual({ description: 'new text' })
   })
 
-  it('edit with notes cleared: supersede + mint an EMPTY v2 (P2)', async () => {
+  it('edit with notes cleared: the Relation/remove edge op + the registry entry (amended P2 — NO empty successor)', async () => {
     setWriteLaneForTests(true)
     const item = makeItem() // no notes locally
     await freshReplica({ items: [item] })
@@ -1007,12 +1008,61 @@ describe('the live-note carrier — translation (tada#7)', () => {
       type: 'item',
       item,
     })
-    expect(effects.length).toBe(2)
+    expect(effects.length).toBe(2) // the full-mirror amend + the remove
     const record = effects[1]!.records[0]!
+    expect(record.internal_uuid).toBe(`${item.uid}::note::v1::remove`)
+    expect(record.type).toBe('Relation')
+    expect(record.op).toBe('remove')
+    expect(record.payload).toEqual({
+      relation_type: 'contained_by',
+      source: 'soil_livehead1', // the head's replica uuid (drained) — the read-through-remap ref
+      from_target: item.uid, // the entity ref, pending → the internal uid
+    })
+    // NO Note fact anywhere in the effect set — no empty successor mint
+    expect(effects.some((e) => e.records.some((r) => r.type === 'Note'))).toBe(false)
+
+    // enqueueing the translation persists the registry entry AFTER the
+    // journal write (enqueueEffects pops the pending stash)
+    await enqueueEffects(effects)
+    expect(await sessionLane().storage.getNoteClears()).toEqual([
+      { uid: item.uid, version: 1, headRef: 'soil_livehead1' },
+    ])
+
+    // the head now reads as cleared — a repeat clear-put decides NOTHING
+    // (the registry disqualifies the head; no re-clear spam)
+    const again = await translateMutation('edit', { ref: item.uid, title: 'renamed again' }, [], {
+      type: 'item',
+      item,
+    })
+    expect(again.length).toBe(1) // the amend only
+  })
+
+  it('re-add after a clear: version = cleared + 1 with supersedes = the cleared headRef (the deterministic-uuid guard)', async () => {
+    setWriteLaneForTests(true)
+    const item = makeItem() // no notes locally — the clear first
+    await freshReplica({ items: [item] })
+    await seedNoteHead()
+    const clearEffects = await translateMutation('edit', { ref: item.uid, title: 'renamed' }, [], {
+      type: 'item',
+      item,
+    })
+    await enqueueEffects(clearEffects)
+    // the dispatcher would have applied the re-added notes to the store row
+    // before the next translate — mirror that (the decider reads the row)
+    const readded = { ...item, notes: 'back again', updatedAt: '2026-12-15T10:01' }
+    await localStore.memory.putItem(readded)
+    // the re-add: a blind v1 mint would collide with `${uid}::note` server-side forever
+    const readd = await translateMutation('edit', { ref: item.uid, notes: 'back again' }, [], {
+      type: 'item',
+      item: readded,
+    })
+    expect(readd.length).toBe(2)
+    const record = readd[1]!.records[0]!
     expect(record.internal_uuid).toBe(`${item.uid}::note::v2`)
     const payload = record.payload as Record<string, unknown>
-    expect(payload['data']).toEqual({ description: '' })
-    expect(payload['supersedes']).toBe('soil_livehead1')
+    expect(payload['supersedes']).toBe('soil_livehead1') // the cleared entry's headRef
+    expect(payload['metadata']).toMatchObject({ task_source_id: item.uid, note_version: 2 })
+    expect(payload['data']).toEqual({ description: 'back again' })
   })
 
   it('create with notes: entity create + v1 mint naming the pending internal uid', async () => {
