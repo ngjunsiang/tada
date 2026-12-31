@@ -24,6 +24,7 @@ import {
   buildEditEffect,
   buildFactPairEffect,
   buildLiveNoteEffect,
+  buildRelationRemoveEffect,
   buildRetargetEffect,
   buildRetireEffect,
   eventInternalUuid,
@@ -1493,7 +1494,7 @@ test('liveNoteInternalUuid: v1 is <uid>::note, vN appends ::v<N>; a non-integer 
   assert.throws(() => liveNoteInternalUuid(UID, 2.5), (err: AppkitError) => err.code === 'invalid_effect')
 })
 
-test('buildLiveNoteEffect: contract §4a/§4b shape — head metadata, entity-typed edge, supersedes, P2 empty successor', () => {
+test('buildLiveNoteEffect: contract §4a/§4b shape — head metadata, entity-typed edge, supersedes; an empty description stays a valid legacy mint', () => {
   const v1 = buildLiveNoteEffect('tada', { uid: UID, version: 1, description: 'first', target: `core_${UID}` })
   assert.equal(v1.kind, 'fact-op')
   assert.deepEqual(v1.idempotencyKeys, [`${UID}::note`])
@@ -1509,8 +1510,10 @@ test('buildLiveNoteEffect: contract §4a/§4b shape — head metadata, entity-ty
     },
   })
 
-  // §4b: a superseding mint names the previous head; P2: the cleared
-  // successor is an EMPTY mint at v(N+1)
+  // §4b: a superseding mint names the previous head. An EMPTY description
+  // is still a wire-valid mint (legacy clients' empty successors live in
+  // soil history) — but the CLEAR path no longer routes here: tada#11
+  // clears ride buildRelationRemoveEffect (pinned beside buildRetargetEffect).
   const cleared = buildLiveNoteEffect('tada', {
     uid: UID,
     version: 2,
@@ -1567,12 +1570,70 @@ test('buildRetargetEffect: contract §4c shape — Relation/retarget, closed pay
   )
 })
 
-test('enqueue fact-op: exactly the two contract shapes pass; every other record shape is rejected', async () => {
+test('buildRelationRemoveEffect: the tada#11 clear shape — Relation/remove, closed payload, deterministic vN/v0 uuid, no replica keys', () => {
+  // the cleared head drained (soil_ source ref), version 2 → <uid>::note::v2::remove
+  const effect = buildRelationRemoveEffect('tada', {
+    uid: UID,
+    version: 2,
+    source: `soil_${UID}::note::v2`,
+    fromTarget: `core_${UID}`,
+  })
+  assert.equal(effect.kind, 'fact-op')
+  assert.deepEqual(effect.idempotencyKeys, [`${UID}::note::v2::remove`])
+  assert.equal(effect.replicaKeys, undefined)
+  assert.deepEqual(effect.records[0], {
+    internal_uuid: `${UID}::note::v2::remove`,
+    type: 'Relation',
+    op: 'remove',
+    payload: {
+      relation_type: 'contained_by',
+      source: `soil_${UID}::note::v2`,
+      from_target: `core_${UID}`,
+    },
+  })
+
+  // an import-era version-less head clears at v0
+  const v0 = buildRelationRemoveEffect('tada', { uid: UID, version: 0, source: 'soil_import-era', fromTarget: `core_${UID}` })
+  assert.equal(v0.records[0].internal_uuid, `${UID}::note::v0::remove`)
+  assert.equal((v0.records[0].payload as Record<string, unknown>)['from_target'], `core_${UID}`)
+
+  // NO Note fact rides the clear — the wire record is the whole effect
+  assert.equal(effect.records.length, 1)
+  assert.equal(effect.records[0].type, 'Relation')
+
+  // input hygiene mirrors buildRetargetEffect (no day input to validate)
+  assert.throws(
+    () => buildRelationRemoveEffect('tada', { uid: '', version: 1, source: 's', fromTarget: 'f' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildRelationRemoveEffect('tada', { uid: UID, version: 1, source: '', fromTarget: 'f' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildRelationRemoveEffect('tada', { uid: UID, version: 1, source: 's', fromTarget: '' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildRelationRemoveEffect('tada', { uid: UID, version: -1, source: 's', fromTarget: 'f' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+  assert.throws(
+    () => buildRelationRemoveEffect('tada', { uid: UID, version: 1.5, source: 's', fromTarget: 'f' }),
+    (err: AppkitError) => err.code === 'invalid_effect',
+  )
+})
+
+test('enqueue fact-op: exactly the contract shapes pass; every other record shape is rejected', async () => {
   const { outbox } = makeOutboxHarness(mockPlatform(undefined), new InMemorySessionStorage())
-  // accepted: the Note mint (via its builder) and the Relation retarget
+  // accepted: the Note mint (via its builder), the Relation retarget, and
+  // the tada#11 Relation remove (the clear)
   await outbox.enqueue(buildLiveNoteEffect('tada', { uid: UID, version: 1, description: 'x', target: `core_${UID}` }))
   await outbox.enqueue(
     buildRetargetEffect('tada', { uid: UID, day: '2026-12-15', source: 's', fromTarget: 'f', toTarget: 't' }),
+  )
+  await outbox.enqueue(
+    buildRelationRemoveEffect('tada', { uid: UID, version: 1, source: 's', fromTarget: 'f' }),
   )
   // rejected: an entity create record, a Note retire, a Relation create,
   // a two-record fact-op

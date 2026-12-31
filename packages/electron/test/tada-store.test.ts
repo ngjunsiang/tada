@@ -245,8 +245,9 @@ test('snapshot appends dedupe by uid (FileStore parity)', async () => {
 
 // ============================================================================
 // tada#8 — the desktop notes lane through the store: the put hook runs the
-// live-note decider (mint/supersede/empty-successor, conversions skipped,
-// rollover sweeps skipped) and reads overlay item.notes with the fact head.
+// live-note decider (mint/supersede enqueue + optimistic cache row; cleared
+// notes → the Relation/remove edge op, tada#11), conversions skipped,
+// rollover sweeps skipped, and reads overlay item.notes with the fact head.
 // ============================================================================
 
 import { RedrainAmendQueue } from '../src/redrain.js'
@@ -308,7 +309,7 @@ test('tada#8: putItem with notes mints v1 through the lane; the read overlays th
   }
 })
 
-test('tada#8: unchanged notes put nothing; changed notes supersede; cleared notes mint the EMPTY successor', async () => {
+test('tada#8+tada#11: unchanged notes put nothing; changed notes supersede; cleared notes enqueue the edge removal', async () => {
   const tmp = await makeTempRoot()
   try {
     const { store, lane } = await makeNotedStore(tmp.root)
@@ -323,11 +324,27 @@ test('tada#8: unchanged notes put nothing; changed notes supersede; cleared note
     assert.ok(uuids.includes(`${uid}::note::v2`), 'v2 minted')
     await store.putItem(makeItem({ uid, notes: '' }))
     const records = await lane.collect()
-    const v3 = records.find((r) => r.internal_uuid === `${uid}::note::v3`) as {
+    const remove = records.find((r) => r.internal_uuid === `${uid}::note::v2::remove`) as {
+      type: string
+      op: string
       payload: Record<string, unknown>
     }
-    assert.ok(v3, 'the cleared put minted the empty successor (current P2 — tada#11 parks the switch)')
-    assert.deepEqual(v3.payload['data'], { description: '' })
+    assert.ok(remove, 'the cleared put enqueued the Relation/remove edge op (tada#11 — no empty successor)')
+    assert.equal(remove.type, 'Relation')
+    assert.equal(remove.op, 'remove')
+    assert.deepEqual(remove.payload, {
+      relation_type: 'contained_by',
+      source: `${uid}::note::v2`, // the pending head's internal uuid (read-through-remap)
+      from_target: uid,
+    })
+    assert.ok(
+      !records.some((r) => r.type === 'Note' && (r.payload as Record<string, unknown>)['data']?.['description'] === ''),
+      'NO empty successor mint (the amended P2)',
+    )
+    // the store read goes blank immediately (the registry converges the lane;
+    // the blank head leaves app_local.raw — put with notes '' — untouched)
+    const cleared = await store.getItem(uid)
+    assert.equal(cleared?.notes, '')
   } finally {
     await tmp.cleanup()
   }

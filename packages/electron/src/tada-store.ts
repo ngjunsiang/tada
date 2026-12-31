@@ -77,12 +77,14 @@ export interface TadaAppkitStoreOptions {
     onDelete(uid: string, isTemplate: boolean): Promise<void> | void
   }
   /**
-   * The desktop notes lane (tada#8): `onPut` runs the live-note decider
-   * after every non-conversion put (mint/supersede/empty-successor enqueue
-   * + optimistic cache row), `headTextFor` overlays item reads with the
-   * fact head (a non-blank head wins over app_local.raw; a blank/absent
-   * head leaves the raw notes — pre-fact local state). A note-lane failure
-   * never fails the store write (the same swallow as the trigger hooks).
+   * The desktop notes lane (tada#8 + the tada#11 clearing switch): `onPut`
+   * runs the live-note decider after every non-conversion put
+   * (mint/supersede enqueue + optimistic cache row; cleared notes → the
+   * Relation/remove edge op + cleared-registry entry), `headTextFor`
+   * overlays item reads with the fact head (a non-blank head wins over
+   * app_local.raw; a blank/absent head leaves the raw notes — pre-fact
+   * local state). A note-lane failure never fails the store write (the
+   * same swallow as the trigger hooks).
    */
   noteLane?: {
     onPut(item: Item): Promise<void>
@@ -236,12 +238,13 @@ export class TadaAppkitStore implements Store {
   }
 
   /**
-   * The notes write hook (tada#8): run the live-note decider after every
-   * non-conversion put — mint/supersede/empty-successor enqueue + the
-   * optimistic cache row (see notes-lane.ts). Conversions are skipped: the
-   * fact pair owns the note half at done time (contract §7 — the webapp
-   * lane's pushFactPair polarity), and the fact-feeder's collect() owns
-   * the retarget. Never fails the store write.
+   * The notes write hook (tada#8 + the tada#11 clearing switch): run the
+   * live-note decider after every non-conversion put — mint/supersede
+   * enqueue + the optimistic cache row; cleared notes → the Relation/remove
+   * edge op + the cleared-registry entry (see notes-lane.ts). Conversions
+   * are skipped: the fact pair owns the note half at done time (contract
+   * §7 — the webapp lane's pushFactPair polarity), and the fact-feeder's
+   * collect() owns the retarget. Never fails the store write.
    */
   private async runNoteLane(item: Item, conversion: boolean): Promise<void> {
     if (!this.noteLane || conversion) return

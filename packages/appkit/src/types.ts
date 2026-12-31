@@ -51,8 +51,10 @@ export type RemapTable = Record<string, string>
 // ============================================================================
 
 /** `retarget` rides the tada#7 notes carrier (contract §4c): the fact-lane
- *  `Relation` record that moves a note's `contained_by` edge. */
-export type DrainOp = 'create' | 'amend' | 'retire' | 'retarget'
+ *  `Relation` record that moves a note's `contained_by` edge. `remove`
+ *  rides the tada#11 clearing switch (api#119): the fact-lane `Relation`
+ *  record that deletes one. */
+export type DrainOp = 'create' | 'amend' | 'retire' | 'retarget' | 'remove'
 export type DrainRecordStatus = 'mapped' | 'duplicate' | 'deferred' | 'rejected'
 
 /** One record on the drain wire (`POST /mg/drain`, §7.3). */
@@ -80,9 +82,10 @@ export function isFactRecordType(type: string): boolean {
   return DRAINABLE_FACT_TYPES.has(type)
 }
 
-/** The fact lane's edge-maintenance record type (tada#7, contract §4c):
- *  `Relation` records with `op:"retarget"` route down the fact lane
- *  server-side (api/handlers/drain.py RELATION_RECORD_TYPE). */
+/** The fact lane's edge-maintenance record type (tada#7, contract §4c +
+ *  tada#11 clearing switch): `Relation` records with `op:"retarget"` or
+ *  `op:"remove"` route down the fact lane server-side
+ *  (api/handlers/drain.py RELATION_RECORD_TYPE). */
 export const RELATION_RECORD_TYPE = 'Relation'
 
 /** True when `type` is the fact lane's edge-maintenance record. */
@@ -137,9 +140,28 @@ export interface RelationRetargetRecord {
   }
 }
 
+/**
+ * One Relation REMOVE record (tada#11 clearing switch — api#119): rides the
+ * FACT lane server-side like the retarget, deleting the
+ * `source → from_target` `contained_by` edge (existence-based idempotency —
+ * a replay answers `duplicate` with no write). Closed three-field payload;
+ * `source` resolves as a fact ref and `from_target` as an entity ref.
+ */
+export interface RelationRemoveRecord {
+  internal_uuid: string
+  type: 'Relation'
+  op: 'remove'
+  payload: {
+    relation_type: string
+    source: string
+    from_target: string
+  }
+}
+
 /** Everything a fact source may produce: immutable fact creates plus the
- *  edge-maintenance retarget (both route down the drain's fact lane). */
-export type FactLaneRecord = FactDrainRecord | RelationRetargetRecord
+ *  edge-maintenance records (retarget + remove — both route down the
+ *  drain's fact lane). */
+export type FactLaneRecord = FactDrainRecord | RelationRetargetRecord | RelationRemoveRecord
 
 /** One per-record result from the drain report (§7.3). */
 export interface DrainResultStatus {

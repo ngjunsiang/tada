@@ -159,6 +159,18 @@ describe('IdbSessionStorage — the SessionStorageAdapter contract', () => {
         resolve(names)
       }
     })
-    expect(after.sort()).toEqual(['meta', 'outbox', 'replica'])
+    expect(after.sort()).toEqual(['meta', 'note-clears', 'outbox', 'replica'])
+  })
+
+  it('the cleared-notes registry (tada#11) round-trips keyed by uid and survives the lane reload', async () => {
+    const storage = new IdbSessionStorage()
+    expect(await storage.getNoteClears()).toEqual([])
+    await storage.putNoteClear({ uid: 'uid-a', version: 2, headRef: 'soil_head-a' })
+    await storage.putNoteClear({ uid: 'uid-b', version: 0, headRef: 'soil_import-era' })
+    await storage.putNoteClear({ uid: 'uid-a', version: 3, headRef: 'soil_head-a2' }) // upsert by uid
+    const clears = await storage.getNoteClears()
+    expect(clears).toHaveLength(2)
+    expect(clears.find((c) => c.uid === 'uid-a')).toEqual({ uid: 'uid-a', version: 3, headRef: 'soil_head-a2' })
+    expect(clears.find((c) => c.uid === 'uid-b')).toEqual({ uid: 'uid-b', version: 0, headRef: 'soil_import-era' })
   })
 })

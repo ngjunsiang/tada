@@ -32,9 +32,17 @@ import {
   buildEditEffect,
   buildFactPairEffect,
   buildLiveNoteEffect,
+  buildRelationRemoveEffect,
   buildRetargetEffect,
   buildRetireEffect,
+  edgeGateDisqualifies,
   eventInternalUuid,
+  findNoteClearEntry,
+  latestNoteRow,
+  noteCleared,
+  noteVersionOfRow,
+  postClearVersion,
+  type NoteClearEntry,
   type OutboxEffect,
   type OutboxFlushSummary,
   type ReplicaChunk,
@@ -98,7 +106,49 @@ export function sessionLane(): {
 /** Test hook: drop the composed lane (fresh storage next composition). */
 export function resetSessionLane(): void {
   lane = null
+  noteClears = []
+  noteClearsLoad = null
+  pendingNoteClears.clear()
 }
+
+// ============================================================================
+// The cleared-notes registry (tada#11 clearing switch, `provisional
+// (2026-12-31)`): the LOCAL surface's immediate convergence for a clear —
+// the relation lane is delta-silent (a head row's relations refresh only on
+// a full walk), so the §6 edge gate alone would lag here. Entries persist
+// in the session-idb `note-clears` store (keyed by uid, survives reload)
+// and mirror into this module copy, which backs every head resolution.
+// The SEMANTICS (entry shape, predicate, edge gate, re-add version rule)
+// live in appkit's session/note-clear.ts — both surfaces share them.
+// ============================================================================
+
+let noteClears: NoteClearEntry[] = []
+let noteClearsLoad: Promise<void> | null = null
+
+/** Load the registry once per lane composition (idb getAll → module copy).
+ *  Head-resolving paths await this so a reload-era registry is never read
+ *  stale-empty. */
+function noteClearsReady(): Promise<void> {
+  noteClearsLoad ??= sessionLane()
+    .storage.getNoteClears()
+    .then((entries) => {
+      noteClears = entries
+    })
+  return noteClearsLoad
+}
+
+/** Upsert at clear time: the cleared head's version + its read-through-remap
+ *  ref (the web replica's row uuid IS the remapped ref idiom). Self-expiring
+ *  — a re-add mints a higher version the predicate never disqualifies. */
+async function upsertNoteClear(entry: NoteClearEntry): Promise<void> {
+  noteClears = [...noteClears.filter((e) => e.uid !== entry.uid), entry]
+  await sessionLane().storage.putNoteClear(entry)
+}
+
+/** Entries decided but not yet journaled, keyed by the remove effect's
+ *  idempotency key — enqueueEffects pops each after its enqueue so a
+ *  failed enqueue leaves NO registry entry (the clear retries). */
+const pendingNoteClears = new Map<string, NoteClearEntry>()
 
 // ============================================================================
 // Item → Core payload projection (the electron mapping.ts analog, web-side)
@@ -581,7 +631,17 @@ function noteTextOf(row: ReplicaRecord): string | undefined {
  *  `core_` ref) or the metadata idiom (`metadata.task_source_id === uid`).
  *  The replica can briefly hold a superseded lower version (optimistic
  *  window, pre-prune) — never assume a single candidate; equal versions
- *  break deterministically on (updated_at, uuid). */
+ *  break deterministically on (updated_at, uuid).
+ *
+ *  tada#11 disqualifiers, applied to every candidate AFTER the idiom match:
+ *  the §6 edge gate (a drained `soil_` v≥1 row whose SERVER-READ relations
+ *  lack the `contained_by → core_<uid>` edge the server deleted — the gate
+ *  applies ONLY to rows whose `relations` are an array read from the
+ *  server; a row with no `relations` key, optimistic or re-keyed by drain
+ *  feedback only, is never edge-disqualified, and neither are v0 rows) and
+ *  the cleared-registry predicate (version ≤ the cleared entry's version —
+ *  the clearing surface's immediate convergence; the edge gate alone lags
+ *  until the row's relations refresh on a full walk). */
 export function noteHeadRowFromRows(rows: ReplicaRecord[], uid: string): ReplicaRecord | null {
   const entityRef = `core_${uid}`
   let head: ReplicaRecord | null = null
@@ -590,6 +650,8 @@ export function noteHeadRowFromRows(rows: ReplicaRecord[], uid: string): Replica
     const byEdge = row.relations?.some((e) => e.relation_type === 'contained_by' && e.target === entityRef) ?? false
     const byMeta = row.metadata?.['task_source_id'] === uid
     if (!byEdge && !byMeta) continue
+    if (edgeGateDisqualifies(row, uid)) continue
+    if (noteCleared(noteClears, uid, noteVersionOf(row))) continue
     if (
       head === null ||
       noteVersionOf(row) > noteVersionOf(head) ||
@@ -622,24 +684,85 @@ export async function notesHeadFor(uid: string): Promise<string | undefined> {
 }
 
 /**
- * The note-effect decider (tada#7, contract §6/§7 — spec B6): one live-note
- * effect (or none) for an entity whose notes may have changed. Generic over
- * Task and Recurrence — both drain as entities. No head + non-blank notes →
- * mint v1; head text equals the trimmed notes → NO effect; head differs →
- * supersede + mint v(N+1) carrying `supersedes` = the head's ref (its
- * replica uuid — the `soil_` global when drained, else the pending internal
- * uuid); notes cleared → supersede + mint an EMPTY successor (P2). Runs at
- * BOTH the create path and the edit path (and the template's end stamp,
- * which is an edit-path call).
+ * The note-effect decider (tada#7, contract §6/§7 — spec B6; tada#11
+ * clearing switch): one live-note effect (or none) for an entity whose
+ * notes may have changed. Generic over Task and Recurrence — both drain as
+ * entities. The replica rows are read ONCE per decision — the head
+ * resolution and the re-add version floor below see one snapshot. No head
+ * + non-blank notes → mint v1 — or, post-clear, the re-add version rule:
+ * the HIGHER of `postClearVersion(...) ?? 1` and one past the LATEST row
+ * the replica still holds for the uid (`latestNoteRow` — cleared rows
+ * included, both disqualifiers ignored), with `supersedes` = the cleared
+ * entry's headRef when an entry stands, else that latest row's uuid (the
+ * replica uuid IS the ref idiom). A blind v1 re-mint would reuse the
+ * deterministic uuid `<uid>::note` and the server would answer duplicate
+ * forever — and the floor no longer depends on the cleared-list surviving
+ * (pre-merge fix 2027-01-01: list lost → v1 → collision with the live,
+ * unlinked v1). Head text equals the trimmed notes → NO effect. Head differs
+ * and notes stay non-blank → supersede + mint v(N+1) carrying `supersedes`
+ * = the head's ref (its replica uuid — the `soil_` global when drained,
+ * else the pending internal uuid). Notes CLEARED (head non-blank + trimmed
+ * notes '') → the amended-P2 REMOVE: enqueue the Relation/remove edge op
+ * (NO supersede, NO empty successor, NO optimistic Note row) and upsert the
+ * cleared-registry entry — the registry converges THIS surface immediately,
+ * the §6 edge gate converges the other one. Runs at BOTH the create path
+ * and the edit path (and the template's end stamp, which is an edit-path
+ * call).
  */
 async function noteEffectsFor(item: Item, entityRef: string): Promise<OutboxEffect[]> {
+  await noteClearsReady()
   const notes = (item.notes ?? '').trim()
-  const head = await noteHeadRowFor(item.uid)
+  // ONE replica read: the head resolution and the re-add floor share it.
+  const rows = await sessionLane().replica.all()
+  const head = noteHeadRowFromRows(rows, item.uid)
   if (head === null) {
     if (notes === '') return []
-    return [buildLiveNoteEffect(APP_ID, { uid: item.uid, version: 1, description: notes, target: entityRef })]
+    // Re-add version rule (the deterministic-uuid corruption guard): the
+    // cleared-list's one-past-the-cleared-version, floored on one past the
+    // LATEST row the replica holds for the uid — cleared rows included (a
+    // cleared row stays live and pulled, so it still counts even when the
+    // list itself is gone). supersedes: the cleared entry's headRef when an
+    // entry stands, else the latest row's uuid.
+    const cleared = postClearVersion(noteClears, item.uid)
+    const entry = findNoteClearEntry(noteClears, item.uid)
+    const latest = latestNoteRow(rows, item.uid)
+    const version =
+      latest === null ? (cleared ?? 1) : Math.max(cleared ?? 1, noteVersionOfRow(latest) + 1)
+    const supersedes = entry?.headRef ?? latest?.uuid
+    return [
+      buildLiveNoteEffect(APP_ID, {
+        uid: item.uid,
+        version,
+        description: notes,
+        target: entityRef,
+        ...(supersedes !== undefined ? { supersedes } : {}),
+      }),
+    ]
   }
   if (noteTextOf(head) === notes) return []
+  if (notes === '') {
+    // THE CLEAR (amended P2): delete the head→entity edge. `source` = the
+    // head's read-through-remap ref — the replica row uuid IS the remapped
+    // ref idiom (the `soil_` global when drained, else the pending internal
+    // uuid). No Note fact minted, no optimistic row — an edge op has no
+    // view of its own (the retarget precedent). The registry entry upserts
+    // AFTER the journal enqueue (enqueueEffects pops the stash) — an
+    // enqueue failure must not strand a registry entry with nothing queued
+    // to remove the edge (that would silence the head AND the retry).
+    const version = noteVersionOf(head)
+    const effect = buildRelationRemoveEffect(APP_ID, {
+      uid: item.uid,
+      version,
+      source: head.uuid,
+      fromTarget: entityRef,
+    })
+    pendingNoteClears.set(effect.idempotencyKeys[0]!, {
+      uid: item.uid,
+      version,
+      headRef: head.uuid,
+    })
+    return [effect]
+  }
   return [
     buildLiveNoteEffect(APP_ID, {
       uid: item.uid,
@@ -660,11 +783,19 @@ function withFactNotes(item: Item, noteRows: ReplicaRecord[]): Item {
 }
 
 /** Enqueue the translated effects (the durable journal). Public so the sync
- *  engine's write-lane path can persist right after its local apply. */
+ *  engine's write-lane path can persist right after its local apply.
+ *  tada#11: a clear's registry entry lands AFTER its journal entry — a
+ *  failed enqueue leaves no registry entry, so the clear re-decides on the
+ *  next put instead of stranding a silenced head with no edge op queued. */
 export async function enqueueEffects(effects: OutboxEffect[]): Promise<void> {
   const { outbox } = sessionLane()
   for (const effect of effects) {
     await outbox.enqueue(effect)
+    const clear = pendingNoteClears.get(effect.idempotencyKeys[0]!)
+    if (clear) {
+      pendingNoteClears.delete(effect.idempotencyKeys[0]!)
+      await upsertNoteClear(clear)
+    }
   }
 }
 
@@ -1036,6 +1167,9 @@ function createWalkFlushCoalescer(): WalkFlushCoalescer {
  *  success and on abnormal exit. See {@link createWalkFlushCoalescer}. */
 export async function sessionPull(): Promise<SessionPullOutcome> {
   const { replica, storage } = sessionLane()
+  // tada#11: the cleared-registry copy must stand before any head
+  // projection (withFactNotes reads it synchronously below).
+  await noteClearsReady()
   const storedCursors = deltaCursorsFrom(await storage.getMeta(LAST_SEQ_META_KEY))
   let factsTotal: number | null = null
   // Delta walks: the chip's known denominator — the delta's total change

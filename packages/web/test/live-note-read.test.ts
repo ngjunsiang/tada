@@ -16,7 +16,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Item } from '@tada/core'
 import { setWebappModeForTests } from '../src/lib/base.js'
-import { resetSessionLane, sessionPull, snapshotsFromFacts } from '../src/lib/session-lane.js'
+import {
+  noteHeadRowFromRows,
+  resetSessionLane,
+  sessionLane,
+  sessionPull,
+  snapshotsFromFacts,
+} from '../src/lib/session-lane.js'
 import { queryLocal, resetSyncEngine } from '../src/lib/sync-engine.js'
 import { localStore } from '../src/lib/sync-store.js'
 import { freshReplica } from './replica.js'
@@ -238,13 +244,17 @@ describe('live-note read seam (tada#7, contract §6)', () => {
     expect(shown.item.notes).toBeUndefined()
   })
 
-  it('the metadata idiom resolves when the api echoes no relations', async () => {
+  it('the metadata idiom resolves a v0 row when the api echoes no relations (import-era; tada#11 keeps v0 rows un-gated)', async () => {
     const itemUid = uid(4)
     const state: MgState = { tasks: [], recurrences: [], facts: [] }
     putTask(state, entityRow('core_item4', itemUid, 'metadata idiom'))
+    // A DRAINED v>=1 row whose SERVER-READ relations lack the edge is
+    // edge-gated (the cleared shape — see the tada#11 leg below; a row with
+    // NO relations key is never gated); the metadata idiom's surviving form
+    // for relation-less pulls is the version-less chain: v0.
     putFact(
       state,
-      liveNoteRow({ soilUuid: 'soil_note_m1', sourceId: itemUid, description: 'via task_source_id', version: 1 }),
+      liveNoteRow({ soilUuid: 'soil_note_m1', sourceId: itemUid, description: 'via task_source_id', version: 0 }),
     )
     vi.stubGlobal('fetch', mgMock(state).fetchMock)
     await sessionPull()
@@ -323,5 +333,108 @@ describe('the done-read invariant (P3) — snapshotsFromFacts untouched', () => 
     expect(snaps.length).toBe(1)
     expect(snaps[0]!.entries[0]!.uid).toBe(doneUid)
     expect(snaps[0]!.entries[0]!.notes).toBe('moved head')
+  })
+})
+
+describe('the tada#11 clearing switch — the §6 edge gate + the cleared registry (read side)', () => {
+  /** A replica-shaped Note fact row (the noteHeadRowFromRows input form). */
+  function noteRow(spec: {
+    uuid: string
+    sourceId: string
+    description: string
+    version: number | null
+    withEdge?: boolean
+  }): ReplicaRecord {
+    const metadata: Record<string, unknown> = { source: 'tada', task_source_id: spec.sourceId }
+    if (spec.version !== null) metadata['note_version'] = spec.version
+    return {
+      uuid: spec.uuid,
+      kind: 'fact',
+      type: 'Note',
+      data: { description: spec.description },
+      metadata,
+      ...(spec.withEdge
+        ? { relations: [{ relation_type: 'contained_by', target: `core_${spec.sourceId}` }] }
+        : {}),
+      created_at: null,
+      updated_at: null,
+    }
+  }
+
+  it('noteHeadRowFromRows: a drained v>=1 row without the contained_by edge is NOT a candidate; optimistic + v0 rows still resolve', () => {
+    const itemUid = uid(60)
+    // the cleared shape: the server removed the edge; the WALKED row echoes
+    // an EMPTY relations array (a row with NO relations key is "not read
+    // yet" — never gated; see the feedback-only test below)
+    const cleared: ReplicaRecord = {
+      ...noteRow({ uuid: 'soil_cleared', sourceId: itemUid, description: 'cleared head', version: 2 }),
+      relations: [],
+    }
+    expect(noteHeadRowFromRows([cleared], itemUid)).toBeNull()
+    // a lower edged version below it still resolves (the gate skips, not dies)
+    const v1 = noteRow({ uuid: 'soil_v1', sourceId: itemUid, description: 'older', version: 1, withEdge: true })
+    expect(noteHeadRowFromRows([cleared, v1], itemUid)?.uuid).toBe('soil_v1')
+    // the optimistic mint→read window: an internal-uuid row with metadata idioms only
+    const optimistic = noteRow({ uuid: `${itemUid}::note::v3`, sourceId: itemUid, description: 'optimistic mint', version: 3 })
+    expect(noteHeadRowFromRows([cleared, optimistic], itemUid)?.uuid).toBe(`${itemUid}::note::v3`)
+    // v0 rows (import-era + done-phase) are NEVER edge-disqualified
+    const v0 = noteRow({ uuid: 'soil_import', sourceId: itemUid, description: 'import era', version: 0 })
+    expect(noteHeadRowFromRows([v0], itemUid)?.uuid).toBe('soil_import')
+  })
+
+  it('noteHeadRowFromRows: a feedback-only row (soil_ uuid, no relations key) is STILL the head — the gate trusts only server-read relations (pre-merge fix 2027-01-01)', () => {
+    const itemUid = uid(62)
+    // re-keyed by drain feedback, never walked: `relations` is undefined —
+    // "not read yet", NOT "no edge". As built the gate read that as
+    // edge-absent and hid the just-synced note until the next pull.
+    const synced = noteRow({ uuid: 'soil_synced', sourceId: itemUid, description: 'just synced', version: 1 })
+    expect(synced.relations).toBeUndefined() // the fixture IS the feedback-only shape
+    expect(noteHeadRowFromRows([synced], itemUid)?.uuid).toBe('soil_synced')
+  })
+
+  it('a cleared item stops resolving on the CLEARING surface (the registry, idb-backed across lane resets)', async () => {
+    const itemUid = uid(61)
+    const state: MgState = { tasks: [], recurrences: [], facts: [] }
+    putTask(state, entityRow('core_item61', itemUid, 'the cleared item'))
+    // the pulled head STILL CARRIES its edge (the relation lane is delta-silent —
+    // the row's relations refresh only on a full walk, so the edge gate alone
+    // lags on the clearing surface)
+    putFact(
+      state,
+      liveNoteRow({ soilUuid: 'soil_note61', sourceId: itemUid, description: 'soon cleared', version: 1, withEdge: true }),
+    )
+    vi.stubGlobal('fetch', mgMock(state).fetchMock)
+    await sessionPull()
+    const before = (await queryLocal('show', { ref: itemUid })) as { item: Item }
+    expect(before.item.notes).toBe('soon cleared')
+
+    // THE CLEAR: the registry entry lands in session-idb (enqueueEffects
+    // persists it after the journal write — pinned on the write-lane side)
+    const { storage } = sessionLane()
+    await storage.putNoteClear({ uid: itemUid, version: 1, headRef: 'soil_note61' })
+    // a lane reset (reload / new tab) re-loads the registry from idb — the
+    // convergence survives. The re-pull must be a FULL walk: the relation
+    // lane is delta-silent, so a delta here carries no change rows and a
+    // zero-change delta re-projects nothing (the stale notes would ride).
+    // Resetting the walk cursor to {} is the in-lane convention for full.
+    resetSessionLane()
+    // Force the re-pull to actually WALK (a full walk): clear the seq
+    // cursor AND the probe stamp — the P3 probe gate would otherwise skip
+    // the tick (the mock changed nothing, and a skipped tick applies
+    // nothing, so the stale notes would ride).
+    await sessionLane().storage.setMeta('last-walk-seq', {})
+    await sessionLane().storage.setMeta('last-walk-probe', null)
+    await sessionPull()
+    const after = (await queryLocal('show', { ref: itemUid })) as { item: Item }
+    expect(after.item.notes).toBeUndefined()
+
+    // a re-add above the cleared version resolves again (self-expiring entry)
+    putFact(
+      state,
+      liveNoteRow({ soilUuid: 'soil_note63', sourceId: itemUid, description: 'back again', version: 2, withEdge: true }),
+    )
+    await sessionPull()
+    const readd = (await queryLocal('show', { ref: itemUid })) as { item: Item }
+    expect(readd.item.notes).toBe('back again')
   })
 })
