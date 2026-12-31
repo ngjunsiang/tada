@@ -25,7 +25,6 @@ import { api } from '../src/lib/api.js'
 import { queryLocal, queueMutation, resetSyncEngine, triggerFlush, wireSyncTriggers } from '../src/lib/sync-engine.js'
 import { getSyncState } from '../src/lib/sync-engine.js'
 import { watchStoreEvents } from '../src/lib/live.js'
-import { enablePush, disablePush, heartbeatPush, pushState } from '../src/lib/push.js'
 import { reconcileTray, watchTray } from '../src/lib/tray.js'
 import { authSessionDead, setSessionExpiredHandler, watchForAuthDeath } from '../src/lib/session.js'
 import { watchForAppUpdates } from '../src/lib/update.js'
@@ -407,44 +406,6 @@ describe('triggerFlush — the manual drain gesture', () => {
     window.dispatchEvent(new Event('focus'))
     await flushMicro()
     expect(h.appkit.drainNow).toHaveBeenCalledTimes(1) // detached
-  })
-})
-
-describe('push — native notifications instead of VAPID web-push', () => {
-  it('pushState reads tada.notifications.status with zero fetch', async () => {
-    const h = installBridge()
-    h.overrides.set('tada.notifications.status', () => ({ enabled: true, supported: true, activeCount: 1, stateCount: 1, recentEvents: [] }))
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(pushState()).resolves.toBe('on')
-    expect(h.invoke).toHaveBeenCalledWith('tada.notifications.status')
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('enablePush calls setEnabled(true); disablePush setEnabled(false); heartbeat is a no-op', async () => {
-    const h = installBridge()
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(enablePush()).resolves.toBeUndefined()
-    expect(h.invoke).toHaveBeenCalledWith('tada.notifications.setEnabled', { enabled: true })
-
-    await expect(disablePush()).resolves.toBeUndefined()
-    expect(h.invoke).toHaveBeenCalledWith('tada.notifications.setEnabled', { enabled: false })
-
-    await expect(heartbeatPush()).resolves.toBeUndefined()
-    expect(h.invoke).toHaveBeenCalledTimes(2) // enable + disable only
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('an unsupported backend reads as unsupported; a failed enable throws the main-process message', async () => {
-    const h = installBridge()
-    h.overrides.set('tada.notifications.status', () => ({ enabled: false, supported: false, activeCount: 0, stateCount: 0, recentEvents: [] }))
-    await expect(pushState()).resolves.toBe('unsupported')
-
-    h.overrides.set('tada.notifications.setEnabled', () => ({ ok: false, error: { code: 'no_daemon', message: 'no notification daemon' } }))
-    await expect(enablePush()).rejects.toThrow('no notification daemon')
   })
 })
 

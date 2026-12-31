@@ -2,7 +2,6 @@ export { FileStore, defaultDataRoot } from './file-store.js'
 export { CachedStore } from './cached-store.js'
 export { AppliedOpsLog, APPLIED_OPS_TTL_MS, type AppliedOpEntry } from './applied-ops.js'
 export { VERSION } from './version.js'
-export { startServe, DEFAULT_PORT, type ServeHandle, type ServeOptions } from './serve.js'
 export {
   ensureVapid,
   dueReminders,

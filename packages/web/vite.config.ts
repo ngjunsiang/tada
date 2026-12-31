@@ -164,24 +164,16 @@ export default defineConfig(({ mode }) => {
     ],
     server: {
       proxy: {
-        // legacy PWA dev: the command bridge to `tada serve` (default port);
-        // in production the built bundle is served by `tada serve` itself —
-        // same origin. Webapp dev (vite --mode webapp): point TADA_DEV_API at
-        // a SCRATCH platform instance (e.g. http://127.0.0.1:17400 — never a
-        // production port) to proxy the platform paths /mg and /auth to it;
-        // unset means NO platform proxy at all, so a bare webapp dev server
-        // can never reach production. changeOrigin stays off deliberately:
-        // the platform's same-origin check compares the request Host with
-        // the browser's Origin header, so the Host must be preserved.
-        ...(isWebapp
-          ? devApi
-            ? ({ '/mg': devApi, '/auth': devApi } as Record<string, string>)
-            : ({} as Record<string, string>)
-          : ({
-              '/cmd': 'http://127.0.0.1:7427',
-              '/health': 'http://127.0.0.1:7427',
-              '/events': 'http://127.0.0.1:7427',
-            } as Record<string, string>)),
+        // Webapp dev (vite --mode webapp): point TADA_DEV_API at a SCRATCH
+        // platform instance (e.g. http://127.0.0.1:17400 — never a production
+        // port) to proxy the platform paths /mg and /auth to it; unset means
+        // NO platform proxy at all, so a bare webapp dev server can never
+        // reach production. changeOrigin stays off deliberately: the
+        // platform's same-origin check compares the request Host with the
+        // browser's Origin header, so the Host must be preserved.
+        ...(devApi
+          ? ({ '/mg': devApi, '/auth': devApi } as Record<string, string>)
+          : ({} as Record<string, string>)),
       },
     },
     test: {

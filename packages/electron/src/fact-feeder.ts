@@ -399,7 +399,7 @@ export class SnapshotFactFeeder implements DrainFactSource {
         if (done.has(entry.uid)) continue
         const head = this.notesHead ? await this.notesHead(entry.uid) : null
         const headText = head === null ? undefined : noteTextOf(head)
-        const emitted = translateSnapshotEntry(
+        const emitted: FactLaneRecord[] = translateSnapshotEntry(
           entry,
           day,
           snap.timeZone,
